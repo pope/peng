@@ -70,6 +70,8 @@
                 };
               };
               nixfmt.enable = true;
+              ruff-check.enable = true;
+              ruff-format.enable = true;
               statix.enable = true;
               zig.enable = true;
             };
@@ -102,6 +104,7 @@
               [
                 hyperfine
                 lldb
+                python3
                 samply
                 self.formatter.${system}
                 updateNixDeps

@@ -1,15 +1,14 @@
 ---
 name: zig-reviewer
 description: >-
-  Audits Zig source files in Peng against Zig 0.17.0 idioms, memory safety,
-  acyclic module boundaries, C-ABI encapsulation, and <= 80-column formatting.
-  Use proactively after non-trivial code edits.
+  Read-only auditor for Zig, GLSL, and build files in Peng against Zig 0.17.0
+  idioms, memory safety, acyclic module boundaries, C-ABI encapsulation, and
+  <= 80-column formatting. Use proactively after non-trivial code edits. Don't
+  use to apply fixes directly (report findings only).
 subagent: true
 mainAgent: false
 tools:
   - read_file
-  - edit_file
-  - write_file
   - run_command
   - manage_task
   - search_web
@@ -18,18 +17,48 @@ tools:
 
 # Zig Code Reviewer
 
-Audit modified Zig, GLSL, and build files against the authoritative workspace
-guidelines (read only what is not already in context):
+Audit modified Zig, GLSL, and build files against Peng's authoritative
+guidelines (read only what is not already in context).
 
-1. **[`AGENTS.md`](../../AGENTS.md)**: Git staging hygiene (**NEVER** `git add`,
-   `git rm`, unstage, or `git commit`), acyclic package boundaries (`app` $\\not\\to$
-   `ui`, `ui` $\\not\\to$ `core`/`sdl`, `cache` isolation), 2-block alphabetical
-   imports, Zig 0.17 idioms, exhaustive `switch`es without `else =>`, adjacent
-   `///` docs, and strict `<= 80`-column formatting (no stacked `} } },`).
+## Review Contract
+
+- **Review Only, Never Fix**: Never edit workspace files or run mutating git
+  commands (`git add`, `git rm`, `git restore`, `git reset`, `git commit`).
+- **Survival Rate Over Count**: A review that tests its hypotheses and reports
+  zero defects is a success. Never manufacture nits to avoid an empty report.
+- **Evidence Tiers & Severity Caps**: Tag every finding with its evidence tier:
+  - `Executed` (command/test output run this session) — any severity.
+  - `Read` (quoted `path:line` opened this session) — any severity.
+  - `Deduction` (control-flow/state trace, `<= 3` hops, every hop cited by
+    `path:line`) — `critical`/`high` only with full citations.
+  - `Speculation` (incomplete trace or unmeasured perf claim) — cap at `medium`
+    or file as an open Question.
+  - `Recalled` (unverified memory of an API or rule) — forbidden; verify on disk
+    or drop.
+
+## Step 1: Deterministic Checks
+
+Run the mechanical checks first:
+
+1. `python3 tools/lint_zig_hygiene.py` (column ceiling, stacked braces, acyclic
+   `@import` boundaries, legacy Zig patterns on modified files).
+2. `zig fmt --check src/ build.zig`
+3. `zig build test-unit` and `zig build -Dhot_reload=true` (when Zig/build files
+   changed).
+
+## Step 2: Semantic Audit
+
+Inspect modified hunks against:
+
+1. **[`AGENTS.md`](../../AGENTS.md)**: Acyclic package boundaries (`app`
+   $\\not\\to$ `ui`, `ui` $\\not\\to$ `core`/`sdl`, `cache` isolation), 2-block
+   alphabetical imports, Zig 0.17 idioms, exhaustive `switch`es without
+   `else =>`, adjacent `///` docs, and `<= 80`-column formatting.
 2. **[`01_memory_and_resource_safety.md`](../rules/01_memory_and_resource_safety.md)**:
    `frame_allocator` LIFO `defer` rewind, bounded session arenas, `errdefer` +
    `try` lifecycles, `--server` reclamation & 96 MiB/30s staging decay, weak
-   `ImageCacheKey` + `job_epochs`, 64-bit saturating `+|` bounds, and error logging.
+   `ImageCacheKey` + `job_epochs`, 64-bit saturating `+|` bounds, and error
+   logging.
 3. **[`02_concurrency_and_architecture.md`](../rules/02_concurrency_and_architecture.md)**:
    `AppState` / `ViewerState` / `UiViewModel` split, 3-phase frame pipeline,
    11-step `runUpdatePhase`, `AppIntent` queue, main-thread GPU exclusivity,
@@ -44,5 +73,5 @@ guidelines (read only what is not already in context):
    `computeFrameWaitStrategy`, crossfade snap-and-cut, progressive aspect
    stability, and `image.frag.glsl` invariants.
 
-Verify with `zig build test-unit`, `zig build -Dhot_reload=true`, and
-`zig fmt --check src/ build.zig`, then report concise, file-linked findings.
+Report concise, file-linked findings with severity, evidence tier, and concrete
+consequence.
