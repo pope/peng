@@ -6,6 +6,7 @@ const PositiveDimsU32 = geom.PositiveDimsU32;
 const max_colors: usize = 256;
 const max_preview_dim: u32 = 4096;
 const hist_size: usize = 32 * 32 * 32;
+const hist_subsample_threshold: usize = 256 * 256;
 const lut_empty: u16 = 0xFFFF;
 
 /// Compact 16-byte histogram bucket (`u32` sums cannot overflow up to
@@ -215,82 +216,23 @@ const BandBuf = struct {
     }
 };
 
-/// Premultiplies RGBA32 onto black and populates the 5-bit RGB histogram
-/// using 8-pixel SIMD batches with a fast opaque path.
-fn buildHistogramAndRgb(
+/// Populates the 5-bit RGB histogram directly from `rgba_pixels`
+/// (premultiplying alpha onto black). Uses a 2x2 stride above
+/// `hist_subsample_threshold` to cut random histogram updates by 4x without
+/// degrading median-cut palettes.
+fn buildHistogram(
     rgba_pixels: []const u8,
     pitch: usize,
     w: usize,
     h: usize,
     hist: []HistEntry,
-    rgb_buf: []u8,
 ) void {
-    const Vec8u8 = @Vector(8, u8);
-    const Vec8u16 = @Vector(8, u16);
-    const opaque_mask: Vec8u8 = @splat(255);
-    const round_127: Vec8u16 = @splat(127);
-    const div_255: Vec8u16 = @splat(255);
-
-    var out_idx: usize = 0;
-    for (0..h) |y| {
+    const step: usize = if (w * h >= hist_subsample_threshold) 2 else 1;
+    var y: usize = 0;
+    while (y < h) : (y += step) {
         const row = rgba_pixels[y * pitch .. y * pitch + w * 4];
         var x: usize = 0;
-        while (x + 8 <= w) : (x += 8) {
-            const base = x * 4;
-            var rv: [8]u8 = undefined;
-            var gv: [8]u8 = undefined;
-            var bv: [8]u8 = undefined;
-            var av: [8]u8 = undefined;
-            inline for (0..8) |i| {
-                rv[i] = row[base + i * 4 + 0];
-                gv[i] = row[base + i * 4 + 1];
-                bv[i] = row[base + i * 4 + 2];
-                av[i] = row[base + i * 4 + 3];
-            }
-            var r_vec: Vec8u8 = rv;
-            var g_vec: Vec8u8 = gv;
-            var b_vec: Vec8u8 = bv;
-            const a_vec: Vec8u8 = av;
-
-            if (!@reduce(.And, a_vec == opaque_mask)) {
-                const a16: Vec8u16 = a_vec;
-                const r16: Vec8u16 = r_vec;
-                const g16: Vec8u16 = g_vec;
-                const b16: Vec8u16 = b_vec;
-                r_vec = @intCast((r16 * a16 + round_127) / div_255);
-                g_vec = @intCast((g16 * a16 + round_127) / div_255);
-                b_vec = @intCast((b16 * a16 + round_127) / div_255);
-            }
-
-            const r_key: Vec8u16 = r_vec >> @as(Vec8u8, @splat(3));
-            const g_key: Vec8u16 = g_vec >> @as(Vec8u8, @splat(3));
-            const b_key: Vec8u16 = b_vec >> @as(Vec8u8, @splat(3));
-            const keys: [8]u16 = (r_key << @as(@Vector(8, u4), @splat(10))) |
-                (g_key << @as(@Vector(8, u4), @splat(5))) |
-                b_key;
-
-            const r_arr: [8]u8 = r_vec;
-            const g_arr: [8]u8 = g_vec;
-            const b_arr: [8]u8 = b_vec;
-
-            inline for (0..8) |i| {
-                const r = r_arr[i];
-                const g = g_arr[i];
-                const b = b_arr[i];
-                rgb_buf[out_idx + 0] = r;
-                rgb_buf[out_idx + 1] = g;
-                rgb_buf[out_idx + 2] = b;
-                out_idx += 3;
-
-                const entry = &hist[keys[i]];
-                entry.count += 1;
-                entry.r_sum += r;
-                entry.g_sum += g;
-                entry.b_sum += b;
-            }
-        }
-
-        while (x < w) : (x += 1) {
+        while (x < w) : (x += step) {
             const base = x * 4;
             const a = row[base + 3];
             const r = if (a == 255)
@@ -305,11 +247,6 @@ fn buildHistogramAndRgb(
                 row[base + 2]
             else
                 premultiplyChannel(row[base + 2], a);
-
-            rgb_buf[out_idx + 0] = r;
-            rgb_buf[out_idx + 1] = g;
-            rgb_buf[out_idx + 2] = b;
-            out_idx += 3;
 
             const entry = &hist[rgbToKey(r, g, b)];
             entry.count += 1;
@@ -515,10 +452,12 @@ inline fn lutKeyCenter(key: u16) [3]i16 {
     };
 }
 
-/// Maps `rgb_buf` to palette indices using 8-wide SIMD 4x4 Bayer ordered
-/// dithering backed by the 5-bit `lut` and 16-wide SIMD nearest-color lookup.
+/// Premultiplies `rgba_pixels` onto black and maps them to palette indices
+/// using 8-wide SIMD 4x4 Bayer ordered dithering backed by the 5-bit `lut`
+/// and 16-wide SIMD nearest-color lookup.
 fn ditherBayerSimd(
-    rgb_buf: []const u8,
+    rgba_pixels: []const u8,
+    pitch: usize,
     w: usize,
     h: usize,
     pal: *const Palette,
@@ -530,31 +469,61 @@ fn ditherBayerSimd(
         return;
     }
 
+    const Vec8u8 = @Vector(8, u8);
     const Vec8i16 = @Vector(8, i16);
     const Vec8u16 = @Vector(8, u16);
+    const opaque_mask: Vec8u8 = @splat(255);
+    const round_127: Vec8u16 = @splat(127);
+    const div_255: Vec8u16 = @splat(255);
     const zero: Vec8i16 = @splat(0);
     const max_255: Vec8i16 = @splat(255);
 
     for (0..h) |y| {
         const bayer_vec = bayer_rows[y & 3];
         const bayer_arr: [8]i16 = bayer_vec;
+        const row = rgba_pixels[y * pitch .. y * pitch + w * 4];
         const row_base = y * w;
         var x: usize = 0;
 
         while (x + 8 <= w) : (x += 8) {
-            const p_base = (row_base + x) * 3;
-            var rv: [8]i16 = undefined;
-            var gv: [8]i16 = undefined;
-            var bv: [8]i16 = undefined;
+            const base = x * 4;
+            var rv: [8]u8 = undefined;
+            var gv: [8]u8 = undefined;
+            var bv: [8]u8 = undefined;
+            var av: [8]u8 = undefined;
             inline for (0..8) |i| {
-                rv[i] = rgb_buf[p_base + i * 3 + 0];
-                gv[i] = rgb_buf[p_base + i * 3 + 1];
-                bv[i] = rgb_buf[p_base + i * 3 + 2];
+                rv[i] = row[base + i * 4 + 0];
+                gv[i] = row[base + i * 4 + 1];
+                bv[i] = row[base + i * 4 + 2];
+                av[i] = row[base + i * 4 + 3];
+            }
+            var r_vec: Vec8u8 = rv;
+            var g_vec: Vec8u8 = gv;
+            var b_vec: Vec8u8 = bv;
+            const a_vec: Vec8u8 = av;
+
+            if (!@reduce(.And, a_vec == opaque_mask)) {
+                const a16: Vec8u16 = a_vec;
+                const r16: Vec8u16 = r_vec;
+                const g16: Vec8u16 = g_vec;
+                const b16: Vec8u16 = b_vec;
+                r_vec = @intCast((r16 * a16 + round_127) / div_255);
+                g_vec = @intCast((g16 * a16 + round_127) / div_255);
+                b_vec = @intCast((b16 * a16 + round_127) / div_255);
             }
 
-            const rc = @min(@max(@as(Vec8i16, rv) + bayer_vec, zero), max_255);
-            const gc = @min(@max(@as(Vec8i16, gv) + bayer_vec, zero), max_255);
-            const bc = @min(@max(@as(Vec8i16, bv) + bayer_vec, zero), max_255);
+            const rc = @min(
+                @max(@as(Vec8i16, r_vec) + bayer_vec, zero),
+                max_255,
+            );
+            const gc = @min(
+                @max(@as(Vec8i16, g_vec) + bayer_vec, zero),
+                max_255,
+            );
+            const bc = @min(
+                @max(@as(Vec8i16, b_vec) + bayer_vec, zero),
+                max_255,
+            );
 
             const r_u: Vec8u16 = @intCast(rc);
             const g_u: Vec8u16 = @intCast(gc);
@@ -585,11 +554,25 @@ fn ditherBayerSimd(
         }
 
         while (x < w) : (x += 1) {
-            const p_off = (row_base + x) * 3;
+            const base = x * 4;
+            const a = row[base + 3];
+            const r0 = if (a == 255)
+                row[base + 0]
+            else
+                premultiplyChannel(row[base + 0], a);
+            const g0 = if (a == 255)
+                row[base + 1]
+            else
+                premultiplyChannel(row[base + 1], a);
+            const b0 = if (a == 255)
+                row[base + 2]
+            else
+                premultiplyChannel(row[base + 2], a);
+
             const d = bayer_arr[x & 3];
-            const r = std.math.clamp(@as(i16, rgb_buf[p_off + 0]) + d, 0, 255);
-            const g = std.math.clamp(@as(i16, rgb_buf[p_off + 1]) + d, 0, 255);
-            const b = std.math.clamp(@as(i16, rgb_buf[p_off + 2]) + d, 0, 255);
+            const r = std.math.clamp(@as(i16, r0) + d, 0, 255);
+            const g = std.math.clamp(@as(i16, g0) + d, 0, 255);
+            const b = std.math.clamp(@as(i16, b0) + d, 0, 255);
 
             const key = rgbToKey(@intCast(r), @intCast(g), @intCast(b));
             var ci = lut[key];
@@ -829,9 +812,6 @@ pub fn writeSixelPreview(
     defer allocator.free(indexed);
 
     const pal = blk: {
-        const rgb_buf = try allocator.alloc(u8, w * h * 3);
-        defer allocator.free(rgb_buf);
-
         const lut = try allocator.alloc(u16, hist_size);
         defer allocator.free(lut);
         @memset(lut, lut_empty);
@@ -841,11 +821,11 @@ pub fn writeSixelPreview(
             defer allocator.free(hist);
             @memset(hist, .{});
 
-            buildHistogramAndRgb(rgba_pixels, pitch, w, h, hist, rgb_buf);
+            buildHistogram(rgba_pixels, pitch, w, h, hist);
             break :hist_blk try buildPaletteMedianCut(allocator, hist, lut);
         };
 
-        ditherBayerSimd(rgb_buf, w, h, &pal, lut, indexed);
+        ditherBayerSimd(rgba_pixels, pitch, w, h, &pal, lut, indexed);
         break :blk pal;
     };
 
@@ -1032,5 +1012,64 @@ test "writeSixelPreview rejects invalid dims, pitch, and overflow" {
             std.math.maxInt(usize),
             .{ .w = 2, .h = 2 },
         ),
+    );
+}
+
+test "writeSixelPreview subsamples histogram above threshold with alpha" {
+    const allocator = std.testing.allocator;
+    const w: usize = 260;
+    const h: usize = 260;
+    const pitch: usize = w * 4 + 8;
+    const pixels = try allocator.alloc(u8, pitch * h);
+    defer allocator.free(pixels);
+    @memset(pixels, 0);
+
+    for (0..h) |y| {
+        for (0..w) |x| {
+            const off = y * pitch + x * 4;
+            pixels[off + 0] = @intCast((x * 255) / (w - 1));
+            pixels[off + 1] = @intCast((y * 255) / (h - 1));
+            pixels[off + 2] = 128;
+            pixels[off + 3] = if (x < 8) 128 else 255;
+        }
+    }
+
+    var aw = std.Io.Writer.Allocating.init(allocator);
+    defer aw.deinit();
+
+    try writeSixelPreview(allocator, &aw.writer, pixels, pitch, .{
+        .w = @intCast(w),
+        .h = @intCast(h),
+    });
+    const encoded = aw.written();
+    try std.testing.expect(
+        std.mem.startsWith(u8, encoded, "\x1bP0;1;0q\"1;1;260;260"),
+    );
+    try std.testing.expect(std.mem.endsWith(u8, encoded, "\x1b\\"));
+}
+
+test "writeSixelPreview premultiplies translucent alpha across SIMD and tail" {
+    const allocator = std.testing.allocator;
+    const w: u32 = 9;
+    const h: u32 = 1;
+    var pixels: [w * h * 4]u8 = undefined;
+    var i: usize = 0;
+    while (i < pixels.len) : (i += 4) {
+        pixels[i + 0] = 255;
+        pixels[i + 1] = 0;
+        pixels[i + 2] = 0;
+        pixels[i + 3] = 128;
+    }
+
+    var aw = std.Io.Writer.Allocating.init(allocator);
+    defer aw.deinit();
+
+    try writeSixelPreview(allocator, &aw.writer, &pixels, w * 4, .{
+        .w = w,
+        .h = h,
+    });
+    try std.testing.expectEqualStrings(
+        "\x1bP0;1;0q\"1;1;9;1#0;2;50;0;0#0!9@\x1b\\",
+        aw.written(),
     );
 }
