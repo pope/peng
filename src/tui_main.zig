@@ -26,6 +26,7 @@ const MappedReadback = gpu.graphics.MappedReadback;
 const PacketBuildContext = gpu.pass.PacketBuildContext;
 const PhysicalDims = geom.PhysicalDims;
 const PositiveDimsU32 = geom.PositiveDimsU32;
+const PresentFence = tui.fence.PresentFence;
 const RenderPacket = gpu.pass.RenderPacket;
 const RenderResources = gpu.graphics.RenderResources;
 const ResolvedTarget = termgfx.ResolvedTarget;
@@ -84,6 +85,7 @@ const TuiEvent = union(enum) {
     key_release: vaxis.Key,
     mouse: vaxis.Mouse,
     winsize: vaxis.Winsize,
+    cursor_position: vaxis.Screen.Cursor,
     focus_in,
     focus_out,
     worker_ready,
@@ -2076,6 +2078,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
     var last_term_encode_ms: f64 = 0.0;
     var pres: PresentationState = .{};
     defer pres.deinit(gpa, io, &vx, tty.writer());
+    var fence = PresentFence.initForTarget(target);
 
     var frame_arena = std.heap.ArenaAllocator.init(gpa);
     defer frame_arena.deinit();
@@ -2121,8 +2124,20 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
             error.Closed => break,
             else => return err,
         };
-        if (first_event == null and !pres.needs_retransmit) {
-            switch (wait_strategy) {
+        if (first_event == null) {
+            const effective_wait: @TypeOf(wait_strategy) =
+                switch (fence.waitAction(now_ms, pres.needs_retransmit)) {
+                    .normal => wait_strategy,
+                    .retry_now => .poll,
+                    .cap_timeout_ms => |rem_ms| switch (wait_strategy) {
+                        .poll => .poll,
+                        .wait_indefinite => .{ .wait_timeout_ms = rem_ms },
+                        .wait_timeout_ms => |ms| .{
+                            .wait_timeout_ms = @min(ms, rem_ms),
+                        },
+                    },
+                };
+            switch (effective_wait) {
                 .poll => {},
                 .wait_indefinite => {
                     first_event = loop.nextEvent() catch |err| switch (err) {
@@ -2161,6 +2176,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                     winsize = ws;
                     resized = true;
                 },
+                .cursor_position => fence.onAck(),
                 .focus_out => acc.clearHeld(),
                 .focus_in, .worker_ready, .timer_tick => {},
                 .terminate_signal => {
@@ -2259,7 +2275,10 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
             .h = @floatFromInt(render_layout.image_px.h),
         };
 
-        pres.needs_retransmit = false;
+        const fence_busy = fence.isBusy(post_ms);
+        if (!fence_busy) {
+            pres.needs_retransmit = false;
+        }
         var image_changed = false;
         const active_quad = resolveActiveImageQuad(&app_state, render_layout);
         if (active_quad) |active| {
@@ -2273,47 +2292,51 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
             const dirty = pres.last_key == null or
                 !pres.last_key.?.eql(key);
             if (dirty) {
-                const frame_res = try renderer.renderImageReadback(
-                    gpa,
-                    frame_alloc,
-                    active.quad,
-                    active.render_crop.px,
-                );
-                defer frame_res.readback.deinit();
-                last_gpu_pass_ms = frame_res.timings.total_pass_ms;
+                if (fence_busy) {
+                    fence.markDeferred();
+                } else {
+                    const frame_res = try renderer.renderImageReadback(
+                        gpa,
+                        frame_alloc,
+                        active.quad,
+                        active.render_crop.px,
+                    );
+                    defer frame_res.readback.deinit();
+                    last_gpu_pass_ms = frame_res.timings.total_pass_ms;
 
-                const sliced = sliceReadbackToCrop(
-                    frame_res.readback,
-                    active.render_crop,
-                    active.present_crop,
-                    render_layout.cell_px,
-                );
+                    const sliced = sliceReadbackToCrop(
+                        frame_res.readback,
+                        active.render_crop,
+                        active.present_crop,
+                        render_layout.cell_px,
+                    );
 
-                const enc_start = std.Io.Clock.awake.now(io);
-                try transmitFrame(
-                    gpa,
-                    frame_alloc,
-                    io,
-                    &vx,
-                    tty.writer(),
-                    target,
-                    render_layout,
-                    sliced.crop,
-                    active.visible_rect,
-                    sliced.readback,
-                    &pres,
-                );
-                const enc_end = std.Io.Clock.awake.now(io);
-                switch (target.protocol) {
-                    .kitty, .sixel, .iterm2 => {
-                        last_term_encode_ms = state_pkg.durationToMs(
-                            enc_start.durationTo(enc_end),
-                        );
-                    },
-                    .halfblocks => {},
+                    const enc_start = std.Io.Clock.awake.now(io);
+                    try transmitFrame(
+                        gpa,
+                        frame_alloc,
+                        io,
+                        &vx,
+                        tty.writer(),
+                        target,
+                        render_layout,
+                        sliced.crop,
+                        active.visible_rect,
+                        sliced.readback,
+                        &pres,
+                    );
+                    const enc_end = std.Io.Clock.awake.now(io);
+                    switch (target.protocol) {
+                        .kitty, .sixel, .iterm2 => {
+                            last_term_encode_ms = state_pkg.durationToMs(
+                                enc_start.durationTo(enc_end),
+                            );
+                        },
+                        .halfblocks => {},
+                    }
+                    pres.last_key = key;
+                    image_changed = true;
                 }
-                pres.last_key = key;
-                image_changed = true;
             }
         } else if (pres.last_key != null or pres.hasActiveContent()) {
             pres.clearImage(gpa, io, &vx, tty.writer());
@@ -2353,6 +2376,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
             pres.last_ui_key == null or
             !pres.last_ui_key.?.eql(ui_key);
 
+        var frame_presented = false;
         if (ui_dirty) {
             const root_win = vx.window();
             root_win.clear();
@@ -2446,7 +2470,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                 .direct, .tmux_unicode_placeholders => true,
                 .tmux_passthrough => false,
             };
-            const fuse_post_render = transport_allows_fuse and
+            const fuse_post_render = !fence_busy and transport_allows_fuse and
                 switch (pres.content) {
                     .post_render => |pr| !overlay_open and pr.payload.dirty and
                         pr.payload.bytes.items.len > 0,
@@ -2466,12 +2490,21 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                             pr.payload.bytes.items,
                         );
                         pr.payload.markDelivered();
+                        frame_presented = true;
                     },
                     .none, .kitty_vaxis, .halfblocks => unreachable,
                 }
             } else {
                 try vx.render(tty.writer());
                 pres.flushPendingKittyFree(&vx, tty.writer());
+                if (image_changed and active_quad != null) {
+                    switch (pres.content) {
+                        .kitty_vaxis, .halfblocks => {
+                            frame_presented = true;
+                        },
+                        .none, .post_render => {},
+                    }
+                }
             }
             pres.last_ui_key = ui_key;
         }
@@ -2481,17 +2514,38 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                 if (!overlay_open and pr.payload.dirty and
                     pr.payload.bytes.items.len > 0)
                 {
-                    try writePostRenderSync(
-                        tty.writer(),
-                        "",
-                        render_layout.image_row,
-                        pr.crop,
-                        pr.payload.bytes.items,
-                    );
-                    pr.payload.markDelivered();
+                    if (fence_busy) {
+                        fence.markDeferred();
+                    } else {
+                        try writePostRenderSync(
+                            tty.writer(),
+                            "",
+                            render_layout.image_row,
+                            pr.crop,
+                            pr.payload.bytes.items,
+                        );
+                        pr.payload.markDelivered();
+                        frame_presented = true;
+                    }
                 }
             },
             .none, .kitty_vaxis, .halfblocks => {},
+        }
+
+        if (frame_presented and fence.shouldSend()) {
+            const fence_sent = blk: {
+                vx.queryCursorPosition(tty.writer()) catch |err| switch (err) {
+                    error.TerminalQueriesPending => break :blk false,
+                    error.WriteFailed => return err,
+                };
+                break :blk true;
+            };
+            if (fence_sent) {
+                const sent_ms = state_pkg.timestampToMs(
+                    std.Io.Clock.awake.now(io),
+                );
+                fence.markSent(sent_ms);
+            }
         }
 
         // Lazily warm the RGB24 compute unpack pipeline after the first image
