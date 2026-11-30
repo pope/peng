@@ -691,7 +691,59 @@ fn writeAllFd(fd: std.posix.fd_t, bytes: []const u8) !void {
             continue;
         }
         if (rc < 0 and std.posix.errno(rc) == .INTR) continue;
-        return error.ShmWriteFailed;
+        return error.WriteFailed;
+    }
+}
+
+fn writeAllIovecsFd(
+    fd: std.posix.fd_t,
+    iovecs: []std.posix.iovec_const,
+) !void {
+    var idx: usize = 0;
+    while (idx < iovecs.len) {
+        const rem = iovecs[idx..];
+        const rc = std.c.writev(fd, rem.ptr, @intCast(rem.len));
+        if (rc > 0) {
+            var n: usize = @intCast(rc);
+            while (idx < iovecs.len and n >= iovecs[idx].len) {
+                n -= iovecs[idx].len;
+                idx += 1;
+            }
+            if (idx < iovecs.len and n > 0) {
+                iovecs[idx].base += n;
+                iovecs[idx].len -= n;
+            }
+            continue;
+        }
+        if (rc < 0 and std.posix.errno(rc) == .INTR) continue;
+        return error.WriteFailed;
+    }
+}
+
+fn writeStridedFd(
+    fd: std.posix.fd_t,
+    base_ptr: [*]const u8,
+    row_bytes: usize,
+    pitch: usize,
+    height: usize,
+) !void {
+    if (pitch == row_bytes) {
+        try writeAllFd(fd, base_ptr[0 .. row_bytes * height]);
+        return;
+    }
+    const batch_max: usize = @min(256, std.posix.IOV_MAX);
+    var iovecs: [batch_max]std.posix.iovec_const = undefined;
+    var row: usize = 0;
+    while (row < height) {
+        const count = @min(batch_max, height - row);
+        for (0..count) |i| {
+            iovecs[i] = .{
+                .base = base_ptr + (row + i) * pitch,
+                .len = row_bytes,
+            };
+        }
+        try writeAllIovecsFd(fd, iovecs[0..count]);
+        row += count;
     }
 }
 
@@ -754,20 +806,11 @@ fn writeRgbaToShm(
 
     const base_ptr = final_surf.pixels();
     if (comptime builtin.os.tag == .linux) {
-        // On Linux, `shm_open` returns a tmpfs fd where `write(2)` copies
-        // directly into page cache without user-space `mmap` minor page faults
-        // or `munmap` TLB shootdowns.
-        if (pitch_usize == row_bytes) {
-            try writeAllFd(fd, base_ptr[0..total_bytes]);
-        } else {
-            for (0..h_usize) |row| {
-                const src_start = row * pitch_usize;
-                try writeAllFd(
-                    fd,
-                    base_ptr[src_start .. src_start + row_bytes],
-                );
-            }
-        }
+        // On Linux, `shm_open` returns a tmpfs fd where `write(2)` /
+        // `writev(2)` copies directly into page cache without user-space
+        // `mmap` minor page faults or `munmap` TLB shootdowns.
+        writeStridedFd(fd, base_ptr, row_bytes, pitch_usize, h_usize) catch
+            return error.ShmWriteFailed;
     } else {
         if (std.c.ftruncate(fd, shm_len) != 0) {
             return error.ShmTruncateFailed;
@@ -808,6 +851,9 @@ fn writeSurfaceRgbaToTempFile(
     const h_usize: usize = @intCast(dims.h);
     const row_bytes = std.math.mul(usize, w_usize, 4) catch
         return error.InvalidDimensions;
+    const total_bytes = std.math.mul(usize, row_bytes, h_usize) catch
+        return error.InvalidDimensions;
+    if (total_bytes == 0) return error.InvalidDimensions;
     const pitch_usize = try validateSurfacePitch(final_surf, row_bytes);
 
     const tmp = try createTempPreviewFile(io, "rgba", dims);
@@ -824,16 +870,26 @@ fn writeSurfaceRgbaToTempFile(
     defer out_file.close(io);
 
     const base_ptr = final_surf.pixels();
-    if (pitch_usize == row_bytes) {
-        try out_file.writeStreamingAll(io, base_ptr[0 .. row_bytes * h_usize]);
+    if (comptime has_posix_shm) {
+        try writeStridedFd(
+            out_file.handle,
+            base_ptr,
+            row_bytes,
+            pitch_usize,
+            h_usize,
+        );
+    } else if (pitch_usize == row_bytes) {
+        try out_file.writeStreamingAll(io, base_ptr[0..total_bytes]);
     } else {
+        var buf: [64 * 1024]u8 = undefined;
+        var w = out_file.writerStreaming(io, &buf);
         for (0..h_usize) |row| {
             const row_start = row * pitch_usize;
-            try out_file.writeStreamingAll(
-                io,
+            try w.interface.writeAll(
                 base_ptr[row_start .. row_start + row_bytes],
             );
         }
+        try w.interface.flush();
     }
     return res;
 }
@@ -1080,4 +1136,73 @@ test "utf16LeToUtf8Bounded converts UTF-16LE and rejects overflow/surrogates" {
         @as(?[]const u8, null),
         utf16LeToUtf8Bounded(&small, &lone_surrogate),
     );
+}
+
+test "strided Kitty shm and temp-file writers pack multi-batch rows cleanly" {
+    const allocator = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+
+    const w: u32 = 4;
+    const h: u32 = 300;
+    const row_bytes: usize = w * 4;
+    const pitch: usize = row_bytes + 8;
+
+    const strided = try allocator.alloc(u8, pitch * h);
+    defer allocator.free(strided);
+    @memset(strided, 0xEE);
+
+    const expected = try allocator.alloc(u8, row_bytes * h);
+    defer allocator.free(expected);
+    for (0..h) |row| {
+        for (0..row_bytes) |col| {
+            const val: u8 = @truncate((row * 17 + col * 3) & 0xFF);
+            strided[row * pitch + col] = val;
+            expected[row * row_bytes + col] = val;
+        }
+    }
+
+    const surf = sdl.Surface.createFrom(
+        @intCast(w),
+        @intCast(h),
+        sdl.PixelFormat.rgba32,
+        strided.ptr,
+        @intCast(pitch),
+    ) orelse return error.SurfaceCreationFailed;
+    defer surf.destroy();
+
+    const tmp_res = try writeSurfaceKittyTempFile(
+        io,
+        surf,
+        .{ .w = w, .h = h },
+    );
+    defer tmp_res.cleanup(io);
+    const tmp_bytes = try std.Io.Dir.readFileAlloc(
+        std.Io.Dir.cwd(),
+        io,
+        tmp_res.name(),
+        allocator,
+        .limited(expected.len + 64),
+    );
+    defer allocator.free(tmp_bytes);
+    try std.testing.expectEqualSlices(u8, expected, tmp_bytes);
+
+    if (comptime has_posix_shm and builtin.os.tag == .linux) {
+        const shm_res = try writeSurfaceKittyShm(io, surf, .{ .w = w, .h = h });
+        defer shm_res.cleanup(io);
+        var path_buf: [64]u8 = undefined;
+        const shm_path = try std.mem.print(
+            &path_buf,
+            "/dev/shm{s}",
+            .{shm_res.name()},
+        );
+        const shm_bytes = try std.Io.Dir.readFileAlloc(
+            std.Io.Dir.cwd(),
+            io,
+            shm_path,
+            allocator,
+            .limited(expected.len + 64),
+        );
+        defer allocator.free(shm_bytes);
+        try std.testing.expectEqualSlices(u8, expected, shm_bytes);
+    }
 }
