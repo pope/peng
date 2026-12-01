@@ -497,6 +497,8 @@ pub const AppIntent = union(enum) {
     zoom_by: struct { ratio: f32, snap_zoom: ?f32 = null },
     zoom_in,
     zoom_out,
+    zoom_step_in,
+    zoom_step_out,
     set_pan: PhysicalPoint,
     pan_by: struct { dx: f32, dy: f32 },
     reset_zoom,

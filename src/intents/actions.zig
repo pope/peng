@@ -144,6 +144,8 @@ pub const ActionId = enum {
     // Spatial & Viewport
     zoom_in,
     zoom_out,
+    zoom_step_in,
+    zoom_step_out,
     reset_zoom,
     rotate_cw,
     rotate_ccw,
@@ -288,12 +290,11 @@ pub const actions = [_]ActionDef{
     .{
         .id = .toggle_stats,
         .title = "Toggle Stats for Nerds (Performance Overlay)",
-        .shortcut_text = "Shift+D / Shift+I",
+        .shortcut_text = "Shift+D",
         .description = "Toggle rendering FPS, frame timing, and performance metrics",
         .show_in_palette = true,
         .shortcuts = &.{
             .{ .key = .char_d, .mod = .{ .shift = true } },
-            .{ .key = .char_i, .mod = .{ .shift = true } },
         },
         .intent = .toggle_stats,
     },
@@ -387,6 +388,24 @@ pub const actions = [_]ActionDef{
         .show_in_palette = true,
         .shortcuts = &.{ .{ .key = .char_o }, .{ .key = .minus } },
         .intent = .zoom_out,
+    },
+    .{
+        .id = .zoom_step_in,
+        .title = "Zoom Step In (Predefined)",
+        .shortcut_text = "Shift+I",
+        .description = "Jump to the next predefined zoom level",
+        .show_in_palette = true,
+        .shortcuts = &.{.{ .key = .char_i, .mod = .{ .shift = true } }},
+        .intent = .zoom_step_in,
+    },
+    .{
+        .id = .zoom_step_out,
+        .title = "Zoom Step Out (Predefined)",
+        .shortcut_text = "Shift+O",
+        .description = "Jump to the previous predefined zoom level",
+        .show_in_palette = true,
+        .shortcuts = &.{.{ .key = .char_o, .mod = .{ .shift = true } }},
+        .intent = .zoom_step_out,
     },
     .{
         .id = .reset_zoom,
@@ -1439,8 +1458,8 @@ pub const ipc_commands = blk: {
 test "actions registry projections" {
     const testing = std.testing;
 
-    // Palette count: 72 previous + 1 toggle_atlas action = 73
-    try testing.expectEqual(@as(usize, 73), palette_action_items.len);
+    // Palette count: 73 previous + 2 zoom step actions = 75
+    try testing.expectEqual(@as(usize, 75), palette_action_items.len);
 
     // Exact index preservation
     try testing.expectEqualStrings(
@@ -1452,8 +1471,8 @@ test "actions registry projections" {
         palette_action_items[7].shortcut_text,
     );
 
-    // Shortcuts: 60 previous + 1 atlas shortcut (Shift+A) = 61
-    try testing.expectEqual(@as(usize, 61), flat_shortcuts.len);
+    // Shortcuts: 61 previous - Shift+I on stats + Shift+I/O zoom step = 62
+    try testing.expectEqual(@as(usize, 62), flat_shortcuts.len);
     var total_sc: usize = 0;
     for (palette_action_items) |item| {
         total_sc += item.shortcuts.len;
@@ -1523,17 +1542,22 @@ test "actions registry invariants and consistency" {
     }
     try testing.expect(found_ctrl_p);
 
-    // 6. Verify shortcut resolution for Shift+D and Shift+I (Toggle Stats for Nerds)
+    // 6. Verify Shift+D (Stats) and Shift+I/O (Zoom Step) shortcuts
     var found_shift_d = false;
     var found_shift_i = false;
+    var found_shift_o = false;
     for (flat_shortcuts) |sc| {
         if (sc.key == .char_d and sc.mod.eql(.{ .shift = true })) {
             if (sc.intent == .toggle_stats) found_shift_d = true;
         }
         if (sc.key == .char_i and sc.mod.eql(.{ .shift = true })) {
-            if (sc.intent == .toggle_stats) found_shift_i = true;
+            if (sc.intent == .zoom_step_in) found_shift_i = true;
+        }
+        if (sc.key == .char_o and sc.mod.eql(.{ .shift = true })) {
+            if (sc.intent == .zoom_step_out) found_shift_o = true;
         }
     }
     try testing.expect(found_shift_d);
     try testing.expect(found_shift_i);
+    try testing.expect(found_shift_o);
 }

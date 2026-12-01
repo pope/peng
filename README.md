@@ -44,46 +44,47 @@ ______________________________________________________________________
 
 ## Keyboard Shortcuts
 
-| Shortcut                                | Action                                                            |
-| :-------------------------------------- | :---------------------------------------------------------------- |
-| `n` / `]` / `Space` / `Right`           | Next Image                                                        |
-| `p` / `[` / `Backspace` / `Left`        | Previous Image                                                    |
-| `Home` / `End`                          | Jump to First / Last Image                                        |
-| `Shift+G`                               | Go to Image Dialog (Numeric Jump)                                 |
-| `i` / `+` / `=`                         | Zoom In (with 100% snap detent)                                   |
-| `o` / `-`                               | Zoom Out (with 100% snap detent)                                  |
-| `a`                                     | Actual Size (1:1 / 100% Universal Pixel Zoom)                     |
-| `r` / `0`                               | Reset Zoom & Pan                                                  |
-| `h` / `j` / `k` / `l`                   | Pan Left / Down / Up / Right (when zoomed)                        |
-| `>`                                     | Rotate Clockwise (90°)                                            |
-| `<`                                     | Rotate Counter-Clockwise (90°)                                    |
-| `e`                                     | Toggle Edit Side Panel (Image Adjustments)                        |
-| `Alt+J`                                 | Toggle RAW+JPEG Stacking (Group / Separate Files)                 |
-| `j`                                     | Toggle RAW / Companion JPEG Stream (when pair is active)          |
-| `s`                                     | Cycle Scale Mode (Shrink, Full, Crop, Actual, Fit W/H)            |
-| `S` (Shift+s)                           | Cycle Resampling Filter Forward (Nearest, Linear, Mitchell, etc)  |
-| `Alt+Shift+S`                           | Cycle Resampling Filter Backward                                  |
-| `b` / `B` (Shift+b)                     | Increase / Decrease Brightness                                    |
-| `c` / `C` (Shift+c)                     | Increase / Decrease Contrast                                      |
-| `\`                                     | Toggle Before / After (Original vs Adjusted)                      |
-| `Shift+R`                               | Reset Brightness & Contrast                                       |
-| `d`                                     | Toggle Image Info Overlay                                         |
-| `Shift+D` / `Shift+I`                   | Toggle Stats for Nerds / Performance Overlay                      |
-| `Ctrl+T`                                | Toggle Embedded Thumbnail Debug Overlay                           |
-| `t`                                     | Toggle Title Bar Overlay                                          |
-| `m`                                     | Toggle Manga Mode (Right-to-Left)                                 |
-| `f` / `F11`                             | Toggle Borderless Fullscreen                                      |
-| `F5` / `Ctrl+R`                         | Refresh / Rescan Directory                                        |
-| `z`                                     | Flag Current Image as Pick                                        |
-| `x`                                     | Flag Current Image as Reject                                      |
-| `u`                                     | Unflag Classification on Current Image                            |
-| `v`                                     | Cycle View Mode Forward (Default, Unflagged, Picks, Rejects, All) |
-| `Shift+V`                               | Cycle View Mode Backward                                          |
-| `:` / `?` / `/` / `F1` / `Ctrl+Shift+P` | Open Command Palette (Actions)                                    |
-| `Ctrl+P`                                | Open File Search Palette                                          |
-| `Ctrl+O`                                | Open Directory Navigator Palette                                  |
-| `q` / `Esc`                             | Close Palette / Dismiss Dialogs / Hide Window (`--server`) / Exit |
-| `Ctrl+Q`                                | Quit Server / Exit Application Unconditionally                    |
+| Shortcut                                | Action                                                              |
+| :-------------------------------------- | :------------------------------------------------------------------ |
+| `n` / `]` / `Space` / `Right`           | Next Image                                                          |
+| `p` / `[` / `Backspace` / `Left`        | Previous Image                                                      |
+| `Home` / `End`                          | Jump to First / Last Image                                          |
+| `Shift+G`                               | Go to Image Dialog (Numeric Jump)                                   |
+| `i` / `+` / `=`                         | Zoom In (with 100% snap detent)                                     |
+| `o` / `-`                               | Zoom Out (with 100% snap detent)                                    |
+| `Shift+I` / `Shift+O`                   | Zoom Step In / Out (predefined levels: fit, fill, 100%, 200%, 400%) |
+| `a`                                     | Actual Size (1:1 / 100% Universal Pixel Zoom)                       |
+| `r` / `0`                               | Reset Zoom & Pan                                                    |
+| `h` / `j` / `k` / `l`                   | Pan Left / Down / Up / Right (when zoomed)                          |
+| `>`                                     | Rotate Clockwise (90°)                                              |
+| `<`                                     | Rotate Counter-Clockwise (90°)                                      |
+| `e`                                     | Toggle Edit Side Panel (Image Adjustments)                          |
+| `Alt+J`                                 | Toggle RAW+JPEG Stacking (Group / Separate Files)                   |
+| `j`                                     | Toggle RAW / Companion JPEG Stream (when pair is active)            |
+| `s`                                     | Cycle Scale Mode (Shrink, Full, Crop, Actual, Fit W/H)              |
+| `S` (Shift+s)                           | Cycle Resampling Filter Forward (Nearest, Linear, Mitchell, etc)    |
+| `Alt+Shift+S`                           | Cycle Resampling Filter Backward                                    |
+| `b` / `B` (Shift+b)                     | Increase / Decrease Brightness                                      |
+| `c` / `C` (Shift+c)                     | Increase / Decrease Contrast                                        |
+| `\`                                     | Toggle Before / After (Original vs Adjusted)                        |
+| `Shift+R`                               | Reset Brightness & Contrast                                         |
+| `d`                                     | Toggle Image Info Overlay                                           |
+| `Shift+D`                               | Toggle Stats for Nerds / Performance Overlay                        |
+| `Ctrl+T`                                | Toggle Embedded Thumbnail Debug Overlay                             |
+| `t`                                     | Toggle Title Bar Overlay                                            |
+| `m`                                     | Toggle Manga Mode (Right-to-Left)                                   |
+| `f` / `F11`                             | Toggle Borderless Fullscreen                                        |
+| `F5` / `Ctrl+R`                         | Refresh / Rescan Directory                                          |
+| `z`                                     | Flag Current Image as Pick                                          |
+| `x`                                     | Flag Current Image as Reject                                        |
+| `u`                                     | Unflag Classification on Current Image                              |
+| `v`                                     | Cycle View Mode Forward (Default, Unflagged, Picks, Rejects, All)   |
+| `Shift+V`                               | Cycle View Mode Backward                                            |
+| `:` / `?` / `/` / `F1` / `Ctrl+Shift+P` | Open Command Palette (Actions)                                      |
+| `Ctrl+P`                                | Open File Search Palette                                            |
+| `Ctrl+O`                                | Open Directory Navigator Palette                                    |
+| `q` / `Esc`                             | Close Palette / Dismiss Dialogs / Hide Window (`--server`) / Exit   |
+| `Ctrl+Q`                                | Quit Server / Exit Application Unconditionally                      |
 
 ### Command Palette & Line Editor Navigation
 
@@ -436,7 +437,7 @@ ______________________________________________________________________
 
 ## Performance Telemetry ("Stats for Nerds")
 
-Press `Shift+D` or `Shift+I` (or select **Toggle Stats for Nerds** in the Command
+Press `Shift+D` (or select **Toggle Stats for Nerds** in the Command
 Palette) to open the draggable performance overlay. Snapshots are gathered lazily
 in `buildUiViewModel` only while the panel is visible, adding zero overhead
 during normal viewing.

@@ -186,6 +186,29 @@ fn syncNavIndexChange(self: *AppState, old_idx: ?usize) void {
     }
 }
 
+fn applyZoomStep(self: *AppState, dir: state.ZoomDirection) void {
+    const entry = self.getCurrentEntry() orelse return;
+    const auth = entry.getAuthoritativeDims();
+    if (auth.w <= 0.0 or auth.h <= 0.0) return;
+
+    const vp = &self.viewer.viewport;
+    const old_zoom = if (vp.mode == .manual)
+        vp.zoom_factor
+    else
+        state.clampZoomFactor(self.getBaseScale());
+    vp.mode = .manual;
+    vp.zoom_factor = state.view_transform.computeZoomStepTarget(
+        old_zoom.get(),
+        auth,
+        vp.rotation_angle,
+        self.getViewportPixelDims(),
+        dir,
+    );
+    const ratio = old_zoom.ratioTo(vp.zoom_factor);
+    vp.pan_x *= ratio;
+    vp.pan_y *= ratio;
+}
+
 /// Central intent dispatcher. Maps an AppIntent variant to domain state mutations.
 fn executeIntent(
     self: *AppState,
@@ -237,6 +260,8 @@ fn executeIntent(
             vp.pan_x *= ratio;
             vp.pan_y *= ratio;
         },
+        .zoom_step_in => applyZoomStep(self, .in),
+        .zoom_step_out => applyZoomStep(self, .out),
         .set_pan => |p| vp.setPan(p.x, p.y),
         .pan_by => |p| vp.panBy(p.dx, p.dy),
         .reset_zoom => {

@@ -322,6 +322,8 @@ fn handleIntentCommand(
         .zoom_by,
         .zoom_in,
         .zoom_out,
+        .zoom_step_in,
+        .zoom_step_out,
         .set_pan,
         .pan_by,
         .reset_zoom,

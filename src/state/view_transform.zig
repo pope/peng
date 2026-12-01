@@ -7,6 +7,7 @@ const DpiScale = geom.DpiScale;
 const LogicalDims = geom.LogicalDims;
 const PhysicalDims = geom.PhysicalDims;
 const UvRect = geom.UvRect;
+const ZoomDirection = viewport.ZoomDirection;
 const ZoomFactor = viewport.ZoomFactor;
 const ZoomPreset = intents.ZoomPreset;
 
@@ -163,6 +164,86 @@ pub fn computePresetZoom(
 /// ZoomFactor.MAX] to avoid excessive under- or over-magnification.
 pub fn clampZoomFactor(factor: f32) ZoomFactor {
     return ZoomFactor.init(factor);
+}
+
+/// Computes the next predefined zoom level in `direction` from `current_zoom`
+/// across the sorted, deduplicated levels `[fit, fill, 1.0, 2.0, 4.0]`. Beyond
+/// the extremes, `.in` doubles and `.out` halves symmetrically, clamped to
+/// `[ZoomFactor.MIN, ZoomFactor.MAX]`.
+pub fn computeZoomStepTarget(
+    current_zoom: f32,
+    raw_dims: PhysicalDims,
+    rotation_angle: f32,
+    view_dims: PhysicalDims,
+    direction: ZoomDirection,
+) ZoomFactor {
+    const rel_eps: f32 = 0.01;
+    const fit_scale = computePresetZoom(
+        raw_dims,
+        rotation_angle,
+        view_dims,
+        .full,
+    );
+    const fill_scale = computePresetZoom(
+        raw_dims,
+        rotation_angle,
+        view_dims,
+        .crop,
+    );
+
+    var raw = [5]f32{
+        fit_scale,
+        fill_scale,
+        1.0,
+        2.0,
+        4.0,
+    };
+    for (1..raw.len) |i| {
+        const key = raw[i];
+        var j = i;
+        while (j > 0 and raw[j - 1] > key) {
+            raw[j] = raw[j - 1];
+            j -= 1;
+        }
+        raw[j] = key;
+    }
+
+    var levels: [5]f32 = undefined;
+    var len: usize = 0;
+    for (raw) |lvl| {
+        if (!std.math.isFinite(lvl) or lvl <= 0.0) continue;
+        if (len == 0 or lvl > levels[len - 1] * (1.0 + rel_eps)) {
+            levels[len] = lvl;
+            len += 1;
+        }
+    }
+
+    const cur = clampZoomFactor(current_zoom).get();
+    const target: f32 = switch (direction) {
+        .in => blk: {
+            if (len > 0 and cur * 2.0 < levels[0] * (1.0 - rel_eps)) {
+                break :blk cur * 2.0;
+            }
+            const thresh = cur * (1.0 + rel_eps);
+            for (levels[0..len]) |lvl| {
+                if (lvl > thresh) break :blk lvl;
+            }
+            break :blk cur * 2.0;
+        },
+        .out => blk: {
+            if (len > 0 and cur * 0.5 > levels[len - 1] * (1.0 + rel_eps)) {
+                break :blk cur * 0.5;
+            }
+            const thresh = cur * (1.0 - rel_eps);
+            var idx = len;
+            while (idx > 0) {
+                idx -= 1;
+                if (levels[idx] < thresh) break :blk levels[idx];
+            }
+            break :blk cur * 0.5;
+        },
+    };
+    return clampZoomFactor(target);
 }
 
 /// Mutually exclusive thumbnail letterbox or pillarbox padding result.
@@ -562,4 +643,55 @@ test "clampZoomFactor bounds" {
     try std.testing.expectEqual(@as(f32, 100.0), clampZoomFactor(150.0).get());
     try std.testing.expectEqual(@as(f32, 0.001), clampZoomFactor(0.0001).get());
     try std.testing.expectEqual(@as(f32, 1.5), clampZoomFactor(1.5).get());
+}
+
+test "computeZoomStepTarget steps predefined levels and doubles/halves" {
+    // 2000x1000 image in 1000x1000 viewport -> fit = 0.5, fill = 1.0.
+    // Deduplicated levels: [0.5, 1.0, 2.0, 4.0].
+    const img: PhysicalDims = .{ .w = 2000.0, .h = 1000.0 };
+    const view: PhysicalDims = .{ .w = 1000.0, .h = 1000.0 };
+
+    const s1 = computeZoomStepTarget(0.5, img, 0.0, view, .in).get();
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), s1, 0.001);
+    const s2 = computeZoomStepTarget(s1, img, 0.0, view, .in).get();
+    try std.testing.expectApproxEqAbs(@as(f32, 2.0), s2, 0.001);
+    const s3 = computeZoomStepTarget(s2, img, 0.0, view, .in).get();
+    try std.testing.expectApproxEqAbs(@as(f32, 4.0), s3, 0.001);
+    const s4 = computeZoomStepTarget(s3, img, 0.0, view, .in).get();
+    try std.testing.expectApproxEqAbs(@as(f32, 8.0), s4, 0.001);
+    const s5 = computeZoomStepTarget(s4, img, 0.0, view, .in).get();
+    try std.testing.expectApproxEqAbs(@as(f32, 16.0), s5, 0.001);
+
+    // Stepping back out reverses symmetrically: 16 -> 8 -> 4 -> 2 -> 1 -> 0.5
+    // -> 0.25 -> 0.125, and stepping back in from 0.125 returns 0.25 -> 0.5.
+    const d0 = computeZoomStepTarget(s5, img, 0.0, view, .out).get();
+    try std.testing.expectApproxEqAbs(@as(f32, 8.0), d0, 0.001);
+    const d1 = computeZoomStepTarget(d0, img, 0.0, view, .out).get();
+    try std.testing.expectApproxEqAbs(@as(f32, 4.0), d1, 0.001);
+    const d2 = computeZoomStepTarget(d1, img, 0.0, view, .out).get();
+    try std.testing.expectApproxEqAbs(@as(f32, 2.0), d2, 0.001);
+    const d3 = computeZoomStepTarget(d2, img, 0.0, view, .out).get();
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), d3, 0.001);
+    const d4 = computeZoomStepTarget(d3, img, 0.0, view, .out).get();
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), d4, 0.001);
+    const d5 = computeZoomStepTarget(d4, img, 0.0, view, .out).get();
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25), d5, 0.001);
+    const d6 = computeZoomStepTarget(d5, img, 0.0, view, .out).get();
+    try std.testing.expectApproxEqAbs(@as(f32, 0.125), d6, 0.001);
+
+    const up1 = computeZoomStepTarget(d6, img, 0.0, view, .in).get();
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25), up1, 0.001);
+    const up2 = computeZoomStepTarget(up1, img, 0.0, view, .in).get();
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), up2, 0.001);
+
+    // Relative epsilon preserves small-scale levels (fit=0.005, fill=0.0125).
+    const huge: PhysicalDims = .{ .w = 200000.0, .h = 80000.0 };
+    const small_in = computeZoomStepTarget(0.005, huge, 0.0, view, .in).get();
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0125), small_in, 0.0001);
+
+    // 90-degree rotation swaps dimensions (1000x2000 in 1000x500 -> fit=0.25,
+    // fill=1.0).
+    const rot_view: PhysicalDims = .{ .w = 1000.0, .h = 500.0 };
+    const rot_in = computeZoomStepTarget(0.25, img, 90.0, rot_view, .in).get();
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), rot_in, 0.001);
 }

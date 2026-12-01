@@ -298,7 +298,14 @@ pub const DEFAULT_SNACKBAR_RULES = [_]SnackbarRule{
         .label = "Zoom",
         .enabled = true,
         .duration_ms = 1500,
-        .intents = &.{ .set_zoom, .zoom_in, .zoom_out, .reset_zoom },
+        .intents = &.{
+            .set_zoom,
+            .zoom_in,
+            .zoom_out,
+            .zoom_step_in,
+            .zoom_step_out,
+            .reset_zoom,
+        },
         .format_fn = formatZoom,
     },
     .{
