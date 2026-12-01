@@ -733,42 +733,45 @@ const CachedPostRenderPayload = struct {
     }
 };
 
+fn stripSyncWrapper(bytes: []const u8) []const u8 {
+    const sync_set = vaxis.ctlseqs.sync_set;
+    const sync_reset = vaxis.ctlseqs.sync_reset;
+    if (bytes.len >= sync_set.len + sync_reset.len and
+        std.mem.startsWith(u8, bytes, sync_set) and
+        std.mem.endsWith(u8, bytes, sync_reset))
+    {
+        return bytes[sync_set.len .. bytes.len - sync_reset.len];
+    }
+    return bytes;
+}
+
 fn writePostRenderSync(
     tty_writer: *std.Io.Writer,
     ui_bytes: []const u8,
     image_row: u16,
     crop: ImageCellCrop,
     payload: []const u8,
+    post_ui_bytes: []const u8,
 ) !void {
     const sync_set = vaxis.ctlseqs.sync_set;
     const sync_reset = vaxis.ctlseqs.sync_reset;
-    const had_sync = ui_bytes.len >= sync_set.len + sync_reset.len and
-        std.mem.startsWith(u8, ui_bytes, sync_set) and
-        std.mem.endsWith(u8, ui_bytes, sync_reset);
-    const ui_body = if (had_sync)
-        ui_bytes[0 .. ui_bytes.len - sync_reset.len]
-    else
-        ui_bytes;
+    const pre_body = stripSyncWrapper(ui_bytes);
+    const post_body = stripSyncWrapper(post_ui_bytes);
 
-    // Keep vaxis's UI diff (including any full-screen refresh clear) and the
-    // raw Sixel/iTerm2/Kitty-fallback payload inside one atomic Synchronized
-    // Output frame (BSU..ESU) so terminals never paint a blank intermediate
-    // frame or partial Sixel bands.
+    // Keep vaxis's UI diff (including any full-screen refresh clear), the raw
+    // Sixel/iTerm2/Kitty-fallback payload, and any modal cells drawn on top
+    // inside one atomic Synchronized Output frame (BSU..ESU) so terminals
+    // never paint a blank intermediate frame or partial Sixel bands.
     var sync_open = false;
     errdefer if (sync_open) {
         tty_writer.writeAll(sync_reset) catch {};
         tty_writer.flush() catch {};
     };
 
-    if (had_sync) {
-        sync_open = true;
-        try tty_writer.writeAll(ui_body);
-    } else {
-        sync_open = true;
-        try tty_writer.writeAll(sync_set);
-        if (ui_body.len > 0) {
-            try tty_writer.writeAll(ui_body);
-        }
+    sync_open = true;
+    try tty_writer.writeAll(sync_set);
+    if (pre_body.len > 0) {
+        try tty_writer.writeAll(pre_body);
     }
 
     // Save/restore cursor via DECSC/DECRC so raw post-render graphics never
@@ -781,9 +784,39 @@ fn writePostRenderSync(
     );
     try tty_writer.writeAll(payload);
     try tty_writer.writeAll("\x1b8");
+    if (post_body.len > 0) {
+        try tty_writer.writeAll(post_body);
+    }
     try tty_writer.writeAll(sync_reset);
     sync_open = false;
     try tty_writer.flush();
+}
+
+fn renderActiveOverlay(
+    image_win: vaxis.Window,
+    active_overlay: ActiveOverlay,
+    app_state: *AppState,
+    frame_alloc: std.mem.Allocator,
+) void {
+    switch (active_overlay) {
+        .none => {},
+        .palette => {
+            const nav_slice = app_state.viewer.navigation.items.slice();
+            tui.overlays.renderPalette(
+                image_win,
+                &app_state.viewer.ui.palette,
+                nav_slice.items(.entry),
+                nav_slice.items(.classification),
+                frame_alloc,
+            );
+        },
+        .stats => |sm| {
+            tui.overlays.renderStats(image_win, sm, frame_alloc);
+        },
+        .details => |dm| {
+            tui.overlays.renderDetails(image_win, dm, frame_alloc);
+        },
+    }
 }
 
 fn emitKittyDeleteFallback(
@@ -800,6 +833,14 @@ fn emitKittyDeleteFallback(
     tty_writer.flush() catch {};
 }
 
+const OverlayShape = enum {
+    none,
+    palette_list,
+    palette_prompt,
+    stats,
+    details,
+};
+
 const ActiveOverlay = union(enum) {
     none,
     palette,
@@ -810,6 +851,24 @@ const ActiveOverlay = union(enum) {
         return switch (self) {
             .none => false,
             .palette, .stats, .details => true,
+        };
+    }
+
+    fn shape(
+        self: ActiveOverlay,
+        app_state: *const AppState,
+    ) OverlayShape {
+        return switch (self) {
+            .none => .none,
+            .stats => .stats,
+            .details => .details,
+            .palette => switch (app_state.viewer.ui.palette.lifecycle) {
+                .closed, .closing => .none,
+                .open => |m| switch (m) {
+                    .prompt => .palette_prompt,
+                    .files, .actions, .directory_navigator => .palette_list,
+                },
+            },
         };
     }
 };
@@ -2147,7 +2206,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
     var last_mouse_x: f32 = 0.0;
     var last_mouse_y: f32 = 0.0;
     var directional_held: state_pkg.DirectionFlags = .{};
-    var prev_overlay_open = false;
+    var prev_overlay_shape: OverlayShape = .none;
     var unpack_warmed = false;
 
     while (app_state.viewer.running and !term_sig.received()) {
@@ -2551,6 +2610,31 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
         else
             .none;
         const overlay_open = active_overlay.isOpen();
+        const overlay_shape = active_overlay.shape(&app_state);
+        if (prev_overlay_shape == .none and overlay_shape != .none) {
+            // Only Kitty fallback (`a=T` at z=0) draws above text cells
+            // and requires clearing before opening a modal. iTerm2 and
+            // Sixel cells outside the modal rect stay visible when vaxis
+            // diffs only the modal cells over them.
+            switch (pres.content) {
+                .post_render => |pr| {
+                    if (pr.kitty_fallback) |tr| {
+                        emitKittyDeleteFallback(tty.writer(), tr);
+                        vx.queueRefresh();
+                    }
+                },
+                .none, .kitty_vaxis, .halfblocks => {},
+            }
+        } else if (prev_overlay_shape != .none and
+            prev_overlay_shape != overlay_shape)
+        {
+            // Closing a modal or transitioning to a differently sized modal
+            // uncovers cells that need the underlying Sixel/iTerm2 image
+            // repainted.
+            pres.markPostRenderDirty();
+        }
+        prev_overlay_shape = overlay_shape;
+
         const ui_image = pres.uiImageState(active_quad != null);
 
         const infobar_model = buildInfobarModel(&app_state);
@@ -2562,7 +2646,24 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
             &app_state,
             active_overlay,
         );
-        const ui_dirty = resized or image_changed or
+        // Do not fuse `tmux_passthrough` inside tmux's DEC 2026 block:
+        // tmux forwards passthrough directly while deferring pane cell
+        // clears until `sync_reset`, which would overwrite the image.
+        const transport_allows_fuse = switch (target.transport) {
+            .direct, .tmux_unicode_placeholders => true,
+            .tmux_passthrough => false,
+        };
+        const wants_overlay_post_render = overlay_open and
+            transport_allows_fuse and switch (pres.content) {
+            .post_render => |pr| pr.kitty_fallback == null and
+                pr.payload.dirty and pr.payload.bytes.items.len > 0,
+            .none, .kitty_vaxis, .halfblocks => false,
+        };
+        if (wants_overlay_post_render and fence_busy) {
+            fence.markDeferred();
+        }
+        const overlay_post_render = wants_overlay_post_render and !fence_busy;
+        const ui_dirty = resized or image_changed or overlay_post_render or
             pres.last_ui_key == null or
             !pres.last_ui_key.?.eql(ui_key);
 
@@ -2614,70 +2715,33 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                 tui.infobar.render(bar, infobar_model, frame_alloc);
             }
 
-            switch (active_overlay) {
-                .none => {},
-                .palette => {
-                    const nav_slice = app_state.viewer.navigation.items.slice();
-                    tui.overlays.renderPalette(
-                        image_win,
-                        &app_state.viewer.ui.palette,
-                        nav_slice.items(.entry),
-                        nav_slice.items(.classification),
-                        frame_alloc,
-                    );
-                },
-                .stats => |sm| {
-                    tui.overlays.renderStats(image_win, sm, frame_alloc);
-                },
-                .details => |dm| {
-                    tui.overlays.renderDetails(image_win, dm, frame_alloc);
-                },
-            }
+            if (overlay_post_render) {
+                // Render clear/infobar first (leaving modal cells blank in
+                // `screen_last`), emit the Sixel/iTerm2 image, then diff ONLY
+                // the modal cells on top inside one atomic DEC 2026 block.
+                var pre_buf: std.Io.Writer.Allocating = .init(frame_alloc);
+                defer pre_buf.deinit();
+                try vx.render(&pre_buf.writer);
 
-            if (!prev_overlay_open and overlay_open) {
-                // Only Kitty fallback (`a=T` at z=0) draws above text cells
-                // and requires clearing before opening a modal. iTerm2 and
-                // Sixel cells outside the modal rect stay visible when vaxis
-                // diffs only the modal cells over them.
-                switch (pres.content) {
-                    .post_render => |pr| {
-                        if (pr.kitty_fallback) |tr| {
-                            emitKittyDeleteFallback(tty.writer(), tr);
-                            vx.queueRefresh();
-                        }
-                    },
-                    .none, .kitty_vaxis, .halfblocks => {},
-                }
-            } else if (prev_overlay_open and !overlay_open) {
-                pres.markPostRenderDirty();
-            }
-            prev_overlay_open = overlay_open;
+                renderActiveOverlay(
+                    image_win,
+                    active_overlay,
+                    &app_state,
+                    frame_alloc,
+                );
+                var post_buf: std.Io.Writer.Allocating = .init(frame_alloc);
+                defer post_buf.deinit();
+                try vx.render(&post_buf.writer);
 
-            // Do not fuse `tmux_passthrough` inside tmux's DEC 2026 block:
-            // tmux forwards passthrough directly while deferring pane cell
-            // clears until `sync_reset`, which would overwrite the image.
-            const transport_allows_fuse = switch (target.transport) {
-                .direct, .tmux_unicode_placeholders => true,
-                .tmux_passthrough => false,
-            };
-            const fuse_post_render = !fence_busy and transport_allows_fuse and
-                switch (pres.content) {
-                    .post_render => |pr| !overlay_open and pr.payload.dirty and
-                        pr.payload.bytes.items.len > 0,
-                    .none, .kitty_vaxis, .halfblocks => false,
-                };
-            if (fuse_post_render) {
-                var ui_buf: std.Io.Writer.Allocating = .init(frame_alloc);
-                defer ui_buf.deinit();
-                try vx.render(&ui_buf.writer);
                 switch (pres.content) {
                     .post_render => |*pr| {
                         try writePostRenderSync(
                             tty.writer(),
-                            ui_buf.written(),
+                            pre_buf.written(),
                             render_layout.image_row,
                             pr.crop,
                             pr.payload.bytes.items,
+                            post_buf.written(),
                         );
                         pr.payload.markDelivered();
                         frame_presented = true;
@@ -2685,14 +2749,48 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                     .none, .kitty_vaxis, .halfblocks => unreachable,
                 }
             } else {
-                try vx.render(tty.writer());
-                pres.flushPendingKittyFree(&vx, tty.writer());
-                if (image_changed and active_quad != null) {
+                renderActiveOverlay(
+                    image_win,
+                    active_overlay,
+                    &app_state,
+                    frame_alloc,
+                );
+
+                const fuse_post_render = !fence_busy and
+                    transport_allows_fuse and switch (pres.content) {
+                    .post_render => |pr| !overlay_open and
+                        pr.payload.dirty and pr.payload.bytes.items.len > 0,
+                    .none, .kitty_vaxis, .halfblocks => false,
+                };
+                if (fuse_post_render) {
+                    var ui_buf: std.Io.Writer.Allocating = .init(frame_alloc);
+                    defer ui_buf.deinit();
+                    try vx.render(&ui_buf.writer);
                     switch (pres.content) {
-                        .kitty_vaxis, .halfblocks => {
+                        .post_render => |*pr| {
+                            try writePostRenderSync(
+                                tty.writer(),
+                                ui_buf.written(),
+                                render_layout.image_row,
+                                pr.crop,
+                                pr.payload.bytes.items,
+                                "",
+                            );
+                            pr.payload.markDelivered();
                             frame_presented = true;
                         },
-                        .none, .post_render => {},
+                        .none, .kitty_vaxis, .halfblocks => unreachable,
+                    }
+                } else {
+                    try vx.render(tty.writer());
+                    pres.flushPendingKittyFree(&vx, tty.writer());
+                    if (image_changed and active_quad != null) {
+                        switch (pres.content) {
+                            .kitty_vaxis, .halfblocks => {
+                                frame_presented = true;
+                            },
+                            .none, .post_render => {},
+                        }
                     }
                 }
             }
@@ -2713,6 +2811,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                             render_layout.image_row,
                             pr.crop,
                             pr.payload.bytes.items,
+                            "",
                         );
                         pr.payload.markDelivered();
                         frame_presented = true;
