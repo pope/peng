@@ -729,26 +729,65 @@ fn writeSixelBandSparse(
         cursors[entry.color] = dst + 1;
     }
 
-    var first_in_band = true;
+    var active_colors: [max_colors]u8 = undefined;
+    var active_len: usize = 0;
     for (0..pal_len) |ci| {
-        const count = color_counts[ci];
-        if (count == 0) continue;
-
-        if (!first_in_band) {
-            try out.appendByte('$');
+        if (color_counts[ci] > 0) {
+            active_colors[active_len] = @intCast(ci);
+            active_len += 1;
         }
-        first_in_band = false;
-        try out.appendByte('#');
-        try out.appendUint(ci);
+    }
+    if (active_len == 0) return;
 
+    // Sort active colors descending by column count so the dominant color
+    // emits first as a single full-band run and earlier colors maximize
+    // don't-care overdraw bits for RLE merging.
+    for (1..active_len) |i| {
+        const key = active_colors[i];
+        const key_cnt = color_counts[key];
+        var j = i;
+        while (j > 0 and color_counts[active_colors[j - 1]] < key_cnt) {
+            active_colors[j] = active_colors[j - 1];
+            j -= 1;
+        }
+        active_colors[j] = key;
+    }
+
+    const full_band_mask: u8 = @intCast((@as(u16, 1) << @intCast(band_h)) - 1);
+    var later_mask_buf: [max_preview_dim]u8 = undefined;
+    const later_mask = later_mask_buf[0..w];
+    @memset(later_mask, full_band_mask);
+
+    for (active_colors[0..active_len], 0..) |ci, order_idx| {
+        const count = color_counts[ci];
         const start = offsets[ci];
         const entries = sorted_entries[start .. start + count];
 
+        // Remove this color's own bits from `later_mask`; any remaining 1-bits
+        // belong to colors drawn strictly later and are safe to overdraw.
+        for (entries) |entry| {
+            later_mask[entry.x] &= ~entry.mask;
+        }
+
+        if (order_idx > 0) {
+            try out.appendByte('$');
+        }
+        try out.appendByte('#');
+        try out.appendUint(ci);
+
+        // The dominant color (drawn first) can fill the entire band in one run
+        // because every other pixel in the band will be overwritten later.
+        if (order_idx == 0) {
+            const slot = try out.reserve(22);
+            out.commit(BandBuf.encodeRleRun(slot, 63 + full_band_mask, w));
+            continue;
+        }
+
         var prev_x: i32 = -1;
-        var run_ch: u8 = 0;
+        var run_mask: u8 = 0;
         var run_len: usize = 0;
 
-        for (entries) |entry| {
+        for (entries, 0..) |entry, e_idx| {
             // Reserve a fixed 44-byte window (two 22-byte RLE runs max) once
             // per entry so inner `encodeRleRun` calls write into typed
             // `*[22]u8` slices without unchecked APIs or error propagation.
@@ -757,22 +796,61 @@ fn writeSixelBandSparse(
             const cur_x: i32 = entry.x;
             const gap: usize = @intCast(cur_x - prev_x - 1);
             if (gap > 0) {
-                if (run_len > 0) {
-                    n += BandBuf.encodeRleRun(slot[0..22], run_ch, run_len);
-                    run_len = 0;
+                var bridged = false;
+                if (run_len > 0 and gap <= 12) {
+                    const gx_start: usize = @intCast(prev_x + 1);
+                    bridged = true;
+                    for (gx_start..gx_start + gap) |gx| {
+                        if ((run_mask & ~later_mask[gx]) != 0) {
+                            bridged = false;
+                            break;
+                        }
+                    }
                 }
-                n += BandBuf.encodeRleRun(slot[n..][0..22], '?', gap);
+                if (bridged) {
+                    run_len += gap;
+                } else {
+                    if (run_len > 0) {
+                        n += BandBuf.encodeRleRun(
+                            slot[0..22],
+                            63 + run_mask,
+                            run_len,
+                        );
+                        run_len = 0;
+                    }
+                    n += BandBuf.encodeRleRun(slot[n..][0..22], '?', gap);
+                }
             }
 
-            const ch: u8 = 63 + entry.mask;
-            if (run_len == 0) {
-                run_ch = ch;
-                run_len = 1;
-            } else if (ch == run_ch) {
+            const req = entry.mask;
+            const allowed = req | later_mask[entry.x];
+            if (run_len > 0 and
+                (run_mask & req) == req and
+                (run_mask & ~allowed) == 0)
+            {
                 run_len += 1;
             } else {
-                n += BandBuf.encodeRleRun(slot[0..22], run_ch, run_len);
-                run_ch = ch;
+                if (run_len > 0) {
+                    n += BandBuf.encodeRleRun(
+                        slot[0..22],
+                        63 + run_mask,
+                        run_len,
+                    );
+                }
+                var next_mask = req;
+                if (e_idx + 1 < entries.len) {
+                    const nxt = entries[e_idx + 1];
+                    if (nxt.x == entry.x + 1) {
+                        const combined = req | nxt.mask;
+                        const nxt_allowed = nxt.mask | later_mask[nxt.x];
+                        if ((combined & ~allowed) == 0 and
+                            (combined & ~nxt_allowed) == 0)
+                        {
+                            next_mask = combined;
+                        }
+                    }
+                }
+                run_mask = next_mask;
                 run_len = 1;
             }
             out.commit(n);
@@ -780,7 +858,7 @@ fn writeSixelBandSparse(
         }
         if (run_len > 0) {
             const slot = try out.reserve(22);
-            out.commit(BandBuf.encodeRleRun(slot, run_ch, run_len));
+            out.commit(BandBuf.encodeRleRun(slot, 63 + run_mask, run_len));
         }
     }
 }
@@ -1072,4 +1150,141 @@ test "writeSixelPreview premultiplies translucent alpha across SIMD and tail" {
         "\x1bP0;1;0q\"1;1;9;1#0;2;50;0;0#0!9@\x1b\\",
         aw.written(),
     );
+}
+
+test "writeSixelPreview overdraw RLE decodes bit-for-bit losslessly" {
+    const allocator = std.testing.allocator;
+    const w: usize = 37;
+    const h: usize = 15;
+    const pitch: usize = w * 4;
+    const pixels = try allocator.alloc(u8, pitch * h);
+    defer allocator.free(pixels);
+
+    // 4-color periodic pattern + sparse 5th accent (> 12-col gap) and partial
+    // final band (15 % 6 == 3) to exercise bridging, unbridged gaps, and
+    // `full_band_mask` bounds.
+    const swatches = [4][3]u8{
+        .{ 255, 0, 0 },
+        .{ 0, 255, 0 },
+        .{ 0, 0, 255 },
+        .{ 255, 255, 0 },
+    };
+    for (0..h) |y| {
+        for (0..w) |x| {
+            const c: [3]u8 = if (x == 1 or x == 30)
+                .{ 0, 255, 255 }
+            else
+                swatches[(x / 2 + y * 3 + (x & 1)) & 3];
+            const off = y * pitch + x * 4;
+            pixels[off + 0] = c[0];
+            pixels[off + 1] = c[1];
+            pixels[off + 2] = c[2];
+            pixels[off + 3] = 255;
+        }
+    }
+
+    var aw = std.Io.Writer.Allocating.init(allocator);
+    defer aw.deinit();
+    try writeSixelPreview(allocator, &aw.writer, pixels, pitch, .{
+        .w = @intCast(w),
+        .h = @intCast(h),
+    });
+    const encoded = aw.written();
+
+    // Decode Sixel DCS back to RGB using its emitted palette.
+    var pal_rgb: [max_colors][3]u8 = @splat(.{ 0, 0, 0 });
+    const out_rgb = try allocator.alloc([3]u8, w * h);
+    defer allocator.free(out_rgb);
+    @memset(out_rgb, .{ 0, 0, 0 });
+
+    const q_idx = std.mem.findScalar(u8, encoded, 'q').?;
+    var i: usize = q_idx + 1;
+    var cur_color: u8 = 0;
+    var cur_x: usize = 0;
+    var band_y: usize = 0;
+    while (i < encoded.len) {
+        const ch = encoded[i];
+        if (ch == '\x1b') break;
+        if (ch == '"') {
+            i += 1;
+            while (i < encoded.len and
+                (std.ascii.isDigit(encoded[i]) or encoded[i] == ';')) : (i += 1)
+            {}
+            continue;
+        }
+        if (ch == '#') {
+            i += 1;
+            var ci: usize = 0;
+            while (i < encoded.len and std.ascii.isDigit(encoded[i])) {
+                ci = ci * 10 + (encoded[i] - '0');
+                i += 1;
+            }
+            cur_color = @intCast(ci);
+            if (i < encoded.len and encoded[i] == ';') {
+                // Palette definition: #ci;2;r;g;b
+                i += 1; // skip ';'
+                while (i < encoded.len and encoded[i] != ';') : (i += 1) {}
+                i += 1;
+                var vals = [3]u8{ 0, 0, 0 };
+                for (0..3) |comp| {
+                    var v: usize = 0;
+                    while (i < encoded.len and
+                        std.ascii.isDigit(encoded[i])) : (i += 1)
+                    {
+                        v = v * 10 + (encoded[i] - '0');
+                    }
+                    vals[comp] = @intCast((v * 255 + 50) / 100);
+                    if (comp < 2 and i < encoded.len and encoded[i] == ';') {
+                        i += 1;
+                    }
+                }
+                pal_rgb[cur_color] = vals;
+            }
+            continue;
+        }
+        if (ch == '$') {
+            cur_x = 0;
+            i += 1;
+            continue;
+        }
+        if (ch == '-') {
+            cur_x = 0;
+            band_y += 6;
+            i += 1;
+            continue;
+        }
+        var repeat: usize = 1;
+        var sixel_ch = ch;
+        if (ch == '!') {
+            i += 1;
+            repeat = 0;
+            while (i < encoded.len and std.ascii.isDigit(encoded[i])) {
+                repeat = repeat * 10 + (encoded[i] - '0');
+                i += 1;
+            }
+            sixel_ch = encoded[i];
+        }
+        const mask: u8 = sixel_ch - 63;
+        for (0..repeat) |_| {
+            for (0..6) |bit| {
+                if ((mask & (@as(u8, 1) << @intCast(bit))) != 0) {
+                    try std.testing.expect(band_y + bit < h);
+                    try std.testing.expect(cur_x < w);
+                    out_rgb[(band_y + bit) * w + cur_x] = pal_rgb[cur_color];
+                }
+            }
+            cur_x += 1;
+        }
+        i += 1;
+    }
+
+    for (0..h) |y| {
+        for (0..w) |x| {
+            const off = y * pitch + x * 4;
+            const got = out_rgb[y * w + x];
+            try std.testing.expectEqual(pixels[off + 0], got[0]);
+            try std.testing.expectEqual(pixels[off + 1], got[1]);
+            try std.testing.expectEqual(pixels[off + 2], got[2]);
+        }
+    }
 }
