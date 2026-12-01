@@ -7,6 +7,7 @@
 const infobar = @import("infobar.zig");
 const intents = @import("intents");
 const palette = @import("palette");
+const quality = @import("quality.zig");
 const std = @import("std");
 const triage = @import("triage");
 const vaxis = @import("vaxis");
@@ -18,6 +19,7 @@ const DirectoryEntry = vfs.DirectoryEntry;
 const MediaEntry = vfs.MediaEntry;
 const palette_action_items = intents.actions.palette_action_items;
 const PaletteState = palette.PaletteState;
+const QualityStats = quality.QualityStats;
 
 const bg_modal: vaxis.Color = .{ .rgb = .{ 24, 24, 37 } };
 const bg_selected: vaxis.Color = .{ .rgb = .{ 49, 50, 68 } };
@@ -64,6 +66,7 @@ pub const StatsModel = struct {
     cached_entries: usize = 0,
     total_images: usize = 0,
     debug_show_thumb: bool = false,
+    quality_stats: QualityStats = .unsupported,
 };
 
 fn modeAccent(mode: ActivePaletteMode) vaxis.Color {
@@ -494,6 +497,33 @@ fn formatMs(allocator: std.mem.Allocator, ms: f64) []const u8 {
     return allocator.print("{d:.2} ms", .{ms}) catch "-";
 }
 
+fn formatQualityStats(
+    allocator: std.mem.Allocator,
+    stats: QualityStats,
+) []const u8 {
+    return switch (stats) {
+        .unsupported => "1x (n/a)",
+        .calibrating => "1x (calibrating)",
+        .full_only => |ms| if (std.math.isFinite(ms) and ms >= 0.0)
+            allocator.print("1x (full, {d:.1} ms avg)", .{ms}) catch
+                "1x (full)"
+        else
+            "1x (full)",
+        .armed_on_motion => |ms| if (std.math.isFinite(ms) and ms >= 0.0)
+            allocator.print(
+                "1x (0.5x on motion, {d:.1} ms avg)",
+                .{ms},
+            ) catch "1x (0.5x on motion)"
+        else
+            "1x (0.5x on motion)",
+        .interactive_active => |ms| if (std.math.isFinite(ms) and ms >= 0.0)
+            allocator.print("0.5x active ({d:.1} ms avg)", .{ms}) catch
+                "0.5x active"
+        else
+            "0.5x active",
+    };
+}
+
 /// Renders the Stats for Nerds (`toggle_stats`) telemetry modal centered
 /// inside `parent`. Formatted strings are allocated from `frame_allocator`,
 /// which must outlive `vaxis.render`.
@@ -502,7 +532,7 @@ pub fn renderStats(
     model: StatsModel,
     frame_allocator: std.mem.Allocator,
 ) void {
-    const inner = createCenteredModal(parent, 64, 14, fg_mauve) orelse return;
+    const inner = createCenteredModal(parent, 64, 15, fg_mauve) orelse return;
 
     _ = writeClippedRow(inner, 0, 1, inner.width -| 2, "Stats for Nerds", .{
         .fg = fg_mauve,
@@ -536,6 +566,10 @@ pub fn renderStats(
         },
     ) catch "-";
     const enc_str = formatMs(frame_allocator, model.term_encode_ms);
+    const quality_str = formatQualityStats(
+        frame_allocator,
+        model.quality_stats,
+    );
     const vram_str = if (model.vram_bytes > 0)
         formatByteSize(frame_allocator, model.vram_bytes)
     else
@@ -552,6 +586,7 @@ pub fn renderStats(
         .{ .label = "CPU Decode", .value = io_dec_str },
         .{ .label = "GPU Pass", .value = gpu_str },
         .{ .label = "Term Encode", .value = enc_str },
+        .{ .label = "Quality", .value = quality_str },
         .{ .label = "Image VRAM", .value = vram_str },
         .{ .label = "Cache", .value = cache_str },
         .{

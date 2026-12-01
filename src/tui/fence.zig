@@ -102,32 +102,52 @@ pub const PresentFence = struct {
         }
     }
 
-    /// Handles a `cursor_position` reply from the terminal, releasing any
-    /// in-flight fence and confirming the terminal supports `CSI 6 n`.
+    /// Handles a `cursor_position` reply from the terminal at `now_ms`,
+    /// releasing any in-flight fence, confirming `CSI 6 n` support, and
+    /// returning the measured round-trip latency in milliseconds when a fence
+    /// was in flight.
     ///
     /// TODO: `CSI 6 n` replies carry no frame ID, so a late reply from a
     /// timed-out frame can release the next `.in_flight` frame early (depth 2
     /// until inputs pause). Revisit with stale-ack tracking if slow frames
     /// cause noticeable depth-2 lag.
-    pub fn onAck(self: *PresentFence) void {
+    pub fn onAck(self: *PresentFence, now_ms: u64) ?u64 {
         switch (self.state) {
-            .in_flight => {
+            .in_flight => |f| {
+                const rtt = now_ms -| f.sent_at_ms;
                 self.state = .idle;
                 self.ack_support = .verified;
+                return rtt;
             },
-            .idle => self.ack_support = .verified,
-            .disabled => {},
+            .idle => {
+                self.ack_support = .verified;
+                return null;
+            },
+            .disabled => return null,
         }
     }
 
-    /// Returns `true` while an in-flight frame has not yet been acknowledged
-    /// and has not exceeded `timeout_ms`. Automatically transitions to `.idle`
-    /// (or `.disabled` if the terminal has never replied) on timeout.
-    pub fn isBusy(self: *PresentFence, now_ms: u64) bool {
+    /// Result of checking whether an in-flight fence is still blocking new
+    /// frames.
+    pub const BusyStatus = union(enum) {
+        /// No fence is currently blocking presentation.
+        ready,
+        /// A fence is still in flight and has not reached `timeout_ms`.
+        busy,
+        /// The in-flight fence just expired at `timeout_ms`. Payload holds
+        /// `timeout_ms` when the terminal has previously acknowledged
+        /// `CSI 6 n`, or `null` while unverified.
+        timed_out: ?u64,
+    };
+
+    /// Checks whether an in-flight frame is still blocking presentation at
+    /// `now_ms`. Automatically transitions to `.idle` (or `.disabled` if the
+    /// terminal has never replied) on timeout.
+    pub fn checkBusy(self: *PresentFence, now_ms: u64) BusyStatus {
         switch (self.state) {
-            .idle, .disabled => return false,
+            .idle, .disabled => return .ready,
             .in_flight => |f| {
-                if (now_ms -| f.sent_at_ms < self.timeout_ms) return true;
+                if (now_ms -| f.sent_at_ms < self.timeout_ms) return .busy;
                 switch (self.ack_support) {
                     .unverified => |*timeouts| {
                         timeouts.* +|= 1;
@@ -135,10 +155,13 @@ pub const PresentFence = struct {
                             .disabled
                         else
                             .idle;
+                        return .{ .timed_out = null };
                     },
-                    .verified => self.state = .idle,
+                    .verified => {
+                        self.state = .idle;
+                        return .{ .timed_out = self.timeout_ms };
+                    },
                 }
-                return false;
             },
         }
     }
@@ -169,7 +192,10 @@ pub const PresentFence = struct {
 test "PresentFence blocks while in-flight and releases on ack" {
     var fence = PresentFence.init(false);
     try std.testing.expect(fence.shouldSend());
-    try std.testing.expect(!fence.isBusy(100));
+    try std.testing.expectEqual(
+        PresentFence.BusyStatus.ready,
+        fence.checkBusy(100),
+    );
     try std.testing.expectEqual(
         PresentFence.WaitAction.normal,
         fence.waitAction(100, false),
@@ -181,7 +207,10 @@ test "PresentFence blocks while in-flight and releases on ack" {
 
     fence.markSent(100);
     try std.testing.expect(!fence.shouldSend());
-    try std.testing.expect(fence.isBusy(150));
+    try std.testing.expectEqual(
+        PresentFence.BusyStatus.busy,
+        fence.checkBusy(150),
+    );
     try std.testing.expectEqual(
         PresentFence.WaitAction.normal,
         fence.waitAction(150, false),
@@ -193,13 +222,16 @@ test "PresentFence blocks while in-flight and releases on ack" {
         fence.waitAction(150, false),
     );
 
-    fence.onAck();
+    try std.testing.expectEqual(@as(?u64, 60), fence.onAck(160));
     try std.testing.expectEqual(PresentFence.State.idle, fence.state);
     try std.testing.expectEqual(
         PresentFence.AckSupport.verified,
         fence.ack_support,
     );
-    try std.testing.expect(!fence.isBusy(160));
+    try std.testing.expectEqual(
+        PresentFence.BusyStatus.ready,
+        fence.checkBusy(160),
+    );
     try std.testing.expect(fence.shouldSend());
     try std.testing.expectEqual(
         PresentFence.WaitAction.normal,
@@ -220,7 +252,10 @@ test "PresentFence releases on timeout and disables if terminal never acks" {
             PresentFence.WaitAction.retry_now,
             fence.waitAction(start + step, false),
         );
-        try std.testing.expect(!fence.isBusy(start + step));
+        try std.testing.expectEqual(
+            PresentFence.BusyStatus{ .timed_out = null },
+            fence.checkBusy(start + step),
+        );
     }
 
     try std.testing.expectEqual(PresentFence.State.disabled, fence.state);
@@ -229,9 +264,12 @@ test "PresentFence releases on timeout and disables if terminal never acks" {
     // Once disabled, markSent/markDeferred/onAck never re-enter in_flight.
     fence.markSent(9000);
     fence.markDeferred();
-    fence.onAck();
+    try std.testing.expectEqual(@as(?u64, null), fence.onAck(9001));
     try std.testing.expectEqual(PresentFence.State.disabled, fence.state);
-    try std.testing.expect(!fence.isBusy(9001));
+    try std.testing.expectEqual(
+        PresentFence.BusyStatus.ready,
+        fence.checkBusy(9001),
+    );
     try std.testing.expectEqual(
         PresentFence.WaitAction.retry_now,
         fence.waitAction(9001, true),
@@ -246,7 +284,7 @@ test "PresentFence stays enabled after transient timeout once acked" {
     );
 
     fence.markSent(0);
-    fence.onAck();
+    try std.testing.expectEqual(@as(?u64, 15), fence.onAck(15));
     try std.testing.expectEqual(
         PresentFence.AckSupport.verified,
         fence.ack_support,
@@ -255,8 +293,12 @@ test "PresentFence stays enabled after transient timeout once acked" {
     for (0..PresentFence.max_initial_timeouts + 2) |i| {
         const start: u64 = @intCast((i + 1) * 2000);
         fence.markSent(start);
-        try std.testing.expect(
-            !fence.isBusy(start + PresentFence.remote_timeout_ms),
+        const expected: PresentFence.BusyStatus = .{
+            .timed_out = PresentFence.remote_timeout_ms,
+        };
+        try std.testing.expectEqual(
+            expected,
+            fence.checkBusy(start + PresentFence.remote_timeout_ms),
         );
     }
 

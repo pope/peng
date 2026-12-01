@@ -9,6 +9,7 @@ pub const fence = @import("fence.zig");
 pub const infobar = @import("infobar.zig");
 pub const input = @import("input.zig");
 pub const overlays = @import("overlays.zig");
+pub const quality = @import("quality.zig");
 
 test {
     _ = canvas;
@@ -17,4 +18,5 @@ test {
     _ = infobar;
     _ = input;
     _ = overlays;
+    _ = quality;
 }
