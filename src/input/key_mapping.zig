@@ -26,16 +26,8 @@ pub const PanDelta = struct {
 };
 
 /// Per-frame smooth zoom adjustment produced by `updateZoomMotion`.
-/// Carries `snap_zoom` when hitting a `1.0` detent so callers assign exact
-/// `1.0` without IEEE-754 `old_zoom * (1.0 / old_zoom)` drift.
 pub const ZoomDelta = struct {
     ratio: f32,
-    snap_zoom: ?f32 = null,
-
-    /// Returns true if this zoom delta represents no magnification change.
-    pub inline fn isIdentity(self: ZoomDelta) bool {
-        return self.ratio == 1.0 and self.snap_zoom == null;
-    }
 };
 
 pub const UnitVec2 = struct {
@@ -289,30 +281,7 @@ pub fn updateZoomMotion(
         current_held.raw() & ~ctrl.suppressed_held.raw(),
     );
 
-    // 1. If currently paused at the 1.0x detent during a continuous hold,
-    // countdown detent timer and hold zoom constant until it expires.
-    switch (ctrl.phase) {
-        .detent_pause_ms => |pause_ms| {
-            if (pause_ms > state.ZoomController.DETENT_EPSILON_MS) {
-                const rem_ms = @max(0.0, pause_ms - dt_ms);
-                ctrl.prev_held = effective_held;
-                if (effective_held.hasAny()) {
-                    const eps = state.ZoomController.DETENT_EPSILON_MS;
-                    ctrl.phase = if (rem_ms > eps)
-                        .{ .detent_pause_ms = rem_ms }
-                    else
-                        .idle;
-                } else {
-                    ctrl.clearMotion();
-                }
-                return null;
-            }
-            ctrl.phase = .idle;
-        },
-        .idle, .tap => {},
-    }
-
-    // 2. Detect newly pressed keys from rest
+    // 1. Detect newly pressed keys from rest
     const pressed_flags = state.ZoomFlags.fromRaw(pressed_mask);
     var newly_pressed_in = effective_held.in and !ctrl.prev_held.in;
     var newly_pressed_out = effective_held.out and !ctrl.prev_held.out;
@@ -323,26 +292,26 @@ pub fn updateZoomMotion(
 
     if (!ctrl.prev_held.hasAny()) {
         if (newly_pressed_in and !newly_pressed_out) {
-            ctrl.triggerTap(.in, current_zoom);
+            ctrl.triggerTap(.in);
         } else if (newly_pressed_out and !newly_pressed_in) {
-            ctrl.triggerTap(.out, current_zoom);
+            ctrl.triggerTap(.out);
         }
     }
 
-    // 3. Opposing keys cancel out
+    // 2. Opposing keys cancel out
     if (effective_held.in and effective_held.out) {
         ctrl.clearMotion();
         return null;
     }
 
-    // 4. Determine active direction: physically held keys take precedence;
+    // 3. Determine active direction: physically held keys take precedence;
     // if keys released but smooth tap travel remains, use tap direction.
     const active_dir: state.ZoomDirection = if (effective_held.in)
         .in
     else if (effective_held.out)
         .out
     else switch (ctrl.phase) {
-        .idle, .detent_pause_ms => {
+        .idle => {
             ctrl.clearMotion();
             return null;
         },
@@ -361,22 +330,12 @@ pub fn updateZoomMotion(
             .tap => |t| if (t.direction != active_dir) {
                 ctrl.phase = .idle;
             },
-            .idle, .detent_pause_ms => {},
+            .idle => {},
         }
     }
 
-    // Preserve detent_target for Step 7 before Step 5 settles .tap to .idle.
-    const tap_detent_target: ?f32 = switch (ctrl.phase) {
-        .tap => |t| if (t.direction == active_dir)
-            t.detent_target
-        else
-            null,
-        .idle, .detent_pause_ms => null,
-    };
-
-    // 5. Calculate log-space displacement at constant GLIDE_RATE
+    // 4. Calculate log-space displacement at constant GLIDE_RATE
     var step_log = state.ZoomController.GLIDE_RATE * dt_sec;
-    var tap_completed_idle = false;
 
     switch (ctrl.phase) {
         .tap => |t| {
@@ -389,87 +348,37 @@ pub fn updateZoomMotion(
                     .tap = .{
                         .direction = t.direction,
                         .remaining_log = next_rem,
-                        .detent_target = t.detent_target,
                     },
                 };
             } else {
                 if (!effective_held.hasAny()) {
                     step_log = t.remaining_log;
-                    tap_completed_idle = true;
                 }
                 ctrl.phase = .idle;
             }
         },
-        .idle, .detent_pause_ms => {},
+        .idle => {},
     }
 
     ctrl.prev_held = effective_held;
 
     if (step_log <= 0.0) return null;
 
-    // 6. Calculate scale ratio this frame
+    // 5. Calculate scale ratio this frame and clamp bounds
     const sign: f32 = switch (active_dir) {
         .in => 1.0,
         .out => -1.0,
     };
-    var ratio = @exp(sign * step_log);
-    var next_zoom = current_zoom * ratio;
-
-    // 7. Check 1.0x detent crossing
-    var hit_detent = false;
-    if (tap_detent_target) |dt| {
-        switch (active_dir) {
-            .in => if (next_zoom >= dt) {
-                next_zoom = dt;
-                ratio = next_zoom / current_zoom;
-                ctrl.phase = .idle;
-                hit_detent = true;
-            },
-            .out => if (next_zoom <= dt) {
-                next_zoom = dt;
-                ratio = next_zoom / current_zoom;
-                ctrl.phase = .idle;
-                hit_detent = true;
-            },
-        }
-        if (!hit_detent and tap_completed_idle) {
-            next_zoom = dt;
-            ratio = next_zoom / current_zoom;
-            hit_detent = true;
-        }
-    } else {
-        switch (active_dir) {
-            .in => if (current_zoom < 1.0 and next_zoom >= 1.0) {
-                next_zoom = 1.0;
-                ratio = next_zoom / current_zoom;
-                hit_detent = true;
-            },
-            .out => if (current_zoom > 1.0 and next_zoom <= 1.0) {
-                next_zoom = 1.0;
-                ratio = next_zoom / current_zoom;
-                hit_detent = true;
-            },
-        }
-    }
-
-    if (hit_detent and effective_held.hasAny()) {
-        ctrl.phase = .{
-            .detent_pause_ms = state.ZoomController.DETENT_PAUSE_MS,
-        };
-    }
-
-    // 8. Clamping bounds
+    const next_zoom = current_zoom * @exp(sign * step_log);
     const clamped_zoom = state.clampZoomFactor(next_zoom).get();
     if (clamped_zoom == current_zoom) {
         ctrl.phase = .idle;
         ctrl.prev_held = effective_held;
         return null;
     }
-    ratio = clamped_zoom / current_zoom;
 
     return ZoomDelta{
-        .ratio = ratio,
-        .snap_zoom = if (hit_detent) clamped_zoom else null,
+        .ratio = clamped_zoom / current_zoom,
     };
 }
 
@@ -1081,45 +990,10 @@ test "updateZoomMotion opposing keys cancel out" {
     try std.testing.expect(!ctrl.isBusy());
 }
 
-test "updateZoomMotion snap to 1.0 detent on tap" {
-    var ctrl: ZoomController = .{};
-    const empty_keys = [_]Key{};
-    const dt_ms = 16.0;
-
-    // 0.85 * 1.25 = 1.0625 >= 1.0 -> should snap to exactly 1.0
-    var current_zoom: f32 = 0.85;
-    const step0 = updateZoomMotion(
-        &ctrl,
-        .{ .in = true },
-        &empty_keys,
-        current_zoom,
-        dt_ms,
-    );
-    if (step0) |s| {
-        current_zoom *= s.ratio;
-    }
-
-    while (ctrl.isBusy()) {
-        const step = updateZoomMotion(
-            &ctrl,
-            .{},
-            &empty_keys,
-            current_zoom,
-            dt_ms,
-        );
-        if (step) |s| {
-            current_zoom *= s.ratio;
-        }
-    }
-
-    try std.testing.expectApproxEqAbs(@as(f32, 1.0), current_zoom, 0.0001);
-}
-
-test "updateZoomMotion detent pause on continuous hold" {
+test "updateZoomMotion crosses 1.0 smoothly on hold without pausing" {
     var ctrl: ZoomController = .{};
     const empty_keys = [_]Key{};
 
-    // 0.999 approaching 1.0
     var current_zoom: f32 = 0.999;
     const step1 = updateZoomMotion(
         &ctrl,
@@ -1130,13 +1004,9 @@ test "updateZoomMotion detent pause on continuous hold" {
     );
     try std.testing.expect(step1 != null);
     current_zoom *= step1.?.ratio;
-    try std.testing.expectApproxEqAbs(@as(f32, 1.0), current_zoom, 0.0001);
-    switch (ctrl.phase) {
-        .detent_pause_ms => |ms| try std.testing.expect(ms > 0.0),
-        .idle, .tap => return error.TestUnexpectedResult,
-    }
+    try std.testing.expect(current_zoom > 1.0);
 
-    // While holding during pause, returns null (held at 1.0)
+    // Continuing to hold keeps zooming immediately on the very next frame.
     const step2 = updateZoomMotion(
         &ctrl,
         .{ .in = true },
@@ -1144,71 +1014,8 @@ test "updateZoomMotion detent pause on continuous hold" {
         current_zoom,
         16.0,
     );
-    try std.testing.expectEqual(@as(?ZoomDelta, null), step2);
-}
-
-test "updateZoomMotion key release during detent pause settles to idle" {
-    var ctrl: ZoomController = .{};
-    const empty_keys = [_]Key{};
-
-    var current_zoom: f32 = 0.999;
-    const hit = updateZoomMotion(
-        &ctrl,
-        .{ .in = true },
-        &empty_keys,
-        current_zoom,
-        16.0,
-    );
-    try std.testing.expect(hit != null);
-    current_zoom *= hit.?.ratio;
-    try std.testing.expectApproxEqAbs(@as(f32, 1.0), current_zoom, 0.0001);
-
-    // Releasing held key during detent pause clears phase immediately
-    const released = updateZoomMotion(
-        &ctrl,
-        .{},
-        &empty_keys,
-        current_zoom,
-        16.0,
-    );
-    try std.testing.expectEqual(@as(?ZoomDelta, null), released);
-    try std.testing.expectEqual(state.ZoomPhase.idle, ctrl.phase);
-    try std.testing.expect(!ctrl.isBusy());
-}
-
-test "updateZoomMotion final-step tap crossing 1.0 snaps to detent" {
-    var ctrl: ZoomController = .{};
-    const empty_keys = [_]Key{};
-    const dt_ms = 16.0;
-
-    // 0.805 * 1.25 = 1.00625 >= 1.0: crosses 1.0 only on the final frame
-    // when remaining_log drains to idle in Step 5.
-    var current_zoom: f32 = 0.805;
-    const step0 = updateZoomMotion(
-        &ctrl,
-        .{},
-        &[_]Key{.char_i},
-        current_zoom,
-        dt_ms,
-    );
-    try std.testing.expect(step0 != null);
-    current_zoom *= step0.?.ratio;
-
-    while (ctrl.isBusy()) {
-        const step = updateZoomMotion(
-            &ctrl,
-            .{},
-            &empty_keys,
-            current_zoom,
-            dt_ms,
-        );
-        if (step) |s| {
-            current_zoom *= s.ratio;
-        }
-    }
-
-    try std.testing.expectEqual(state.ZoomPhase.idle, ctrl.phase);
-    try std.testing.expectApproxEqAbs(@as(f32, 1.0), current_zoom, 0.0001);
+    try std.testing.expect(step2 != null);
+    try std.testing.expect(step2.?.ratio > 1.0);
 }
 
 test "updateZoomMotion released tap crossing 1.0 with suppressed key" {
@@ -1216,8 +1023,6 @@ test "updateZoomMotion released tap crossing 1.0 with suppressed key" {
     ctrl.suppress(.{ .in = true });
     const empty_keys = [_]Key{};
 
-    // Tap 'o' across 1.0 while '.in' remains physically held in
-    // suppressed_held (e.g. from modal open). Must stay .idle on crossing.
     var current_zoom: f32 = 1.1;
     const step0 = updateZoomMotion(
         &ctrl,
@@ -1227,14 +1032,10 @@ test "updateZoomMotion released tap crossing 1.0 with suppressed key" {
         16.0,
     );
     try std.testing.expect(step0 != null);
-    current_zoom = step0.?.snap_zoom orelse (current_zoom * step0.?.ratio);
+    current_zoom *= step0.?.ratio;
 
     var frames: usize = 0;
     while (ctrl.isBusy() and frames < 40) : (frames += 1) {
-        switch (ctrl.phase) {
-            .idle, .tap => {},
-            .detent_pause_ms => return error.TestUnexpectedResult,
-        }
         const step = updateZoomMotion(
             &ctrl,
             .{ .in = true },
@@ -1243,13 +1044,17 @@ test "updateZoomMotion released tap crossing 1.0 with suppressed key" {
             16.0,
         );
         if (step) |s| {
-            current_zoom = s.snap_zoom orelse (current_zoom * s.ratio);
+            current_zoom *= s.ratio;
         }
     }
 
     try std.testing.expectEqual(state.ZoomPhase.idle, ctrl.phase);
     try std.testing.expect(!ctrl.isBusy());
-    try std.testing.expectEqual(@as(f32, 1.0), current_zoom);
+    try std.testing.expectApproxEqAbs(
+        @as(f32, 1.1 / 1.25),
+        current_zoom,
+        0.001,
+    );
 }
 
 test "updateZoomMotion key release stops immediately after hold" {
@@ -1301,7 +1106,7 @@ test "updateZoomMotion held direction reversal clears stale tap" {
         16.0,
     );
     try std.testing.expect(f0 != null);
-    const z_f0 = f0.?.snap_zoom orelse (0.95 * f0.?.ratio);
+    const z_f0 = 0.95 * f0.?.ratio;
     try std.testing.expect(z_f0 > 0.95);
 
     const f1 = updateZoomMotion(
@@ -1312,9 +1117,8 @@ test "updateZoomMotion held direction reversal clears stale tap" {
         16.0,
     );
     try std.testing.expect(f1 != null);
-    const z_f1 = f1.?.snap_zoom orelse (z_f0 * f1.?.ratio);
+    const z_f1 = z_f0 * f1.?.ratio;
     try std.testing.expect(z_f1 < z_f0);
-    try std.testing.expectEqual(@as(?f32, null), f1.?.snap_zoom);
     try std.testing.expectEqual(state.ZoomPhase.idle, ctrl_in_out.phase);
 
     const f2 = updateZoomMotion(&ctrl_in_out, .{}, &empty_keys, z_f1, 16.0);
@@ -1331,7 +1135,7 @@ test "updateZoomMotion held direction reversal clears stale tap" {
         16.0,
     );
     try std.testing.expect(g0 != null);
-    const z_g0 = g0.?.snap_zoom orelse (1.05 * g0.?.ratio);
+    const z_g0 = 1.05 * g0.?.ratio;
     try std.testing.expect(z_g0 < 1.05);
 
     const g1 = updateZoomMotion(
@@ -1342,9 +1146,8 @@ test "updateZoomMotion held direction reversal clears stale tap" {
         16.0,
     );
     try std.testing.expect(g1 != null);
-    const z_g1 = g1.?.snap_zoom orelse (z_g0 * g1.?.ratio);
+    const z_g1 = z_g0 * g1.?.ratio;
     try std.testing.expect(z_g1 > z_g0);
-    try std.testing.expectEqual(@as(?f32, null), g1.?.snap_zoom);
     try std.testing.expectEqual(state.ZoomPhase.idle, ctrl_out_in.phase);
 
     const g2 = updateZoomMotion(&ctrl_out_in, .{}, &empty_keys, z_g1, 16.0);
@@ -1441,81 +1244,56 @@ fn runZoomTapForTest(
     key: Key,
     start_zoom: f32,
     dt_ms: f32,
-) struct { zoom: f32, snap_zoom: ?f32 } {
+) f32 {
     const empty_keys = [_]Key{};
     const pressed = [_]Key{key};
     var zoom = start_zoom;
-    var snap_zoom: ?f32 = null;
 
     const first = updateZoomMotion(ctrl, .{}, &pressed, zoom, dt_ms);
-    if (first) |s| {
-        if (s.snap_zoom) |sz| snap_zoom = sz;
-        zoom = s.snap_zoom orelse (zoom * s.ratio);
-    }
+    if (first) |s| zoom *= s.ratio;
 
     var guard: usize = 0;
     while (ctrl.isBusy() and guard < 500) : (guard += 1) {
         const step = updateZoomMotion(ctrl, .{}, &empty_keys, zoom, dt_ms);
-        if (step) |s| {
-            if (s.snap_zoom) |sz| snap_zoom = sz;
-            zoom = s.snap_zoom orelse (zoom * s.ratio);
-        }
+        if (step) |s| zoom *= s.ratio;
     }
-    return .{
-        .zoom = zoom,
-        .snap_zoom = snap_zoom,
-    };
+    return zoom;
 }
 
-test "updateZoomMotion released tap detent snap and roundtrips" {
+test "updateZoomMotion released tap roundtrips cleanly across 1.0" {
     const dt_cases = [_]f32{ 1.0, 16.666666, 33.333333, 50.0 };
     for (dt_cases) |dt_ms| {
         var ctrl: ZoomController = .{};
 
-        // 0.8 -> .in snaps cleanly to 1.0
+        // 0.8 * 1.25 = 1.0 and 1.25 / 1.25 = 1.0 naturally without detent.
         const r_in = runZoomTapForTest(&ctrl, .char_i, 0.8, dt_ms);
-        try std.testing.expectEqual(@as(?f32, 1.0), r_in.snap_zoom);
-        try std.testing.expectEqual(@as(f32, 1.0), r_in.zoom);
+        try std.testing.expectApproxEqAbs(@as(f32, 1.0), r_in, 0.001);
         try std.testing.expectEqual(state.ZoomPhase.idle, ctrl.phase);
         try std.testing.expect(!ctrl.isBusy());
 
-        // 1.25 -> .out snaps cleanly to 1.0
         ctrl.reset();
         const r_out = runZoomTapForTest(&ctrl, .char_o, 1.25, dt_ms);
-        try std.testing.expectEqual(@as(?f32, 1.0), r_out.snap_zoom);
-        try std.testing.expectEqual(@as(f32, 1.0), r_out.zoom);
+        try std.testing.expectApproxEqAbs(@as(f32, 1.0), r_out, 0.001);
         try std.testing.expectEqual(state.ZoomPhase.idle, ctrl.phase);
         try std.testing.expect(!ctrl.isBusy());
 
         // Roundtrip: 1.0 -> .in -> .out -> .out
         ctrl.reset();
         const a1 = runZoomTapForTest(&ctrl, .char_i, 1.0, dt_ms);
-        try std.testing.expectEqual(@as(?f32, null), a1.snap_zoom);
-        try std.testing.expectApproxEqAbs(@as(f32, 1.25), a1.zoom, 0.001);
-
-        const a2 = runZoomTapForTest(&ctrl, .char_o, a1.zoom, dt_ms);
-        try std.testing.expectEqual(@as(?f32, 1.0), a2.snap_zoom);
-        try std.testing.expectEqual(@as(f32, 1.0), a2.zoom);
-        try std.testing.expectEqual(state.ZoomPhase.idle, ctrl.phase);
-
-        const a3 = runZoomTapForTest(&ctrl, .char_o, a2.zoom, dt_ms);
-        try std.testing.expectEqual(@as(?f32, null), a3.snap_zoom);
-        try std.testing.expectApproxEqAbs(@as(f32, 0.8), a3.zoom, 0.001);
+        try std.testing.expectApproxEqAbs(@as(f32, 1.25), a1, 0.001);
+        const a2 = runZoomTapForTest(&ctrl, .char_o, a1, dt_ms);
+        try std.testing.expectApproxEqAbs(@as(f32, 1.0), a2, 0.001);
+        const a3 = runZoomTapForTest(&ctrl, .char_o, a2, dt_ms);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.8), a3, 0.001);
 
         // Roundtrip: 1.0 -> .out -> .in -> .in
         ctrl.reset();
         const b1 = runZoomTapForTest(&ctrl, .char_o, 1.0, dt_ms);
-        try std.testing.expectEqual(@as(?f32, null), b1.snap_zoom);
-        try std.testing.expectApproxEqAbs(@as(f32, 0.8), b1.zoom, 0.001);
-
-        const b2 = runZoomTapForTest(&ctrl, .char_i, b1.zoom, dt_ms);
-        try std.testing.expectEqual(@as(?f32, 1.0), b2.snap_zoom);
-        try std.testing.expectEqual(@as(f32, 1.0), b2.zoom);
-        try std.testing.expectEqual(state.ZoomPhase.idle, ctrl.phase);
-
-        const b3 = runZoomTapForTest(&ctrl, .char_i, b2.zoom, dt_ms);
-        try std.testing.expectEqual(@as(?f32, null), b3.snap_zoom);
-        try std.testing.expectApproxEqAbs(@as(f32, 1.25), b3.zoom, 0.001);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.8), b1, 0.001);
+        const b2 = runZoomTapForTest(&ctrl, .char_i, b1, dt_ms);
+        try std.testing.expectApproxEqAbs(@as(f32, 1.0), b2, 0.001);
+        const b3 = runZoomTapForTest(&ctrl, .char_i, b2, dt_ms);
+        try std.testing.expectApproxEqAbs(@as(f32, 1.25), b3, 0.001);
     }
 }
 

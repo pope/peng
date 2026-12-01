@@ -165,12 +165,7 @@ pub fn sysProcessInput(
             dt_f32,
         );
         if (zoom_opt) |z_delta| {
-            try state.pushIntent(.{
-                .zoom_by = .{
-                    .ratio = z_delta.ratio,
-                    .snap_zoom = z_delta.snap_zoom,
-                },
-            });
+            try state.pushIntent(.{ .zoom_by = z_delta.ratio });
         }
     } else {
         state.viewer.zoom_controller.suppress(input.zoom_held);
@@ -1151,10 +1146,6 @@ test "sysProcessInput released zoom tap with suppressed key settles idle" {
     while (app_st.viewer.zoom_controller.isBusy() and
         frame < 40) : (frame += 1)
     {
-        switch (app_st.viewer.zoom_controller.phase) {
-            .idle, .tap => {},
-            .detent_pause_ms => return error.TestUnexpectedResult,
-        }
         try sysProcessInput(.{
             .state = &app_st,
             .frame_allocator = allocator,
@@ -1174,9 +1165,10 @@ test "sysProcessInput released zoom tap with suppressed key settles idle" {
         app_st.viewer.zoom_controller.phase,
     );
     try std.testing.expect(!app_st.viewer.zoom_controller.isBusy());
-    try std.testing.expectEqual(
-        @as(f32, 1.0),
+    try std.testing.expectApproxEqAbs(
+        @as(f32, 1.1 / 1.25),
         app_st.viewer.viewport.zoom_factor.get(),
+        0.001,
     );
     try std.testing.expectEqual(
         input_pkg.EventWaitStrategy.wait_indefinite,
@@ -1184,7 +1176,7 @@ test "sysProcessInput released zoom tap with suppressed key settles idle" {
     );
 }
 
-test "sysProcessInput continuous zoom hold crossing 1.0 pauses once" {
+test "sysProcessInput continuous zoom hold crosses 1.0 smoothly" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
@@ -1244,32 +1236,24 @@ test "sysProcessInput continuous zoom hold crossing 1.0 pauses once" {
             .delta_time_ms = 16.0,
         };
 
-        var detent_entries: usize = 0;
-        var in_detent = false;
+        var prev_zoom = c.start_zoom;
         var frame: usize = 0;
-        while (frame < 40) : (frame += 1) {
+        while (frame < 10) : (frame += 1) {
             try sysProcessInput(ctx, false);
             try intents_sys.sysExecuteIntents(ctx);
-            const now_detent = switch (app_st.viewer.zoom_controller.phase) {
-                .detent_pause_ms => true,
-                .idle, .tap => false,
-            };
-            if (now_detent and !in_detent) {
-                detent_entries += 1;
-                try std.testing.expectEqual(
-                    @as(f32, 1.0),
-                    app_st.viewer.viewport.zoom_factor.get(),
-                );
+            const cur_zoom = app_st.viewer.viewport.zoom_factor.get();
+            if (c.expect_above_one) {
+                try std.testing.expect(cur_zoom > prev_zoom);
+            } else {
+                try std.testing.expect(cur_zoom < prev_zoom);
             }
-            in_detent = now_detent;
+            prev_zoom = cur_zoom;
         }
 
-        try std.testing.expectEqual(@as(usize, 1), detent_entries);
-        const end_zoom = app_st.viewer.viewport.zoom_factor.get();
         if (c.expect_above_one) {
-            try std.testing.expect(end_zoom > 1.0);
+            try std.testing.expect(prev_zoom > 1.0);
         } else {
-            try std.testing.expect(end_zoom < 1.0);
+            try std.testing.expect(prev_zoom < 1.0);
         }
     }
 }

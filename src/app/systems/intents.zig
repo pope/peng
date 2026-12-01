@@ -235,31 +235,9 @@ fn executeIntent(
             vp.pan_x *= ratio;
             vp.pan_y *= ratio;
         },
-        .zoom_by => |zb| vp.zoomBy(zb.ratio, zb.snap_zoom),
-        .zoom_in => {
-            vp.mode = .manual;
-            const old_zoom = vp.zoom_factor;
-            var target = old_zoom.get() * 1.25;
-            if (old_zoom.get() < 1.0 and target >= 1.0) {
-                target = 1.0;
-            }
-            vp.zoom_factor = state.clampZoomFactor(target);
-            const ratio = old_zoom.ratioTo(vp.zoom_factor);
-            vp.pan_x *= ratio;
-            vp.pan_y *= ratio;
-        },
-        .zoom_out => {
-            vp.mode = .manual;
-            const old_zoom = vp.zoom_factor;
-            var target = old_zoom.get() / 1.25;
-            if (old_zoom.get() > 1.0 and target <= 1.0) {
-                target = 1.0;
-            }
-            vp.zoom_factor = state.clampZoomFactor(target);
-            const ratio = old_zoom.ratioTo(vp.zoom_factor);
-            vp.pan_x *= ratio;
-            vp.pan_y *= ratio;
-        },
+        .zoom_by => |ratio| vp.zoomBy(ratio),
+        .zoom_in => vp.zoomBy(1.25),
+        .zoom_out => vp.zoomBy(1.0 / 1.25),
         .zoom_step_in => applyZoomStep(self, .in),
         .zoom_step_out => applyZoomStep(self, .out),
         .set_pan => |p| vp.setPan(p.x, p.y),
@@ -2528,10 +2506,7 @@ test "executeIntent - zoom_by clamps f32 underflow to ZoomFactor.MIN" {
     try executeIntent(
         &app_st,
         .{
-            .zoom_by = .{
-                .ratio = 1e-43,
-                .snap_zoom = null,
-            },
+            .zoom_by = 1e-43,
         },
         1000,
     );

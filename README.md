@@ -50,8 +50,8 @@ ______________________________________________________________________
 | `p` / `[` / `Backspace` / `Left`        | Previous Image                                                      |
 | `Home` / `End`                          | Jump to First / Last Image                                          |
 | `Shift+G`                               | Go to Image Dialog (Numeric Jump)                                   |
-| `i` / `+` / `=`                         | Zoom In (with 100% snap detent)                                     |
-| `o` / `-`                               | Zoom Out (with 100% snap detent)                                    |
+| `i` / `+` / `=`                         | Zoom In                                                             |
+| `o` / `-`                               | Zoom Out                                                            |
 | `Shift+I` / `Shift+O`                   | Zoom Step In / Out (predefined levels: fit, fill, 100%, 200%, 400%) |
 | `a`                                     | Actual Size (1:1 / 100% Universal Pixel Zoom)                       |
 | `r` / `0`                               | Reset Zoom & Pan                                                    |

@@ -49,14 +49,13 @@ description: 2-pass RenderPacket & Dual Kawase blur, GlyphCacheKey atlas, HiDPI/
     `PositiveDimsU32`, converted via `DpiScale`). Pass typed wrappers rather than
     raw `w, h` / `x, y` scalars, and scale docked UI deductions by `DpiScale`
     before subtracting from physical dimensions.
-- **Zoom Sizing, Detents & Overflow Routing**:
+- **Zoom Sizing & Overflow Routing**:
   - Never multiply `.fit`/`.fill` `computeDrawDims` bounds by $Z\_{\\text{base}}$ a
     second time; compute manual/outgoing transition quads from unrotated source
     dims $\\times$ `ZoomFactor` guarded by `isFinite(z) and z > 0`.
   - Call `updateCurrentRotation()` *before* `ZoomFactor.init(getBaseScale())`.
-  - Detect $1.0\\times$ zoom detents via boundary crossing (`(old < 1 and new >= 1)`
-    or `(old > 1 and new <= 1)`), and switch `h/j/k/l`/arrows between navigation
-    and panning strictly on `isImageOverflowing()`.
+  - Switch `h/j/k/l`/arrows between navigation and panning strictly on
+    `isImageOverflowing()`.
 
 ## 3. Event Loop Sleeping, Modal Dismissal & Crossfades
 

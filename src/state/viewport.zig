@@ -173,20 +173,14 @@ pub const ViewportParams = struct {
         };
     }
 
-    /// Applies a relative multiplicative zoom `ratio` (or optional absolute
-    /// `snap_zoom` detent target), switching to `.manual` mode and scaling
-    /// `pan_x`/`pan_y` proportionally around the viewport center.
-    pub fn zoomBy(self: *ViewportParams, ratio: f32, snap_zoom: ?f32) void {
+    /// Applies a relative multiplicative zoom `ratio`, switching to `.manual`
+    /// mode and scaling `pan_x`/`pan_y` proportionally around the viewport
+    /// center.
+    pub fn zoomBy(self: *ViewportParams, ratio: f32) void {
         if (ratio <= 0.0 or !std.math.isFinite(ratio)) return;
-        if (snap_zoom) |snap| {
-            if (snap <= 0.0 or !std.math.isFinite(snap)) return;
-        }
         self.mode = .manual;
         const old_zoom = self.zoom_factor.get();
-        const target = snap_zoom orelse @max(
-            ZoomFactor.MIN,
-            old_zoom * ratio,
-        );
+        const target = @max(ZoomFactor.MIN, old_zoom * ratio);
         const new_zoom = ZoomFactor.init(target);
         self.zoom_factor = new_zoom;
         const applied_ratio = new_zoom.get() / old_zoom;
@@ -567,14 +561,12 @@ pub const ZoomFlags = packed struct(u2) {
 pub const ActiveZoomTap = struct {
     direction: ZoomDirection,
     remaining_log: f32,
-    detent_target: ?f32 = null,
 };
 
 /// Mutually exclusive motion phase for keyboard zooming.
 pub const ZoomPhase = union(enum) {
     idle,
     tap: ActiveZoomTap,
-    detent_pause_ms: f32,
 };
 
 /// Dynamic state tracking for smooth keyboard viewport zooming.
@@ -587,10 +579,8 @@ pub const ZoomController = struct {
     pub const TAP_LOG_DISTANCE: f32 = 0.22314355; // @log(1.25)
     pub const TAP_EPSILON_LOG: f32 = 0.0001;
     pub const GLIDE_RATE: f32 = 1.5; // Log units/sec (~4.5x per sec on hold)
-    pub const DETENT_PAUSE_MS: f32 = 150.0; // 150ms detent pause at 1.0x
-    pub const DETENT_EPSILON_MS: f32 = 0.001;
 
-    /// Clears active zoom tap, held motion, and detent pause state.
+    /// Clears active zoom tap and held motion state.
     pub inline fn clearMotion(self: *ZoomController) void {
         self.phase = .idle;
         self.prev_held = .{};
@@ -612,54 +602,26 @@ pub const ZoomController = struct {
     pub inline fn isBusy(self: ZoomController) bool {
         return switch (self.phase) {
             .idle => false,
-            .tap, .detent_pause_ms => true,
+            .tap => true,
         } or self.prev_held.hasAny();
     }
 
-    /// Triggers a discrete zoom step in the specified direction, latching a
-    /// `1.0` detent snap target if the projected endpoint crosses `1.0`.
-    pub fn triggerTap(
-        self: *ZoomController,
-        dir: ZoomDirection,
-        current_zoom: f32,
-    ) void {
-        const factor: f32 = switch (dir) {
-            .in => TAP_STEP_RATIO,
-            .out => 1.0 / TAP_STEP_RATIO,
-        };
-        const proj_eps: f32 = 1e-5;
-        const projected = current_zoom * factor;
-        const detent_target: ?f32 = switch (dir) {
-            .in => if (current_zoom < 1.0 and projected >= 1.0 - proj_eps)
-                1.0
-            else
-                null,
-            .out => if (current_zoom > 1.0 and projected <= 1.0 + proj_eps)
-                1.0
-            else
-                null,
-        };
+    /// Triggers a discrete zoom step in the specified direction.
+    pub fn triggerTap(self: *ZoomController, dir: ZoomDirection) void {
         self.phase = .{
             .tap = .{
                 .direction = dir,
                 .remaining_log = TAP_LOG_DISTANCE,
-                .detent_target = detent_target,
             },
         };
     }
 
-    /// Immediately settles any active discrete zoom tap (or detent pause),
-    /// returning the remaining multiplicative `ratio` and optional `snap_zoom`
-    /// detent target and transitioning the controller to `.idle`.
-    pub fn settleTap(
-        self: *ZoomController,
-    ) ?struct { ratio: f32, snap_zoom: ?f32 } {
+    /// Immediately settles any active discrete zoom tap, returning the
+    /// remaining multiplicative `ratio` and transitioning the controller to
+    /// `.idle`.
+    pub fn settleTap(self: *ZoomController) ?f32 {
         return switch (self.phase) {
             .idle => null,
-            .detent_pause_ms => blk: {
-                self.phase = .idle;
-                break :blk null;
-            },
             .tap => |tap| blk: {
                 self.phase = .idle;
                 if (!std.math.isFinite(tap.remaining_log) or
@@ -667,13 +629,9 @@ pub const ZoomController = struct {
                 {
                     break :blk null;
                 }
-                const ratio: f32 = switch (tap.direction) {
+                break :blk switch (tap.direction) {
                     .in => @exp(tap.remaining_log),
                     .out => @exp(-tap.remaining_log),
-                };
-                break :blk .{
-                    .ratio = ratio,
-                    .snap_zoom = tap.detent_target,
                 };
             },
         };
@@ -704,20 +662,23 @@ test "PanController and ZoomController settleTap complete motion in 1 step" {
     try std.testing.expect(pan.settleTap() == null);
 
     var zoom = ZoomController{};
-    zoom.triggerTap(.in, 0.9);
-    const z_res = zoom.settleTap() orelse return error.TestUnexpectedNull;
+    zoom.triggerTap(.in);
+    const z_ratio = zoom.settleTap() orelse return error.TestUnexpectedNull;
     try std.testing.expect(!zoom.isBusy());
     try std.testing.expectApproxEqAbs(
         ZoomController.TAP_STEP_RATIO,
-        z_res.ratio,
+        z_ratio,
         1e-4,
     );
-    try std.testing.expectEqual(@as(?f32, 1.0), z_res.snap_zoom);
 
     var vp = ViewportParams{ .zoom_factor = ZoomFactor.init(0.9) };
-    vp.zoomBy(z_res.ratio, z_res.snap_zoom);
+    vp.zoomBy(z_ratio);
     try std.testing.expectEqual(ZoomMode.manual, vp.mode);
-    try std.testing.expectEqual(@as(f32, 1.0), vp.zoom_factor.get());
+    try std.testing.expectApproxEqAbs(
+        @as(f32, 0.9 * ZoomController.TAP_STEP_RATIO),
+        vp.zoom_factor.get(),
+        1e-4,
+    );
 }
 
 test "ViewportParams.zoomAtPoint anchors zoom relative to focus point" {
@@ -964,52 +925,27 @@ test "PanController lifecycle: isBusy, clearMotion, suppress, and reset" {
     try std.testing.expect(!ctrl.suppressed_held.hasAny());
 }
 
-test "ZoomController triggerTap detent latching, isBusy, and suppress" {
+test "ZoomController triggerTap, isBusy, and suppress" {
     var ctrl: ZoomController = .{};
     try std.testing.expect(!ctrl.isBusy());
 
-    // 0.85 * 1.25 = 1.0625 >= 1.0 -> latches 1.0 detent
-    ctrl.triggerTap(.in, 0.85);
+    ctrl.triggerTap(.in);
     try std.testing.expect(ctrl.isBusy());
     switch (ctrl.phase) {
         .tap => |t| {
             try std.testing.expectEqual(ZoomDirection.in, t.direction);
-            try std.testing.expectEqual(@as(?f32, 1.0), t.detent_target);
         },
-        .idle, .detent_pause_ms => return error.TestUnexpectedResult,
+        .idle => return error.TestUnexpectedResult,
     }
 
-    // 0.5 * 1.25 = 0.625 < 1.0 -> no detent
-    ctrl.triggerTap(.in, 0.5);
-    switch (ctrl.phase) {
-        .tap => |t| {
-            try std.testing.expectEqual(@as(?f32, null), t.detent_target);
-        },
-        .idle, .detent_pause_ms => return error.TestUnexpectedResult,
-    }
-
-    // 1.1 / 1.25 = 0.88 <= 1.0 -> latches 1.0 detent
-    ctrl.triggerTap(.out, 1.1);
+    ctrl.triggerTap(.out);
     switch (ctrl.phase) {
         .tap => |t| {
             try std.testing.expectEqual(ZoomDirection.out, t.direction);
-            try std.testing.expectEqual(@as(?f32, 1.0), t.detent_target);
         },
-        .idle, .detent_pause_ms => return error.TestUnexpectedResult,
+        .idle => return error.TestUnexpectedResult,
     }
 
-    // 2.0 / 1.25 = 1.6 > 1.0 -> no detent
-    ctrl.triggerTap(.out, 2.0);
-    switch (ctrl.phase) {
-        .tap => |t| {
-            try std.testing.expectEqual(@as(?f32, null), t.detent_target);
-        },
-        .idle, .detent_pause_ms => return error.TestUnexpectedResult,
-    }
-
-    // Detent pause reports busy until suppressed or cleared
-    ctrl.phase = .{ .detent_pause_ms = 50.0 };
-    try std.testing.expect(ctrl.isBusy());
     ctrl.suppress(.{ .in = true });
     try std.testing.expectEqual(ZoomPhase.idle, ctrl.phase);
     try std.testing.expect(!ctrl.isBusy());

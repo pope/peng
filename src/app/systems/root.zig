@@ -102,8 +102,8 @@ pub fn runUpdatePhase(
         if (app_state.viewer.pan_controller.settleTap()) |pan| {
             app_state.viewer.viewport.panBy(pan.dx, pan.dy);
         }
-        if (app_state.viewer.zoom_controller.settleTap()) |z| {
-            app_state.viewer.viewport.zoomBy(z.ratio, z.snap_zoom);
+        if (app_state.viewer.zoom_controller.settleTap()) |z_ratio| {
+            app_state.viewer.viewport.zoomBy(z_ratio);
         }
         switch (app_state.viewer.ui.palette.lifecycle) {
             .closing => app_state.viewer.ui.palette.reset(),

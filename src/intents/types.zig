@@ -494,7 +494,7 @@ pub const OpenPathTarget = struct {
 pub const AppIntent = union(enum) {
     // Viewport spatial transforms & adjustments
     set_zoom: f32,
-    zoom_by: struct { ratio: f32, snap_zoom: ?f32 = null },
+    zoom_by: f32,
     zoom_in,
     zoom_out,
     zoom_step_in,

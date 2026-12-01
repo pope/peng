@@ -101,7 +101,6 @@ Defined in `src/state/viewport.zig` (ticked via `src/input/key_mapping.zig`) for
     `tap: PanTap` (`.idle` | `.active: ActivePanTap`).
   - `ZoomController`: `GLIDE_RATE = 1.5`
     ($\\text{zoom} \\cdot e^{\\pm 1.5 dt}$), `TAP_STEP_RATIO = 1.25`,
-    `ZoomDirection = enum(u1)` (`.in`, `.out`), and `DETENT_PAUSE_MS = 150.0`
-    pause on crossing $1.0\\times$, tracked via `phase: ZoomPhase`
-    (`.idle` | `.tap: ActiveZoomTap` | `.detent_pause_ms`).
+    `ZoomDirection = enum(u1)` (`.in`, `.out`), tracked via `phase: ZoomPhase`
+    (`.idle` | `.tap: ActiveZoomTap`).
   - Call `suppress(held)` on modal open or UI chrome clicks until keys release.
