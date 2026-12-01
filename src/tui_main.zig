@@ -667,7 +667,7 @@ fn resolveActiveImageQuad(
 }
 
 const CachedHalfblocks = struct {
-    pixels: []u8 = &.{},
+    pixels: std.ArrayList(u8) = .empty,
     pitch: usize = 0,
     dims: PositiveDimsU32 = .{ .w = 1, .h = 1 },
     crop: ImageCellCrop = .{
@@ -679,10 +679,7 @@ const CachedHalfblocks = struct {
     },
 
     fn deinit(self: *CachedHalfblocks, gpa: std.mem.Allocator) void {
-        if (self.pixels.len > 0) {
-            gpa.free(self.pixels);
-            self.pixels = &.{};
-        }
+        self.pixels.deinit(gpa);
     }
 
     fn update(
@@ -691,12 +688,8 @@ const CachedHalfblocks = struct {
         readback: MappedReadback,
         crop: ImageCellCrop,
     ) !void {
-        if (self.pixels.len != readback.pixels.len) {
-            const next = try gpa.alloc(u8, readback.pixels.len);
-            if (self.pixels.len > 0) gpa.free(self.pixels);
-            self.pixels = next;
-        }
-        @memcpy(self.pixels, readback.pixels);
+        try self.pixels.resize(gpa, readback.pixels.len);
+        @memcpy(self.pixels.items, readback.pixels);
         self.pitch = readback.pitch;
         self.dims = readback.dims;
         self.crop = crop;
@@ -2158,7 +2151,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
     var unpack_warmed = false;
 
     while (app_state.viewer.running and !term_sig.received()) {
-        _ = frame_arena.reset(.retain_capacity);
+        _ = frame_arena.reset(.{ .retain_with_limit = 8 * 1024 * 1024 });
         const frame_alloc = frame_arena.allocator();
 
         const now_ms = state_pkg.timestampToMs(std.Io.Clock.awake.now(io));
@@ -2594,11 +2587,11 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                     });
                 },
                 .halfblocks => |hb| {
-                    if (hb.pixels.len > 0) {
+                    if (hb.pixels.items.len > 0) {
                         const blit_start = std.Io.Clock.awake.now(io);
                         tui.canvas.blitHalfblocksToWindow(
                             hb.crop.subWindow(image_win),
-                            hb.pixels,
+                            hb.pixels.items,
                             hb.pitch,
                             hb.dims,
                         );
