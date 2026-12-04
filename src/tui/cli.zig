@@ -11,6 +11,7 @@ const std = @import("std");
 const termgfx = @import("termgfx");
 const thumbcache = @import("thumbcache");
 
+const CompressionMode = termgfx.CompressionMode;
 const InfobarPosition = canvas.InfobarPosition;
 const ProtocolMode = termgfx.ProtocolMode;
 const SlideshowMode = state.SlideshowMode;
@@ -22,6 +23,7 @@ const ZoomPreset = intents.ZoomPreset;
 pub const TuiCliArgs = struct {
     path: ?[]const u8 = null,
     protocol: ProtocolMode = .auto,
+    compress: CompressionMode = .auto,
     infobar: InfobarPosition = .bottom,
     default_scale: ZoomPreset = .full,
     scale_filter: TextureScaleMode = .linear,
@@ -79,6 +81,11 @@ pub fn parseArgs(
             if (i >= args.len) return error.MissingArgument;
             result.protocol = ProtocolMode.parse(args[i]) orelse
                 return error.InvalidProtocol;
+        } else if (std.mem.eql(u8, arg, "--compress")) {
+            i += 1;
+            if (i >= args.len) return error.MissingArgument;
+            result.compress = CompressionMode.parse(args[i]) orelse
+                return error.InvalidCompressMode;
         } else if (std.mem.eql(u8, arg, "--infobar")) {
             i += 1;
             if (i >= args.len) return error.MissingArgument;
@@ -152,6 +159,8 @@ pub fn printHelp(
         \\Options:
         \\  --protocol <MODE>      Terminal graphics protocol (default: auto):
         \\                         {s}
+        \\  --compress <auto|always|never>
+        \\                         Payload compression override (default: auto)
         \\  --infobar <bottom|top|none>
         \\                         Infobar placement (default: bottom)
         \\  -s, --scale <fit|fill|shrink|1:1|width|height>
@@ -175,6 +184,8 @@ test "parseArgs parses all flags and positional path" {
     const raw = [_][]const u8{
         "--protocol",
         "halfblocks",
+        "--compress",
+        "always",
         "--infobar",
         "top",
         "-s",
@@ -194,6 +205,7 @@ test "parseArgs parses all flags and positional path" {
     defer parsed.deinit(allocator);
 
     try std.testing.expectEqual(ProtocolMode.halfblocks, parsed.protocol);
+    try std.testing.expectEqual(CompressionMode.always, parsed.compress);
     try std.testing.expectEqual(InfobarPosition.top, parsed.infobar);
     try std.testing.expectEqual(ZoomPreset.crop, parsed.default_scale);
     try std.testing.expectEqual(
@@ -212,6 +224,14 @@ test "parseArgs rejects invalid flag values without leaking" {
     try std.testing.expectError(
         error.InvalidProtocol,
         parseArgs(allocator, &.{ "--protocol", "bogus" }),
+    );
+    try std.testing.expectError(
+        error.InvalidCompressMode,
+        parseArgs(allocator, &.{ "--compress", "bogus" }),
+    );
+    try std.testing.expectError(
+        error.MissingArgument,
+        parseArgs(allocator, &.{"--compress"}),
     );
     try std.testing.expectError(
         error.InvalidScale,

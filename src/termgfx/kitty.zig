@@ -70,12 +70,18 @@ fn writeUtf8Codepoint(writer: *std.Io.Writer, cp: u21) !void {
 /// - `.temp_file`: local temporary RGBA32 file (`t=t`, unlinked by terminal).
 /// - `.shared_memory`: local POSIX shared memory object (`t=s`, unlinked by
 ///   terminal).
+/// - `.direct_rgb`: inline 4096-byte base64 RGB24 chunks (`f=24,t=d`, 25%
+///   smaller than RGBA32 for opaque images).
 /// - `.direct_rgba`: inline 4096-byte base64 RGBA32 chunks (`f=32,t=d`).
 /// - `.direct_png`: inline 4096-byte base64 PNG chunks (`f=100,t=d`, best for
 ///   SSH).
 pub const KittyMedium = union(enum) {
     temp_file: []const u8,
     shared_memory: []const u8,
+    direct_rgb: struct {
+        rgb_pixels: []const u8,
+        pitch: usize,
+    },
     direct_rgba: struct {
         rgba_pixels: []const u8,
         pitch: usize,
@@ -107,6 +113,16 @@ pub fn validateMedium(
                 return error.PathTooLong;
             }
         },
+        .direct_rgb => |d| {
+            if (dims.w > 4096 or dims.h > 4096) return error.DimensionsTooLarge;
+            const row_bytes = @as(u64, dims.w) * 3;
+            if (d.pitch < row_bytes) return error.InvalidPitch;
+            if (@as(u64, dims.h - 1) *| @as(u64, d.pitch) +| row_bytes >
+                d.rgb_pixels.len)
+            {
+                return error.BufferTooSmall;
+            }
+        },
         .direct_rgba => |d| {
             if (dims.w > 4096 or dims.h > 4096) return error.DimensionsTooLarge;
             const row_bytes = @as(u64, dims.w) * 4;
@@ -133,6 +149,16 @@ fn imageIdFromMedium(medium: KittyMedium, dims: PositiveDimsU32) u24 {
     switch (medium) {
         .temp_file => |path| hasher.update(path),
         .shared_memory => |name| hasher.update(name),
+        .direct_rgb => |d| {
+            const row_bytes: usize = @as(usize, dims.w) * 3;
+            const sample_len = @min(row_bytes, 256);
+            const h_usize: usize = @intCast(dims.h);
+            const sample_rows = [_]usize{ 0, h_usize / 2, h_usize - 1 };
+            for (sample_rows) |row| {
+                const start = row * d.pitch;
+                hasher.update(d.rgb_pixels[start .. start + sample_len]);
+            }
+        },
         .direct_rgba => |d| {
             const row_bytes: usize = @as(usize, dims.w) * 4;
             const sample_len = @min(row_bytes, 256);
@@ -212,15 +238,16 @@ fn writeDirectBytesChunks(
     }
 }
 
-fn writeDirectRgbaChunks(
+fn writeDirectPixelChunks(
     writer: *std.Io.Writer,
-    rgba_pixels: []const u8,
+    pixels: []const u8,
     pitch: usize,
     dims: PositiveDimsU32,
+    bpp: usize,
     first_header: []const u8,
     tmux_wrap: bool,
 ) !void {
-    const row_bytes: usize = @as(usize, dims.w) * 4;
+    const row_bytes: usize = @as(usize, dims.w) * bpp;
     const total_bytes: usize = row_bytes * @as(usize, dims.h);
     var raw_buf: [3072]u8 = undefined;
     var raw_len: usize = 0;
@@ -229,7 +256,7 @@ fn writeDirectRgbaChunks(
 
     for (0..@as(usize, dims.h)) |row| {
         const row_start = row * pitch;
-        var slice = rgba_pixels[row_start .. row_start + row_bytes];
+        var slice = pixels[row_start .. row_start + row_bytes];
         while (slice.len > 0) {
             const take = @min(slice.len, raw_buf.len - raw_len);
             @memcpy(raw_buf[raw_len .. raw_len + take], slice[0..take]);
@@ -300,6 +327,23 @@ pub fn writeKittyStandard(
                 .{ dims.w, dims.h, id_param, encoded },
             );
         },
+        .direct_rgb => |d| {
+            var hdr_buf: [112]u8 = undefined;
+            const header = std.mem.print(
+                &hdr_buf,
+                "a=T,f=24,s={d},v={d}{s},q=2",
+                .{ dims.w, dims.h, id_param },
+            ) catch unreachable;
+            try writeDirectPixelChunks(
+                writer,
+                d.rgb_pixels,
+                d.pitch,
+                dims,
+                3,
+                header,
+                false,
+            );
+        },
         .direct_rgba => |d| {
             var hdr_buf: [112]u8 = undefined;
             const header = std.mem.print(
@@ -307,11 +351,12 @@ pub fn writeKittyStandard(
                 "a=T,f=32,s={d},v={d}{s},q=2",
                 .{ dims.w, dims.h, id_param },
             ) catch unreachable;
-            try writeDirectRgbaChunks(
+            try writeDirectPixelChunks(
                 writer,
                 d.rgba_pixels,
                 d.pitch,
                 dims,
+                4,
                 header,
                 false,
             );
@@ -380,6 +425,23 @@ pub fn writeKittyUnicodePlaceholder(
                 .{ dims.w, dims.h, id, fit.cols, fit.rows, encoded },
             );
         },
+        .direct_rgb => |d| {
+            var hdr_buf: [128]u8 = undefined;
+            const header = std.mem.print(
+                &hdr_buf,
+                "a=T,U=1,f=24,s={d},v={d},i={d},c={d},r={d},q=2",
+                .{ dims.w, dims.h, id, fit.cols, fit.rows },
+            ) catch unreachable;
+            try writeDirectPixelChunks(
+                writer,
+                d.rgb_pixels,
+                d.pitch,
+                dims,
+                3,
+                header,
+                true,
+            );
+        },
         .direct_rgba => |d| {
             var hdr_buf: [128]u8 = undefined;
             const header = std.mem.print(
@@ -387,11 +449,12 @@ pub fn writeKittyUnicodePlaceholder(
                 "a=T,U=1,f=32,s={d},v={d},i={d},c={d},r={d},q=2",
                 .{ dims.w, dims.h, id, fit.cols, fit.rows },
             ) catch unreachable;
-            try writeDirectRgbaChunks(
+            try writeDirectPixelChunks(
                 writer,
                 d.rgba_pixels,
                 d.pitch,
                 dims,
+                4,
                 header,
                 true,
             );
@@ -711,5 +774,25 @@ test "writeKittyStandard and U=1 support shared_memory (t=s) and image_id" {
     try std.testing.expectEqualStrings(
         "\x1b_Ga=T,f=100,i=99,q=2,t=d,m=0;YWJj\x1b\\",
         aw3.written(),
+    );
+
+    // direct_rgb emits f=24 and strips row padding.
+    const rgb_padded = [_]u8{
+        1, 2, 3, 99,
+        4, 5, 6, 88,
+    };
+    var aw4 = std.Io.Writer.Allocating.init(allocator);
+    defer aw4.deinit();
+    try writeKittyStandard(
+        &aw4.writer,
+        .{ .direct_rgb = .{ .rgb_pixels = &rgb_padded, .pitch = 4 } },
+        .{ .w = 1, .h = 2 },
+        false,
+        null,
+    );
+    // base64({1,2,3,4,5,6}) = "AQIDBAUG"
+    try std.testing.expectEqualStrings(
+        "\x1b_Ga=T,f=24,s=1,v=2,q=2,t=d,m=0;AQIDBAUG\x1b\\",
+        aw4.written(),
     );
 }

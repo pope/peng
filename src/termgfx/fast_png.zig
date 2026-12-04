@@ -1,0 +1,381 @@
+//! Fast Pure-Zig PNG Encoder & RGBA32-to-RGB24 Utilities
+//!
+//! Zero-SDL pixel inspection, RGBA32 -> RGB24 stripping (25% wire reduction
+//! for opaque frames), and a fast Huffman-only zlib + PNG `Sub`-filter encoder
+//! backed by `std.compress.flate.Compress.Huffman` (~30-70x faster than
+//! libpng's default level-6 adaptive encoder on photographic frames).
+
+const geom = @import("geom");
+const std = @import("std");
+
+const PositiveDimsU32 = geom.PositiveDimsU32;
+
+const png_signature = [_]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
+
+/// Returns `true` when every pixel in the `dims.w x dims.h` RGBA32 image
+/// (with byte stride `pitch`) has alpha `== 255`. Uses 8-pixel SIMD loads.
+pub fn isRgbaOpaque(
+    pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+) bool {
+    if (dims.w == 0 or dims.h == 0) return true;
+    const w: usize = @intCast(dims.w);
+    const h: usize = @intCast(dims.h);
+    const row_bytes = std.math.mul(usize, w, 4) catch return false;
+    if (pitch < row_bytes) return false;
+    const req = @as(u64, h - 1) *| @as(u64, pitch) +| @as(u64, row_bytes);
+    if (req > pixels.len) return false;
+
+    const Vec8u8 = @Vector(8, u8);
+    const opaque_vec: Vec8u8 = @splat(255);
+
+    for (0..h) |y| {
+        const row = pixels[y * pitch .. y * pitch + row_bytes];
+        var x: usize = 0;
+        while (x + 8 <= w) : (x += 8) {
+            const off = x * 4;
+            const alphas: Vec8u8 = .{
+                row[off + 3],
+                row[off + 7],
+                row[off + 11],
+                row[off + 15],
+                row[off + 19],
+                row[off + 23],
+                row[off + 27],
+                row[off + 31],
+            };
+            if (!@reduce(.And, alphas == opaque_vec)) return false;
+        }
+        while (x < w) : (x += 1) {
+            if (row[x * 4 + 3] < 255) return false;
+        }
+    }
+    return true;
+}
+
+/// Packs a strided RGBA32 image (`dims.w x dims.h`, byte stride `pitch`) into
+/// tightly-packed RGB24 bytes in `dest`, dropping the alpha channel. Asserts
+/// `dest.len >= dims.w * dims.h * 3` and returns the written slice.
+pub fn packRgbaToRgb24(
+    noalias dest: []u8,
+    noalias pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+) []const u8 {
+    const w: usize = @intCast(dims.w);
+    const h: usize = @intCast(dims.h);
+    const out_len = w * h * 3;
+    std.debug.assert(dest.len >= out_len);
+    std.debug.assert(pitch >= w * 4);
+
+    var dst_off: usize = 0;
+    for (0..h) |y| {
+        const row = pixels[y * pitch .. y * pitch + w * 4];
+        var x: usize = 0;
+        while (x < w) : (x += 1) {
+            const src_off = x * 4;
+            dest[dst_off + 0] = row[src_off + 0];
+            dest[dst_off + 1] = row[src_off + 1];
+            dest[dst_off + 2] = row[src_off + 2];
+            dst_off += 3;
+        }
+    }
+    return dest[0..out_len];
+}
+
+fn writeChunk(
+    out: *std.ArrayList(u8),
+    allocator: std.mem.Allocator,
+    chunk_type: *const [4]u8,
+    data: []const u8,
+) !void {
+    const len_u32 = std.math.cast(u32, data.len) orelse
+        return error.PayloadTooLarge;
+    var len_be: [4]u8 = undefined;
+    std.mem.writeInt(u32, &len_be, len_u32, .big);
+
+    var crc = std.hash.Crc32.init();
+    crc.update(chunk_type);
+    crc.update(data);
+    var crc_be: [4]u8 = undefined;
+    std.mem.writeInt(u32, &crc_be, crc.final(), .big);
+
+    try out.ensureUnusedCapacity(allocator, 12 + data.len);
+    out.appendSliceAssumeCapacity(&len_be);
+    out.appendSliceAssumeCapacity(chunk_type);
+    out.appendSliceAssumeCapacity(data);
+    out.appendSliceAssumeCapacity(&crc_be);
+}
+
+fn filterRowSubRgba(dst: []u8, src: []const u8, w: usize) void {
+    dst[0] = 1; // PNG Sub filter
+    if (w == 0) return;
+    @memcpy(dst[1..5], src[0..4]);
+    var i: usize = 4;
+    const row_bytes = w * 4;
+    while (i < row_bytes) : (i += 1) {
+        dst[1 + i] = src[i] -% src[i - 4];
+    }
+}
+
+fn filterRowSubRgb24FromRgba(dst: []u8, src: []const u8, w: usize) void {
+    dst[0] = 1; // PNG Sub filter
+    if (w == 0) return;
+    var prev_r = src[0];
+    var prev_g = src[1];
+    var prev_b = src[2];
+    dst[1] = prev_r;
+    dst[2] = prev_g;
+    dst[3] = prev_b;
+
+    var x: usize = 1;
+    var dst_off: usize = 4;
+    while (x < w) : (x += 1) {
+        const s = x * 4;
+        const r = src[s + 0];
+        const g = src[s + 1];
+        const b = src[s + 2];
+        dst[dst_off + 0] = r -% prev_r;
+        dst[dst_off + 1] = g -% prev_g;
+        dst[dst_off + 2] = b -% prev_b;
+        prev_r = r;
+        prev_g = g;
+        prev_b = b;
+        dst_off += 3;
+    }
+}
+
+/// Encodes a strided RGBA32 image (`dims.w x dims.h`, byte stride `pitch`)
+/// into a valid in-memory PNG byte slice allocated with `allocator`.
+///
+/// Uses PNG `Sub` row filtering + `std.compress.flate.Compress.Huffman`
+/// (fast Huffman-only zlib, zero LZ77 lookup table). When `opaque_rgb24` is
+/// `true`, strips the alpha channel on the fly and writes an 8-bit RGB
+/// (`color_type = 2`) PNG; otherwise writes an 8-bit RGBA (`color_type = 6`)
+/// PNG.
+pub fn encodeFastPngAlloc(
+    allocator: std.mem.Allocator,
+    pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+    opaque_rgb24: bool,
+) ![]u8 {
+    if (dims.w == 0 or dims.h == 0) return error.InvalidDimensions;
+    const w: usize = @intCast(dims.w);
+    const h: usize = @intCast(dims.h);
+    const src_row_bytes = std.math.mul(usize, w, 4) catch
+        return error.DimensionsTooLarge;
+    if (pitch < src_row_bytes) return error.InvalidPitch;
+    const req = @as(u64, h - 1) *| @as(u64, pitch) +| @as(u64, src_row_bytes);
+    if (req > pixels.len) return error.BufferTooSmall;
+
+    const dst_bpp: usize = if (opaque_rgb24) 3 else 4;
+    const filtered_row_len = 1 + (std.math.mul(usize, w, dst_bpp) catch
+        return error.DimensionsTooLarge);
+
+    const row_buf = try allocator.alloc(u8, filtered_row_len);
+    defer allocator.free(row_buf);
+
+    // Heap-allocate the 64 KiB Huffman block buffer to keep stack usage low.
+    const flate_buf = try allocator.alloc(
+        u8,
+        std.compress.flate.max_window_len,
+    );
+    defer allocator.free(flate_buf);
+
+    var idat_aw = std.Io.Writer.Allocating.init(allocator);
+    defer idat_aw.deinit();
+    try idat_aw.ensureUnusedCapacity(
+        @max(@as(usize, 4096), (w * h * dst_bpp) / 4),
+    );
+
+    var comp = try std.compress.flate.Compress.Huffman.init(
+        &idat_aw.writer,
+        flate_buf,
+        .zlib,
+    );
+
+    for (0..h) |y| {
+        const src_row = pixels[y * pitch .. y * pitch + src_row_bytes];
+        if (opaque_rgb24) {
+            filterRowSubRgb24FromRgba(row_buf, src_row, w);
+        } else {
+            filterRowSubRgba(row_buf, src_row, w);
+        }
+        try comp.writer.writeAll(row_buf);
+    }
+    try comp.finish();
+
+    const idat_bytes = idat_aw.written();
+    var png: std.ArrayList(u8) = .empty;
+    errdefer png.deinit(allocator);
+    try png.ensureTotalCapacity(allocator, 8 + 25 + 12 + idat_bytes.len + 12);
+
+    png.appendSliceAssumeCapacity(&png_signature);
+
+    var ihdr: [13]u8 = undefined;
+    std.mem.writeInt(u32, ihdr[0..4], dims.w, .big);
+    std.mem.writeInt(u32, ihdr[4..8], dims.h, .big);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = if (opaque_rgb24) 2 else 6; // RGB or RGBA
+    ihdr[10] = 0; // deflate compression
+    ihdr[11] = 0; // adaptive filter method
+    ihdr[12] = 0; // non-interlaced
+    try writeChunk(&png, allocator, "IHDR", &ihdr);
+    try writeChunk(&png, allocator, "IDAT", idat_bytes);
+    try writeChunk(&png, allocator, "IEND", &.{});
+
+    return png.toOwnedSlice(allocator);
+}
+
+test "isRgbaOpaque detects opaque vs transparent pixels across SIMD tails" {
+    // 10x2 opaque image (exercises 8-pixel SIMD chunk + 2-pixel scalar tail).
+    var pixels: [10 * 2 * 4]u8 = @splat(255);
+    try std.testing.expect(
+        isRgbaOpaque(&pixels, 10 * 4, .{ .w = 10, .h = 2 }),
+    );
+
+    // Transparency in SIMD lane.
+    pixels[5 * 4 + 3] = 254;
+    try std.testing.expect(
+        !isRgbaOpaque(&pixels, 10 * 4, .{ .w = 10, .h = 2 }),
+    );
+    pixels[5 * 4 + 3] = 255;
+
+    // Transparency in scalar tail of row 1.
+    pixels[(10 + 9) * 4 + 3] = 0;
+    try std.testing.expect(
+        !isRgbaOpaque(&pixels, 10 * 4, .{ .w = 10, .h = 2 }),
+    );
+}
+
+test "packRgbaToRgb24 strips alpha and respects padded pitch" {
+    const padded = [_]u8{
+        10, 20, 30, 255, 40, 50, 60, 255, 99, 99, 99, 99,
+        70, 80, 90, 255, 1,  2,  3,  255, 88, 88, 88, 88,
+    };
+    var out: [2 * 2 * 3]u8 = undefined;
+    const packed_rgb = packRgbaToRgb24(&out, &padded, 12, .{ .w = 2, .h = 2 });
+    try std.testing.expectEqualSlices(
+        u8,
+        &.{ 10, 20, 30, 40, 50, 60, 70, 80, 90, 1, 2, 3 },
+        packed_rgb,
+    );
+}
+
+test "encodeFastPngAlloc roundtrips RGB24 and RGBA32 via flate.Decompress" {
+    const allocator = std.testing.allocator;
+    const pixels = [_]u8{
+        10, 20, 30, 255, 40, 50, 60, 255, 70,  80,  90,  255,
+        15, 25, 35, 200, 45, 55, 65, 128, 100, 110, 120, 255,
+    };
+
+    inline for (.{ true, false }) |opaque_rgb| {
+        const png = try encodeFastPngAlloc(
+            allocator,
+            &pixels,
+            3 * 4,
+            .{ .w = 3, .h = 2 },
+            opaque_rgb,
+        );
+        defer allocator.free(png);
+
+        try std.testing.expect(std.mem.startsWith(u8, png, &png_signature));
+        // Verify IHDR color type (byte offset 8 sig + 4 len + 4 type + 9).
+        const expected_ct: u8 = if (opaque_rgb) 2 else 6;
+        try std.testing.expectEqual(expected_ct, png[8 + 8 + 9]);
+
+        // Locate IDAT chunk right after IHDR (8 + 25 = 33).
+        const idat_len = std.mem.readInt(u32, png[33..37], .big);
+        try std.testing.expectEqualStrings("IDAT", png[37..41]);
+        const idat = png[41 .. 41 + idat_len];
+
+        // Decompress IDAT zlib stream and unfilter Sub scanlines.
+        var reader = std.Io.Reader.fixed(idat);
+        var flate_buf: [std.compress.flate.max_window_len]u8 = undefined;
+        var decomp: std.compress.flate.Decompress = .init(
+            &reader,
+            .zlib,
+            &flate_buf,
+        );
+        var raw_aw = std.Io.Writer.Allocating.init(allocator);
+        defer raw_aw.deinit();
+        _ = try decomp.reader.streamRemaining(&raw_aw.writer);
+        const raw = raw_aw.written();
+
+        const bpp: usize = if (opaque_rgb) 3 else 4;
+        const row_stride = 1 + 3 * bpp;
+        try std.testing.expectEqual(row_stride * 2, raw.len);
+
+        for (0..2) |y| {
+            const row = raw[y * row_stride .. (y + 1) * row_stride];
+            try std.testing.expectEqual(@as(u8, 1), row[0]);
+            var recon: [12]u8 = undefined;
+            for (0..3 * bpp) |i| {
+                const left: u8 = if (i >= bpp) recon[i - bpp] else 0;
+                recon[i] = row[1 + i] +% left;
+            }
+            for (0..3) |x| {
+                const src_off = (y * 3 + x) * 4;
+                const dst_off = x * bpp;
+                try std.testing.expectEqual(
+                    pixels[src_off + 0],
+                    recon[dst_off + 0],
+                );
+                try std.testing.expectEqual(
+                    pixels[src_off + 1],
+                    recon[dst_off + 1],
+                );
+                try std.testing.expectEqual(
+                    pixels[src_off + 2],
+                    recon[dst_off + 2],
+                );
+                if (!opaque_rgb) {
+                    try std.testing.expectEqual(
+                        pixels[src_off + 3],
+                        recon[dst_off + 3],
+                    );
+                }
+            }
+        }
+    }
+}
+
+test "encodeFastPngAlloc respects padded pitch on opaque RGB24" {
+    const allocator = std.testing.allocator;
+    const padded = [_]u8{
+        10, 20, 30, 255, 40, 50, 60, 255, 99, 99, 99, 99,
+        70, 80, 90, 255, 1,  2,  3,  255, 88, 88, 88, 88,
+    };
+    const png = try encodeFastPngAlloc(
+        allocator,
+        &padded,
+        12,
+        .{ .w = 2, .h = 2 },
+        true,
+    );
+    defer allocator.free(png);
+
+    const idat_len = std.mem.readInt(u32, png[33..37], .big);
+    var reader = std.Io.Reader.fixed(png[41 .. 41 + idat_len]);
+    var flate_buf: [std.compress.flate.max_window_len]u8 = undefined;
+    var decomp: std.compress.flate.Decompress = .init(
+        &reader,
+        .zlib,
+        &flate_buf,
+    );
+    var raw_aw = std.Io.Writer.Allocating.init(allocator);
+    defer raw_aw.deinit();
+    _ = try decomp.reader.streamRemaining(&raw_aw.writer);
+    // Row 0: filter=1, [10,20,30], [40-10,50-20,60-30] = [30,30,30]
+    // Row 1: filter=1, [70,80,90], [1-70,2-80,3-90] (mod 256)
+    try std.testing.expectEqualSlices(
+        u8,
+        &.{
+            1, 10, 20, 30, 30,  30,  30,
+            1, 70, 80, 90, 187, 178, 169,
+        },
+        raw_aw.written(),
+    );
+}

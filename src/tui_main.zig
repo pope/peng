@@ -17,11 +17,13 @@ const vaxis = @import("vaxis");
 
 const AdaptiveQuality = tui.quality.AdaptiveQuality;
 const AppState = app.state.AppState;
+const CompressionMode = termgfx.CompressionMode;
 const FRect = geom.FRect;
 const ImageCacheKey = cache.ImageCacheKey;
 const ImageCellCrop = tui.canvas.ImageCellCrop;
 const InfobarPosition = tui.canvas.InfobarPosition;
 const InputAccumulator = tui.input.InputAccumulator;
+const KittyTransferMode = termgfx.KittyTransferMode;
 const LogicalDims = geom.LogicalDims;
 const MappedReadback = gpu.graphics.MappedReadback;
 const PacketBuildContext = gpu.pass.PacketBuildContext;
@@ -1338,20 +1340,48 @@ fn encodeReadbackPng(
     gpa: std.mem.Allocator,
     readback: MappedReadback,
 ) ![]u8 {
-    const surf = try wrapReadbackSurface(readback);
-    defer surf.destroy();
-    return surf.encodePngAlloc(gpa);
+    const is_opaque = termgfx.isRgbaOpaque(
+        readback.pixels,
+        readback.pitch,
+        readback.dims,
+    );
+    return termgfx.encodeFastPngAlloc(
+        gpa,
+        readback.pixels,
+        readback.pitch,
+        readback.dims,
+        is_opaque,
+    );
 }
 
-fn transmitVaxisKittySurfacePng(
+fn resolveKittyTransfer(
+    target: ResolvedTarget,
+    compress: CompressionMode,
+) KittyTransferMode {
+    return switch (target.kitty_transfer) {
+        .shm, .temp_file => target.kitty_transfer,
+        .auto => switch (compress) {
+            .auto => .auto,
+            .always => .direct,
+            .never => if (target.is_remote) .direct_rgba else .auto,
+        },
+        .direct, .direct_rgba => switch (compress) {
+            .auto => target.kitty_transfer,
+            .always => .direct,
+            .never => .direct_rgba,
+        },
+    };
+}
+
+fn transmitVaxisKittyPng(
     frame_allocator: std.mem.Allocator,
     vx: *vaxis.Vaxis,
     tty_writer: *std.Io.Writer,
-    surf: sdl.Surface,
+    readback: MappedReadback,
     w_u16: u16,
     h_u16: u16,
 ) !vaxis.Image {
-    const png = try surf.encodePngAlloc(frame_allocator);
+    const png = try encodeReadbackPng(frame_allocator, readback);
     defer frame_allocator.free(png);
     const b64 = try frame_allocator.alloc(
         u8,
@@ -1362,7 +1392,7 @@ fn transmitVaxisKittySurfacePng(
     return vx.transmitPreEncodedImage(tty_writer, encoded, w_u16, h_u16, .png);
 }
 
-fn transmitVaxisKittyRgba(
+fn transmitVaxisKittyRaw(
     frame_allocator: std.mem.Allocator,
     vx: *vaxis.Vaxis,
     tty_writer: *std.Io.Writer,
@@ -1378,6 +1408,39 @@ fn transmitVaxisKittyRgba(
         @as(u64, h_usize - 1) *| @as(u64, readback.pitch) +|
         @as(u64, row_bytes);
     if (required_bytes > readback.pixels.len) return error.BufferTooSmall;
+
+    const is_opaque = termgfx.isRgbaOpaque(
+        readback.pixels,
+        readback.pitch,
+        readback.dims,
+    );
+    if (is_opaque) {
+        const rgb_row_bytes: usize = @as(usize, w_u16) * 3;
+        const rgb_bytes = std.math.mul(usize, rgb_row_bytes, h_usize) catch
+            return error.DimensionsTooLarge;
+        const packed_rgb = try frame_allocator.alloc(u8, rgb_bytes);
+        defer frame_allocator.free(packed_rgb);
+        const rgb = termgfx.packRgbaToRgb24(
+            packed_rgb,
+            readback.pixels,
+            readback.pitch,
+            readback.dims,
+        );
+        const b64 = try frame_allocator.alloc(
+            u8,
+            termgfx.base64.calcSize(rgb.len),
+        );
+        defer frame_allocator.free(b64);
+        const encoded = termgfx.base64.encode(b64, rgb);
+        return vx.transmitPreEncodedImage(
+            tty_writer,
+            encoded,
+            w_u16,
+            h_u16,
+            .rgb,
+        );
+    }
+
     const total_bytes = std.math.mul(usize, row_bytes, h_usize) catch
         return error.DimensionsTooLarge;
     const b64 = try frame_allocator.alloc(
@@ -1432,13 +1495,27 @@ fn encodeReadbackIterm2(
     gpa: std.mem.Allocator,
     readback: MappedReadback,
     jpeg_quality: u8,
+    use_jpeg: bool,
 ) ![]u8 {
-    const surf = try wrapReadbackSurface(readback);
-    defer surf.destroy();
-    if (try surf.encodeJpegAlloc(gpa, jpeg_quality)) |jpeg| {
-        return jpeg;
+    const is_opaque = termgfx.isRgbaOpaque(
+        readback.pixels,
+        readback.pitch,
+        readback.dims,
+    );
+    if (use_jpeg and is_opaque) {
+        const surf = try wrapReadbackSurface(readback);
+        defer surf.destroy();
+        if (try surf.encodeJpegAlloc(gpa, jpeg_quality)) |jpeg| {
+            return jpeg;
+        }
     }
-    return surf.encodePngAlloc(gpa);
+    return termgfx.encodeFastPngAlloc(
+        gpa,
+        readback.pixels,
+        readback.pitch,
+        readback.dims,
+        is_opaque,
+    );
 }
 
 fn trimReadbackToVisiblePixels(
@@ -1461,6 +1538,52 @@ fn trimReadbackToVisiblePixels(
     return sub;
 }
 
+fn writePostRenderKittyRaw(
+    frame_allocator: std.mem.Allocator,
+    writer: *std.Io.Writer,
+    readback: MappedReadback,
+    opts: termgfx.PreviewOptions,
+) !void {
+    if (termgfx.isRgbaOpaque(readback.pixels, readback.pitch, readback.dims)) {
+        const w: usize = @intCast(readback.dims.w);
+        const h: usize = @intCast(readback.dims.h);
+        const rgb_row = w * 3;
+        const rgb_buf = try frame_allocator.alloc(u8, rgb_row * h);
+        defer frame_allocator.free(rgb_buf);
+        const rgb = termgfx.packRgbaToRgb24(
+            rgb_buf,
+            readback.pixels,
+            readback.pitch,
+            readback.dims,
+        );
+        try termgfx.writePreview(writer, .{
+            .kitty = .{
+                .medium = .{
+                    .direct_rgb = .{
+                        .rgb_pixels = rgb,
+                        .pitch = rgb_row,
+                    },
+                },
+                .dims = readback.dims,
+                .image_id = 1,
+            },
+        }, opts);
+    } else {
+        try termgfx.writePreview(writer, .{
+            .kitty = .{
+                .medium = .{
+                    .direct_rgba = .{
+                        .rgba_pixels = readback.pixels,
+                        .pitch = readback.pitch,
+                    },
+                },
+                .dims = readback.dims,
+                .image_id = 1,
+            },
+        }, opts);
+    }
+}
+
 fn transmitFrame(
     gpa: std.mem.Allocator,
     frame_allocator: std.mem.Allocator,
@@ -1468,6 +1591,7 @@ fn transmitFrame(
     vx: *vaxis.Vaxis,
     tty_writer: *std.Io.Writer,
     target: ResolvedTarget,
+    compress: CompressionMode,
     layout: ViewportLayout,
     crop: ImageCellCrop,
     visible_rect: FRect,
@@ -1482,14 +1606,15 @@ fn transmitFrame(
             try hb.update(gpa, readback, crop);
         },
         .kitty => {
+            const eff_transfer = resolveKittyTransfer(target, compress);
             if (vx.caps.kitty_graphics and target.transport == .direct and
                 readback.dims.w <= std.math.maxInt(u16) and
                 readback.dims.h <= std.math.maxInt(u16))
             {
                 const w_u16: u16 = @intCast(readback.dims.w);
                 const h_u16: u16 = @intCast(readback.dims.h);
-                const new_img: vaxis.Image = switch (target.kitty_transfer) {
-                    .direct_rgba => try transmitVaxisKittyRgba(
+                const new_img: vaxis.Image = switch (eff_transfer) {
+                    .direct_rgba => try transmitVaxisKittyRaw(
                         frame_allocator,
                         vx,
                         tty_writer,
@@ -1497,18 +1622,14 @@ fn transmitFrame(
                         w_u16,
                         h_u16,
                     ),
-                    .direct => blk: {
-                        const surf = try wrapReadbackSurface(readback);
-                        defer surf.destroy();
-                        break :blk try transmitVaxisKittySurfacePng(
-                            frame_allocator,
-                            vx,
-                            tty_writer,
-                            surf,
-                            w_u16,
-                            h_u16,
-                        );
-                    },
+                    .direct => try transmitVaxisKittyPng(
+                        frame_allocator,
+                        vx,
+                        tty_writer,
+                        readback,
+                        w_u16,
+                        h_u16,
+                    ),
                     .shm => blk: {
                         const surf = try wrapReadbackSurface(readback);
                         defer surf.destroy();
@@ -1547,18 +1668,18 @@ fn transmitFrame(
                         );
                     },
                     .auto => blk: {
-                        const surf = try wrapReadbackSurface(readback);
-                        defer surf.destroy();
                         if (target.is_remote) {
-                            break :blk try transmitVaxisKittySurfacePng(
+                            break :blk try transmitVaxisKittyPng(
                                 frame_allocator,
                                 vx,
                                 tty_writer,
-                                surf,
+                                readback,
                                 w_u16,
                                 h_u16,
                             );
                         }
+                        const surf = try wrapReadbackSurface(readback);
+                        defer surf.destroy();
                         if (core.preview.writeSurfaceKittyLocal(
                             io,
                             surf,
@@ -1578,18 +1699,28 @@ fn transmitFrame(
                                 pres.warned_local_kitty_fallback = true;
                                 std.log.warn(
                                     "Local Kitty transfer unavailable " ++
-                                        "({s}); falling back to direct PNG",
+                                        "({s}); falling back to direct",
                                     .{@errorName(err)},
                                 );
                             }
-                            break :blk try transmitVaxisKittySurfacePng(
-                                frame_allocator,
-                                vx,
-                                tty_writer,
-                                surf,
-                                w_u16,
-                                h_u16,
-                            );
+                            break :blk switch (compress) {
+                                .never => try transmitVaxisKittyRaw(
+                                    frame_allocator,
+                                    vx,
+                                    tty_writer,
+                                    readback,
+                                    w_u16,
+                                    h_u16,
+                                ),
+                                .auto, .always => try transmitVaxisKittyPng(
+                                    frame_allocator,
+                                    vx,
+                                    tty_writer,
+                                    readback,
+                                    w_u16,
+                                    h_u16,
+                                ),
+                            };
                         }
                     },
                 };
@@ -1620,7 +1751,7 @@ fn transmitFrame(
                     },
                     .cell_px = layout.cell_px,
                 };
-                switch (target.kitty_transfer) {
+                switch (eff_transfer) {
                     .direct => {
                         const png = try encodeReadbackPng(
                             frame_allocator,
@@ -1635,20 +1766,12 @@ fn transmitFrame(
                             },
                         }, opts);
                     },
-                    .direct_rgba => {
-                        try termgfx.writePreview(&aw.writer, .{
-                            .kitty = .{
-                                .medium = .{
-                                    .direct_rgba = .{
-                                        .rgba_pixels = readback.pixels,
-                                        .pitch = readback.pitch,
-                                    },
-                                },
-                                .dims = readback.dims,
-                                .image_id = 1,
-                            },
-                        }, opts);
-                    },
+                    .direct_rgba => try writePostRenderKittyRaw(
+                        frame_allocator,
+                        &aw.writer,
+                        readback,
+                        opts,
+                    ),
                     .shm => {
                         const surf = try wrapReadbackSurface(readback);
                         defer surf.destroy();
@@ -1700,18 +1823,12 @@ fn transmitFrame(
                             },
                         }, opts);
                     } else {
-                        try termgfx.writePreview(&aw.writer, .{
-                            .kitty = .{
-                                .medium = .{
-                                    .direct_rgba = .{
-                                        .rgba_pixels = readback.pixels,
-                                        .pitch = readback.pitch,
-                                    },
-                                },
-                                .dims = readback.dims,
-                                .image_id = 1,
-                            },
-                        }, opts);
+                        try writePostRenderKittyRaw(
+                            frame_allocator,
+                            &aw.writer,
+                            readback,
+                            opts,
+                        );
                     },
                 }
                 try aw.writer.flush();
@@ -1774,10 +1891,12 @@ fn transmitFrame(
                 .full => 85,
                 .interactive => 70,
             };
+            const use_jpeg = compress.isCompressed(target.is_remote);
             const img_bytes = try encodeReadbackIterm2(
                 frame_allocator,
                 trimmed_rb,
                 jpeg_quality,
+                use_jpeg,
             );
             defer frame_allocator.free(img_bytes);
             var aw: std.Io.Writer.Allocating = .fromArrayList(
@@ -1915,13 +2034,16 @@ fn buildDetailsModel(app_state: *const AppState) tui.overlays.DetailsModel {
     };
 }
 
-fn protocolDisplayLabel(target: ResolvedTarget) []const u8 {
+fn protocolDisplayLabel(
+    target: ResolvedTarget,
+    compress: CompressionMode,
+) []const u8 {
     return switch (target.protocol) {
-        .kitty => switch (target.kitty_transfer) {
+        .kitty => switch (resolveKittyTransfer(target, compress)) {
             .shm => "Kitty (shm)",
             .temp_file => "Kitty (temp)",
             .direct => "Kitty (direct PNG)",
-            .direct_rgba => "Kitty (direct RGBA)",
+            .direct_rgba => "Kitty (direct raw)",
             .auto => switch (target.transport) {
                 .direct => if (target.is_remote)
                     "Kitty (SSH PNG)"
@@ -1933,7 +2055,10 @@ fn protocolDisplayLabel(target: ResolvedTarget) []const u8 {
             },
         },
         .sixel => "Sixel",
-        .iterm2 => "iTerm2",
+        .iterm2 => if (compress.isCompressed(target.is_remote))
+            "iTerm2 (JPEG)"
+        else
+            "iTerm2 (PNG)",
         .halfblocks => "Halfblocks (SIMD)",
     };
 }
@@ -1941,6 +2066,7 @@ fn protocolDisplayLabel(target: ResolvedTarget) []const u8 {
 fn buildStatsModel(
     app_state: *const AppState,
     target: ResolvedTarget,
+    compress: CompressionMode,
     layout: ViewportLayout,
     last_gpu_pass_ms: f64,
     last_term_encode_ms: f64,
@@ -1964,7 +2090,7 @@ fn buildStatsModel(
     }
 
     return .{
-        .protocol_label = protocolDisplayLabel(target),
+        .protocol_label = protocolDisplayLabel(target, compress),
         .viewport_cols = layout.image_cols,
         .viewport_rows = layout.image_rows,
         .viewport_px_w = layout.image_px.w,
@@ -2556,6 +2682,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                         &vx,
                         tty.writer(),
                         target,
+                        cli.compress,
                         render_layout,
                         sliced.crop,
                         active.visible_rect,
@@ -2596,6 +2723,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                 .stats = buildStatsModel(
                     &app_state,
                     target,
+                    cli.compress,
                     render_layout,
                     last_gpu_pass_ms,
                     last_term_encode_ms,

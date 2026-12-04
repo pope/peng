@@ -7,6 +7,7 @@
 
 const base64_mod = @import("base64.zig");
 const detect = @import("detect.zig");
+const fast_png = @import("fast_png.zig");
 const geom = @import("geom");
 const halfblocks = @import("halfblocks.zig");
 const iterm2 = @import("iterm2.zig");
@@ -20,11 +21,15 @@ pub const base64 = base64_mod;
 pub const CellDims = detect.CellDims;
 pub const CellPixelSize = detect.CellPixelSize;
 pub const cellsToPixels = detect.cellsToPixels;
+pub const CompressionMode = detect.CompressionMode;
 pub const default_cell_px = detect.default_cell_px;
+pub const encodeFastPngAlloc = fast_png.encodeFastPngAlloc;
 pub const HalfblockColor = halfblocks.ColorState;
 pub const HalfblockRgb = halfblocks.Rgb;
+pub const isRgbaOpaque = fast_png.isRgbaOpaque;
 pub const KittyMedium = kitty.KittyMedium;
 pub const KittyTransferMode = detect.KittyTransferMode;
+pub const packRgbaToRgb24 = fast_png.packRgbaToRgb24;
 pub const PreviewSize = detect.PreviewSize;
 pub const Protocol = detect.Protocol;
 pub const ProtocolMode = detect.ProtocolMode;
@@ -423,6 +428,7 @@ test "writePreview formats Kitty t=t, Sixel, iTerm2, and tmux passthrough" {
 test {
     _ = base64_mod;
     _ = detect;
+    _ = fast_png;
     _ = halfblocks;
     _ = iterm2;
     _ = kitty;

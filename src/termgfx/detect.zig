@@ -113,6 +113,35 @@ pub const KittyTransferMode = enum {
     direct_rgba,
 };
 
+/// Payload compression override for terminal graphics transmission
+/// (`--compress <auto|always|never>`).
+/// - `.auto`: compress over SSH (`is_remote`), uncompressed locally.
+/// - `.always`: force compressed payloads even on local terminals.
+/// - `.never`: force uncompressed payloads (raw RGB24/RGBA32 for Kitty,
+///   lossless PNG for iTerm2) even over SSH.
+pub const CompressionMode = enum {
+    auto,
+    always,
+    never,
+
+    /// Parses a case-insensitive CLI compression mode string.
+    pub fn parse(raw: []const u8) ?CompressionMode {
+        if (std.ascii.eqlIgnoreCase(raw, "auto")) return .auto;
+        if (std.ascii.eqlIgnoreCase(raw, "always")) return .always;
+        if (std.ascii.eqlIgnoreCase(raw, "never")) return .never;
+        return null;
+    }
+
+    /// Resolves whether compressed transfer should be used given `is_remote`.
+    pub fn isCompressed(self: CompressionMode, is_remote: bool) bool {
+        return switch (self) {
+            .auto => is_remote,
+            .always => true,
+            .never => false,
+        };
+    }
+};
+
 /// Resolved terminal graphics backend, transport framing mode, Kitty transfer
 /// medium preference, and whether the session is running over SSH
 /// (`is_remote`).
@@ -928,4 +957,30 @@ test "ResolvedTarget.reconcileKittyCapability respects mode and transport" {
             .reconcileKittyCapability(.auto, true)
             .protocol,
     );
+}
+
+test "CompressionMode parses case-insensitively and resolves remote flag" {
+    try std.testing.expectEqual(
+        @as(?CompressionMode, .auto),
+        CompressionMode.parse("auto"),
+    );
+    try std.testing.expectEqual(
+        @as(?CompressionMode, .always),
+        CompressionMode.parse("ALWAYS"),
+    );
+    try std.testing.expectEqual(
+        @as(?CompressionMode, .never),
+        CompressionMode.parse("Never"),
+    );
+    try std.testing.expectEqual(
+        @as(?CompressionMode, null),
+        CompressionMode.parse("bogus"),
+    );
+
+    try std.testing.expect(!CompressionMode.auto.isCompressed(false));
+    try std.testing.expect(CompressionMode.auto.isCompressed(true));
+    try std.testing.expect(CompressionMode.always.isCompressed(false));
+    try std.testing.expect(CompressionMode.always.isCompressed(true));
+    try std.testing.expect(!CompressionMode.never.isCompressed(false));
+    try std.testing.expect(!CompressionMode.never.isCompressed(true));
 }

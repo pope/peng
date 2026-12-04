@@ -173,7 +173,45 @@ pub fn main(init: std.process.Init) !void {
                 },
                 .direct_rgba => {
                     const rgba = surfaceRgbaView(preview);
-                    if (!termgfx.writePreviewToStdout(io, .{
+                    const is_opaque = termgfx.isRgbaOpaque(
+                        rgba.pixels,
+                        rgba.pitch,
+                        preview.dims,
+                    );
+                    if (is_opaque) {
+                        const w: usize = @intCast(preview.dims.w);
+                        const h: usize = @intCast(preview.dims.h);
+                        const rgb_row = w * 3;
+                        const rgb_buf = gpa.alloc(u8, rgb_row * h) catch |err| {
+                            std.log.err(
+                                "Failed to allocate RGB24 buffer for '{s}': " ++
+                                    "{s}",
+                                .{ target_path, @errorName(err) },
+                            );
+                            std.process.exit(1);
+                        };
+                        defer gpa.free(rgb_buf);
+                        const rgb = termgfx.packRgbaToRgb24(
+                            rgb_buf,
+                            rgba.pixels,
+                            rgba.pitch,
+                            preview.dims,
+                        );
+                        if (!termgfx.writePreviewToStdout(io, .{
+                            .kitty = .{
+                                .medium = .{
+                                    .direct_rgb = .{
+                                        .rgb_pixels = rgb,
+                                        .pitch = rgb_row,
+                                    },
+                                },
+                                .dims = preview.dims,
+                                .clear_first = parsed.clear_first,
+                            },
+                        }, preview_opts)) {
+                            std.process.exit(1);
+                        }
+                    } else if (!termgfx.writePreviewToStdout(io, .{
                         .kitty = .{
                             .medium = .{
                                 .direct_rgba = .{
@@ -226,8 +264,18 @@ pub fn main(init: std.process.Init) !void {
                 },
             }
 
-            const png_bytes = preview.surface.encodePngAlloc(
+            const rgba = surfaceRgbaView(preview);
+            const is_opaque = termgfx.isRgbaOpaque(
+                rgba.pixels,
+                rgba.pitch,
+                preview.dims,
+            );
+            const png_bytes = termgfx.encodeFastPngAlloc(
                 gpa,
+                rgba.pixels,
+                rgba.pitch,
+                preview.dims,
+                is_opaque,
             ) catch |err| {
                 std.log.err(
                     "Failed to encode Kitty PNG preview for '{s}': {s}",
