@@ -13,6 +13,10 @@ pub const graphics = @import("graphics.zig");
 /// GPU render pass execution, text glyph upload, and frame target lifecycle.
 pub const pass = @import("pass.zig");
 
+/// GPU offscreen texture readback and compute post-processing (PNG filter,
+/// Sixel Bayer quantization).
+pub const readback = @import("readback.zig");
+
 /// Image viewer vertex emission and viewport batch commands.
 pub const render_image = @import("render_image.zig");
 
@@ -71,6 +75,7 @@ test {
     _ = geometry;
     _ = graphics;
     _ = pass;
+    _ = readback;
     _ = render_image;
     _ = text_cache;
     _ = upload;

@@ -87,14 +87,15 @@ ______________________________________________________________________
     private `deflate_c` on non-Windows, comptime `available` fallback), `core`
     (`display`, `mpsc_queue`, `preview`, `thumbcache`), `cache` (`ImageCache`,
     `CacheEntry`, `job_epochs`), `input` (`FrameInput` polling & shortcuts),
-    `gpu` (pipelines, shaders, `TextCache`, `UploadStagingBuffer`, `pass.zig`),
-    `app` (`state.zig`, `events.zig`, `systems/`, `workers/` — **zero
-    `@import("ui")`**).
+    `gpu` (pipelines, shaders including `png_filter.comp` and
+    `sixel_quant.comp`, `TextCache`, `UploadStagingBuffer`, `pass.zig`,
+    `readback.zig`), `app` (`state.zig`, `events.zig`, `systems/`, `workers/` —
+    **zero `@import("ui")`**).
   - `src/viewer.zig`: GUI composition root bridging `app` and `ui` via
     `buildUiViewModel(*const AppState, *const RenderResources, now_ms)`
     (static or `-Dhot_reload=true`).
   - `src/tui_main.zig`: TUI composition root bridging `app`, headless `gpu`
-    (`executeOffscreenReadback`), `deflate`, `termgfx`, `tui`, and `vaxis`.
+    (`executeOffscreenTermReadback`), `deflate`, `termgfx`, `tui`, and `vaxis`.
 - **Boundary Rules**: Pure/engine packages MUST NOT import `app`. Never import
   across modules by relative file path (use `@import("<mod>")`), and never add
   cross-module `pub const` proxy re-exports or `OldName = NewName` aliases.

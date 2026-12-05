@@ -7,6 +7,7 @@
 const geom = @import("geom");
 const geometry = @import("geometry.zig");
 const graphics = @import("graphics.zig");
+const readback_mod = @import("readback.zig");
 const render_image = @import("render_image.zig");
 const sdl = @import("sdl");
 const state = @import("state");
@@ -16,26 +17,26 @@ const text_cache = @import("text_cache.zig");
 const BatchItem = render_image.BatchItem;
 const BlurResources = graphics.BlurResources;
 const BlurUniforms = graphics.BlurUniforms;
-const downloadTexture = graphics.downloadTexture;
+const downloadTexture = readback_mod.downloadTexture;
 const DpiScale = geom.DpiScale;
-const FilteredPngReadback = graphics.FilteredPngReadback;
-const filterAndDownloadTexture = graphics.filterAndDownloadTexture;
+const FilteredPngReadback = readback_mod.FilteredPngReadback;
+const filterAndDownloadTexture = readback_mod.filterAndDownloadTexture;
 const FontSizePage = text_cache.FontSizePage;
 const GlyphCacheKey = text_cache.GlyphCacheKey;
 const GlyphCacheValue = text_cache.GlyphCacheValue;
 const ImageUniforms = render_image.ImageUniforms;
-const MappedReadback = graphics.MappedReadback;
+const MappedReadback = readback_mod.MappedReadback;
 const MaterialType = render_image.MaterialType;
 const PhysicalDims = geom.PhysicalDims;
-const PngFilterType = graphics.PngFilterType;
+const PngFilterType = readback_mod.PngFilterType;
 const PositiveDimsU32 = geom.PositiveDimsU32;
 const quantizeSixelAndDownloadTexture =
-    graphics.quantizeSixelAndDownloadTexture;
-const ReadbackRegion = graphics.ReadbackRegion;
+    readback_mod.quantizeSixelAndDownloadTexture;
+const ReadbackRegion = readback_mod.ReadbackRegion;
 const Rect = geom.Rect;
 const RenderResources = graphics.RenderResources;
-const saveReadbackToPng = graphics.saveReadbackToPng;
-const SixelKeysReadback = graphics.SixelKeysReadback;
+const saveReadbackToPng = readback_mod.saveReadbackToPng;
+const SixelKeysReadback = readback_mod.SixelKeysReadback;
 const UiQuadInstance = geometry.UiQuadInstance;
 const UiSdfVertUniforms = geometry.UiSdfVertUniforms;
 const Vertex = geometry.Vertex;
@@ -86,44 +87,58 @@ pub const OffscreenFrameResult = struct {
     timings: PassTimings,
 };
 
-/// Result of a GPU-filtered PNG readback pass executed via
-/// `executeOffscreenPngFilterReadback`. Caller must call `readback.deinit()`
-/// before reusing `gpu_res.download_buffer` on a subsequent frame.
-pub const OffscreenPngFilterResult = struct {
-    readback: FilteredPngReadback,
-    timings: PassTimings,
+/// GPU-side readback mode requested by `executeOffscreenTermReadback`:
+/// - `.rgba`: raw tightly-packed RGBA32 pixels.
+/// - `.png_filter`: GPU `png_filter.comp` pre-filtered PNG scanlines
+///   (automatically falls back to `.rgba` when compute is unavailable).
+/// - `.sixel_keys`: GPU `sixel_quant.comp` 15-bit RGB555 Bayer-dithered keys
+///   (automatically falls back to `.rgba` when compute is unavailable).
+pub const TermReadbackMode = union(enum) {
+    rgba,
+    png_filter: struct {
+        filter: PngFilterType,
+        prefer_rgba: bool = false,
+    },
+    sixel_keys,
 };
 
-/// Result of a GPU-quantized Sixel keys readback pass executed via
-/// `executeOffscreenSixelKeysReadback`. Caller must call `readback.deinit()`
-/// before reusing `gpu_res.download_buffer` on a subsequent frame.
-pub const OffscreenSixelKeysResult = struct {
-    readback: SixelKeysReadback,
+/// Mapped GPU readback payload returned by `executeOffscreenTermReadback`.
+/// Caller must call `deinit()` before reusing `gpu_res.download_buffer`.
+pub const TermReadbackPayload = union(enum) {
+    rgba: MappedReadback,
+    png_filtered: FilteredPngReadback,
+    sixel_keys: SixelKeysReadback,
+
+    /// Unmaps the underlying GPU download transfer buffer.
+    pub fn deinit(self: TermReadbackPayload) void {
+        switch (self) {
+            .rgba => |rb| rb.deinit(),
+            .png_filtered => |pf| pf.deinit(),
+            .sixel_keys => |sk| sk.deinit(),
+        }
+    }
+};
+
+/// Result of `executeOffscreenTermReadback` pairing the mapped readback
+/// payload with pass timings.
+pub const OffscreenTermReadbackResult = struct {
+    payload: TermReadbackPayload,
     timings: PassTimings,
 };
 
 const FrameCapture = union(enum) {
     none,
     png_file: [:0]const u8,
-    readback: struct {
-        out: *?MappedReadback,
+    term_readback: struct {
+        out: *?TermReadbackPayload,
         region: ?ReadbackRegion = null,
-    },
-    png_filter: struct {
-        out: *?FilteredPngReadback,
-        region: ?ReadbackRegion = null,
-        filter: PngFilterType,
-        prefer_rgba: bool = false,
-    },
-    sixel_keys: struct {
-        out: *?SixelKeysReadback,
-        region: ?ReadbackRegion = null,
+        mode: TermReadbackMode = .rgba,
     },
 
     fn isRequested(self: FrameCapture) bool {
         return switch (self) {
             .none => false,
-            .png_file, .readback, .png_filter, .sixel_keys => true,
+            .png_file, .term_readback => true,
         };
     }
 };
@@ -1141,33 +1156,34 @@ pub fn executeOffscreenReadback(
         build_ctx: PacketBuildContext,
     ) anyerror!RenderPacket,
 ) !OffscreenFrameResult {
-    var readback: ?MappedReadback = null;
-    errdefer if (readback) |rb| rb.deinit();
-    const timings = try executeFrameImpl(
+    const res = try executeOffscreenTermReadback(
         gpu_res,
         view_params,
         gpa_allocator,
         frame_allocator,
-        .{
-            .target = .{ .headless = phys_dims },
-            .scale = scale,
-        },
-        .{ .readback = .{ .out = &readback, .region = readback_region } },
+        phys_dims,
+        scale,
+        readback_region,
+        .rgba,
         context,
         build_packet_fn,
     );
     return .{
-        .readback = readback orelse return error.OffscreenReadbackUnavailable,
-        .timings = timings,
+        .readback = switch (res.payload) {
+            .rgba => |rb| rb,
+            .png_filtered, .sixel_keys => unreachable,
+        },
+        .timings = res.timings,
     };
 }
 
-/// Renders a headless offscreen frame at `phys_dims`, runs `png_filter.comp`
-/// over `readback_region` (or the full target), and downloads pre-filtered PNG
-/// scanlines directly into memory. Caller owns the returned `readback` mapping
-/// and must call `result.readback.deinit()` before rendering another readback
-/// frame.
-pub fn executeOffscreenPngFilterReadback(
+/// Renders a headless offscreen frame at `phys_dims` and downloads pixels over
+/// `readback_region` (or the full target) using `mode` (`.rgba`, GPU
+/// `.png_filter`, or GPU `.sixel_keys`). When a requested compute pipeline is
+/// unavailable on the active GPU driver, seamlessly downgrades to `.rgba`
+/// before recording the render pass. Caller owns `result.payload` and must
+/// call `result.payload.deinit()` before the next readback frame.
+pub fn executeOffscreenTermReadback(
     gpu_res: *RenderResources,
     view_params: ViewportParams,
     gpa_allocator: std.mem.Allocator,
@@ -1175,69 +1191,26 @@ pub fn executeOffscreenPngFilterReadback(
     phys_dims: PhysicalDims,
     scale: DpiScale,
     readback_region: ?ReadbackRegion,
-    filter: PngFilterType,
-    prefer_rgba: bool,
+    mode: TermReadbackMode,
     context: anytype,
     comptime build_packet_fn: fn (
         ctx: @TypeOf(context),
         build_ctx: PacketBuildContext,
     ) anyerror!RenderPacket,
-) !OffscreenPngFilterResult {
-    if (gpu_res.ensurePngFilterComputePipeline() == null) {
-        return error.ComputePipelineUnavailable;
-    }
-    var readback: ?FilteredPngReadback = null;
-    errdefer if (readback) |rb| rb.deinit();
-    const timings = try executeFrameImpl(
-        gpu_res,
-        view_params,
-        gpa_allocator,
-        frame_allocator,
-        .{
-            .target = .{ .headless = phys_dims },
-            .scale = scale,
-        },
-        .{
-            .png_filter = .{
-                .out = &readback,
-                .region = readback_region,
-                .filter = filter,
-                .prefer_rgba = prefer_rgba,
-            },
-        },
-        context,
-        build_packet_fn,
-    );
-    return .{
-        .readback = readback orelse return error.OffscreenReadbackUnavailable,
-        .timings = timings,
+) !OffscreenTermReadbackResult {
+    const effective_mode: TermReadbackMode = switch (mode) {
+        .rgba => .rgba,
+        .png_filter => if (gpu_res.ensurePngFilterComputePipeline() != null)
+            mode
+        else
+            .rgba,
+        .sixel_keys => if (gpu_res.ensureSixelQuantComputePipeline() != null)
+            .sixel_keys
+        else
+            .rgba,
     };
-}
-
-/// Renders a headless offscreen frame at `phys_dims`, runs `sixel_quant.comp`
-/// over `readback_region` (or the full target), and downloads little-endian
-/// 15-bit RGB555 Bayer-dithered Sixel keys directly into memory. Caller owns
-/// the returned `readback` mapping and must call `result.readback.deinit()`
-/// before rendering another readback frame.
-pub fn executeOffscreenSixelKeysReadback(
-    gpu_res: *RenderResources,
-    view_params: ViewportParams,
-    gpa_allocator: std.mem.Allocator,
-    frame_allocator: std.mem.Allocator,
-    phys_dims: PhysicalDims,
-    scale: DpiScale,
-    readback_region: ?ReadbackRegion,
-    context: anytype,
-    comptime build_packet_fn: fn (
-        ctx: @TypeOf(context),
-        build_ctx: PacketBuildContext,
-    ) anyerror!RenderPacket,
-) !OffscreenSixelKeysResult {
-    if (gpu_res.ensureSixelQuantComputePipeline() == null) {
-        return error.ComputePipelineUnavailable;
-    }
-    var readback: ?SixelKeysReadback = null;
-    errdefer if (readback) |rb| rb.deinit();
+    var payload: ?TermReadbackPayload = null;
+    errdefer if (payload) |p| p.deinit();
     const timings = try executeFrameImpl(
         gpu_res,
         view_params,
@@ -1248,16 +1221,17 @@ pub fn executeOffscreenSixelKeysReadback(
             .scale = scale,
         },
         .{
-            .sixel_keys = .{
-                .out = &readback,
+            .term_readback = .{
+                .out = &payload,
                 .region = readback_region,
+                .mode = effective_mode,
             },
         },
         context,
         build_packet_fn,
     );
     return .{
-        .readback = readback orelse return error.OffscreenReadbackUnavailable,
+        .payload = payload orelse return error.OffscreenReadbackUnavailable,
         .timings = timings,
     };
 }
@@ -1394,7 +1368,7 @@ fn executeFrameImpl(
         const batch_count = packet.batches.items.len;
 
         const clear_color: sdl.gpu.FColor = switch (capture) {
-            .readback, .png_filter, .sixel_keys => .{
+            .term_readback => .{
                 .r = 0.0,
                 .g = 0.0,
                 .b = 0.0,
@@ -1436,39 +1410,45 @@ fn executeFrameImpl(
                 defer readback.deinit();
                 try saveReadbackToPng(readback, filename);
             },
-            .readback => |rb| {
+            .term_readback => |tr| {
                 cmd_buf_submitted = true;
-                rb.out.* = try downloadTexture(
-                    dev,
-                    cmd_buf,
-                    &gpu_res.download_buffer,
-                    tex,
-                    target_dims,
-                    target_format,
-                    rb.region,
-                );
-            },
-            .png_filter => |pf| {
-                cmd_buf_submitted = true;
-                pf.out.* = try filterAndDownloadTexture(
-                    gpu_res,
-                    cmd_buf,
-                    tex,
-                    target_dims,
-                    pf.region,
-                    pf.filter,
-                    pf.prefer_rgba,
-                );
-            },
-            .sixel_keys => |sk| {
-                cmd_buf_submitted = true;
-                sk.out.* = try quantizeSixelAndDownloadTexture(
-                    gpu_res,
-                    cmd_buf,
-                    tex,
-                    target_dims,
-                    sk.region,
-                );
+                // Evaluate into a local before assigning `tr.out.*` so Zig's
+                // result-location semantics never leave a half-initialized
+                // union tag in `tr.out.*` if a `try` returns an error.
+                const result: TermReadbackPayload = switch (tr.mode) {
+                    .rgba => .{
+                        .rgba = try downloadTexture(
+                            dev,
+                            cmd_buf,
+                            &gpu_res.download_buffer,
+                            tex,
+                            target_dims,
+                            target_format,
+                            tr.region,
+                        ),
+                    },
+                    .png_filter => |pf| .{
+                        .png_filtered = try filterAndDownloadTexture(
+                            gpu_res,
+                            cmd_buf,
+                            tex,
+                            target_dims,
+                            tr.region,
+                            pf.filter,
+                            pf.prefer_rgba,
+                        ),
+                    },
+                    .sixel_keys => .{
+                        .sixel_keys = try quantizeSixelAndDownloadTexture(
+                            gpu_res,
+                            cmd_buf,
+                            tex,
+                            target_dims,
+                            tr.region,
+                        ),
+                    },
+                };
+                tr.out.* = result;
             },
             .none => if (is_headless) {
                 cmd_buf_submitted = true;
@@ -1944,7 +1924,7 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
     // GPU PNG filter on semi-transparent blue (alpha=128): speculative RGB24
     // detects transparency and automatically falls back to RGBA32.
     {
-        const f_res = try executeOffscreenPngFilterReadback(
+        const f_res = try executeOffscreenTermReadback(
             &gpu_res,
             .{},
             allocator,
@@ -1952,27 +1932,23 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
             .{ .w = 4.0, .h = 4.0 },
             .{},
             .{ .x = 0, .y = 0, .w = 2, .h = 2 },
-            .paeth,
-            false,
+            .{ .png_filter = .{ .filter = .paeth, .prefer_rgba = false } },
             {},
             Builder.build,
         );
-        defer f_res.readback.deinit();
+        defer f_res.payload.deinit();
 
-        try std.testing.expect(!f_res.readback.opaque_rgb24);
-        try std.testing.expectEqual(@as(u32, 2), f_res.readback.dims.w);
-        try std.testing.expectEqual(@as(u32, 2), f_res.readback.dims.h);
+        const pf = f_res.payload.png_filtered;
+        try std.testing.expect(!pf.opaque_rgb24);
+        try std.testing.expectEqual(@as(u32, 2), pf.dims.w);
+        try std.testing.expectEqual(@as(u32, 2), pf.dims.h);
         // Row 0: [4, 0,0,255,128, 0,0,0,0] (Paeth on constant row -> deltas 0)
         // Row 1: [4, 0,0,0,0, 0,0,0,0]     (Paeth pred == up == cur -> all 0)
         const expected = [_]u8{
             4, 0, 0, 255, 128, 0, 0, 0, 0,
             4, 0, 0, 0,   0,   0, 0, 0, 0,
         };
-        try std.testing.expectEqualSlices(
-            u8,
-            &expected,
-            f_res.readback.filtered,
-        );
+        try std.testing.expectEqualSlices(u8, &expected, pf.filtered);
     }
 
     // GPU PNG filter on fully opaque quad: stays on 3-byte RGB24 path.
@@ -2007,7 +1983,7 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
         }
     };
     {
-        const f_res = try executeOffscreenPngFilterReadback(
+        const f_res = try executeOffscreenTermReadback(
             &gpu_res,
             .{},
             allocator,
@@ -2015,24 +1991,20 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
             .{ .w = 4.0, .h = 4.0 },
             .{},
             .{ .x = 1, .y = 1, .w = 2, .h = 2 },
-            .sub,
-            false,
+            .{ .png_filter = .{ .filter = .sub, .prefer_rgba = false } },
             {},
             OpaqueBuilder.build,
         );
-        defer f_res.readback.deinit();
+        defer f_res.payload.deinit();
 
-        try std.testing.expect(f_res.readback.opaque_rgb24);
+        const pf = f_res.payload.png_filtered;
+        try std.testing.expect(pf.opaque_rgb24);
         // Row 0: [1, 255,0,0, 0,0,0]; Row 1: [1, 255,0,0, 0,0,0]
         const expected = [_]u8{
             1, 255, 0, 0, 0, 0, 0,
             1, 255, 0, 0, 0, 0, 0,
         };
-        try std.testing.expectEqualSlices(
-            u8,
-            &expected,
-            f_res.readback.filtered,
-        );
+        try std.testing.expectEqualSlices(u8, &expected, pf.filtered);
     }
 
     // GPU Sixel quantization on semi-transparent blue (R=0,G=0,B=255,A=128):
@@ -2040,7 +2012,7 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
     // (1,0)=0, (0,1)=+6, (1,1)=-6 yield clamped B = 116, 128, 134, 122 ->
     // 5-bit keys 14, 16, 16, 15.
     {
-        const s_res = try executeOffscreenSixelKeysReadback(
+        const s_res = try executeOffscreenTermReadback(
             &gpu_res,
             .{},
             allocator,
@@ -2048,22 +2020,21 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
             .{ .w = 4.0, .h = 4.0 },
             .{},
             .{ .x = 0, .y = 0, .w = 2, .h = 2 },
+            .sixel_keys,
             {},
             Builder.build,
         );
-        defer s_res.readback.deinit();
+        defer s_res.payload.deinit();
 
-        try std.testing.expectEqual(@as(u32, 2), s_res.readback.dims.w);
-        try std.testing.expectEqual(@as(u32, 2), s_res.readback.dims.h);
-        try std.testing.expectEqual(
-            @as(usize, 8),
-            s_res.readback.keys_le_bytes.len,
-        );
+        const sk = s_res.payload.sixel_keys;
+        try std.testing.expectEqual(@as(u32, 2), sk.dims.w);
+        try std.testing.expectEqual(@as(u32, 2), sk.dims.h);
+        try std.testing.expectEqual(@as(usize, 8), sk.keys_le_bytes.len);
         const expected_keys = [_]u16{ 14, 16, 16, 15 };
         for (expected_keys, 0..) |ek, idx| {
             const got = std.mem.readInt(
                 u16,
-                s_res.readback.keys_le_bytes[idx * 2 ..][0..2],
+                sk.keys_le_bytes[idx * 2 ..][0..2],
                 .little,
             );
             try std.testing.expectEqual(ek, got);

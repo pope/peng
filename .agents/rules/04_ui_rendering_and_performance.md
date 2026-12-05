@@ -24,8 +24,9 @@ description: 2-pass RenderPacket & Dual Kawase blur, GlyphCacheKey atlas, HiDPI/
     (`src/gpu/render_image.zig`) pass non-null `gpu.TextureRef` handles
     (`src/gpu/root.zig`) without `*anyopaque` erasure or `@import("sdl")` in
     `src/ui/`.
-  - Offscreen readbacks (`executeOffscreenReadback` with `clear_color.a == 0.0`)
-    select lazy blend-disabled replace pipelines (`image_pipeline_replace` /
+  - Offscreen readbacks (`executeOffscreenReadback` /
+    `executeOffscreenTermReadback` with `clear_color.a == 0.0`) select lazy
+    blend-disabled replace pipelines (`image_pipeline_replace` /
     `blit_pipeline_replace`) so semi-transparent source pixels preserve straight
     alpha without double-premultiplication.
 - **Tight Ink-Box `1024x1024` `R8_UNORM` Glyph Atlas (`src/gpu/text_cache.zig`)**:

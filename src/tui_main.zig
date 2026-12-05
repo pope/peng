@@ -26,18 +26,19 @@ const InputAccumulator = tui.input.InputAccumulator;
 const KittyTransferMode = termgfx.KittyTransferMode;
 const KittyTransferResult = termgfx.KittyTransferResult;
 const LogicalDims = geom.LogicalDims;
-const MappedReadback = gpu.graphics.MappedReadback;
+const MappedReadback = gpu.readback.MappedReadback;
 const PacketBuildContext = gpu.pass.PacketBuildContext;
 const PhysicalDims = geom.PhysicalDims;
-const PngFilterType = gpu.graphics.PngFilterType;
+const PngFilterType = gpu.readback.PngFilterType;
 const PositiveDimsU32 = geom.PositiveDimsU32;
 const PresentFence = tui.fence.PresentFence;
 const Quality = tui.quality.Quality;
 const QualityStats = tui.quality.QualityStats;
-const ReadbackRegion = gpu.graphics.ReadbackRegion;
+const ReadbackRegion = gpu.readback.ReadbackRegion;
 const RenderPacket = gpu.pass.RenderPacket;
 const RenderResources = gpu.graphics.RenderResources;
 const ResolvedTarget = termgfx.ResolvedTarget;
+const TermReadbackMode = gpu.pass.TermReadbackMode;
 const TextureRef = gpu.TextureRef;
 const TextureUploadId = cache.TextureUploadId;
 const TuiCliArgs = tui.cli.TuiCliArgs;
@@ -369,15 +370,16 @@ const GpuOffscreenRenderer = struct {
         self.device.destroy();
     }
 
-    fn renderImageReadback(
+    fn renderTermReadback(
         self: *GpuOffscreenRenderer,
         gpa: std.mem.Allocator,
         frame_allocator: std.mem.Allocator,
         quad: ImageQuadContext,
         dims: PositiveDimsU32,
         readback_region: ?ReadbackRegion,
-    ) !gpu.pass.OffscreenFrameResult {
-        return gpu.pass.executeOffscreenReadback(
+        mode: TermReadbackMode,
+    ) !gpu.pass.OffscreenTermReadbackResult {
+        return gpu.pass.executeOffscreenTermReadback(
             &self.resources,
             quad.view_params,
             gpa,
@@ -388,58 +390,7 @@ const GpuOffscreenRenderer = struct {
             },
             .{},
             readback_region,
-            quad,
-            buildSingleImagePacket,
-        );
-    }
-
-    fn renderImagePngFilterReadback(
-        self: *GpuOffscreenRenderer,
-        gpa: std.mem.Allocator,
-        frame_allocator: std.mem.Allocator,
-        quad: ImageQuadContext,
-        dims: PositiveDimsU32,
-        readback_region: ?ReadbackRegion,
-        filter: PngFilterType,
-        prefer_rgba: bool,
-    ) !gpu.pass.OffscreenPngFilterResult {
-        return gpu.pass.executeOffscreenPngFilterReadback(
-            &self.resources,
-            quad.view_params,
-            gpa,
-            frame_allocator,
-            .{
-                .w = @floatFromInt(dims.w),
-                .h = @floatFromInt(dims.h),
-            },
-            .{},
-            readback_region,
-            filter,
-            prefer_rgba,
-            quad,
-            buildSingleImagePacket,
-        );
-    }
-
-    fn renderImageSixelKeysReadback(
-        self: *GpuOffscreenRenderer,
-        gpa: std.mem.Allocator,
-        frame_allocator: std.mem.Allocator,
-        quad: ImageQuadContext,
-        dims: PositiveDimsU32,
-        readback_region: ?ReadbackRegion,
-    ) !gpu.pass.OffscreenSixelKeysResult {
-        return gpu.pass.executeOffscreenSixelKeysReadback(
-            &self.resources,
-            quad.view_params,
-            gpa,
-            frame_allocator,
-            .{
-                .w = @floatFromInt(dims.w),
-                .h = @floatFromInt(dims.h),
-            },
-            .{},
-            readback_region,
+            mode,
             quad,
             buildSingleImagePacket,
         );
@@ -469,63 +420,23 @@ const FrameRenderer = union(enum) {
         };
     }
 
-    fn renderImageReadback(
+    fn renderTermReadback(
         self: *FrameRenderer,
         gpa: std.mem.Allocator,
         frame_allocator: std.mem.Allocator,
         quad: ImageQuadContext,
         dims: PositiveDimsU32,
         readback_region: ?ReadbackRegion,
-    ) !gpu.pass.OffscreenFrameResult {
+        mode: TermReadbackMode,
+    ) !gpu.pass.OffscreenTermReadbackResult {
         return switch (self.*) {
-            .gpu => |*r| r.renderImageReadback(
+            .gpu => |*r| r.renderTermReadback(
                 gpa,
                 frame_allocator,
                 quad,
                 dims,
                 readback_region,
-            ),
-        };
-    }
-
-    fn renderImagePngFilterReadback(
-        self: *FrameRenderer,
-        gpa: std.mem.Allocator,
-        frame_allocator: std.mem.Allocator,
-        quad: ImageQuadContext,
-        dims: PositiveDimsU32,
-        readback_region: ?ReadbackRegion,
-        filter: PngFilterType,
-        prefer_rgba: bool,
-    ) !gpu.pass.OffscreenPngFilterResult {
-        return switch (self.*) {
-            .gpu => |*r| r.renderImagePngFilterReadback(
-                gpa,
-                frame_allocator,
-                quad,
-                dims,
-                readback_region,
-                filter,
-                prefer_rgba,
-            ),
-        };
-    }
-
-    fn renderImageSixelKeysReadback(
-        self: *FrameRenderer,
-        gpa: std.mem.Allocator,
-        frame_allocator: std.mem.Allocator,
-        quad: ImageQuadContext,
-        dims: PositiveDimsU32,
-        readback_region: ?ReadbackRegion,
-    ) !gpu.pass.OffscreenSixelKeysResult {
-        return switch (self.*) {
-            .gpu => |*r| r.renderImageSixelKeysReadback(
-                gpa,
-                frame_allocator,
-                quad,
-                dims,
-                readback_region,
+                mode,
             ),
         };
     }
@@ -3290,168 +3201,118 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                     target.protocol,
                     half_res,
                 );
-                const gpu_png_filter = if (use_async_encoder)
-                    wantsGpuPngFilter(target, cli.compress)
-                else
-                    null;
-
-                const wants_gpu_sixel = use_async_encoder and
-                    switch (target.protocol) {
-                        .sixel => true,
-                        .kitty, .iterm2, .halfblocks => false,
-                    };
-
-                var gpu_compute_submitted = false;
-                if (gpu_png_filter) |pf| {
+                const readback_mode: TermReadbackMode = if (!use_async_encoder)
+                    .rgba
+                else if (wantsGpuPngFilter(target, cli.compress)) |pf| blk: {
                     const rot = active.quad.view_params.rotation_angle;
                     const is_axis_aligned = @abs(@mod(rot, 90.0)) < 1e-3;
-                    if (renderer.renderImagePngFilterReadback(
-                        gpa,
-                        frame_alloc,
-                        render_quad,
-                        render_dims,
-                        readback_plan.region,
-                        pf,
-                        !is_axis_aligned,
-                    )) |f_res| {
-                        defer f_res.readback.deinit();
-                        last_gpu_pass_ms = f_res.timings.total_pass_ms;
-                        const flen = f_res.readback.filtered.len;
-                        const staging = try encoder.acquireStagingBuf(flen);
-                        @memcpy(staging[0..flen], f_res.readback.filtered);
-                        encoder.submit(.{
-                            .pixels_buf = staging,
-                            .pixels_len = flen,
-                            .pitch = 0,
-                            .dims = f_res.readback.dims,
-                            .format = .{
-                                .png_filtered = f_res.readback.opaque_rgb24,
-                            },
-                            .crop = readback_plan.crop,
-                            .pixel_offset = readback_plan.pixel_offset,
-                            .layout = render_layout,
-                            .key = key,
-                            .quality = frame_quality,
-                            .half_res = half_res,
-                            .target = target,
-                            .compress = cli.compress,
-                            .vaxis_kitty_direct = vx.caps.kitty_graphics and
-                                target.transport == .direct,
-                            .gpu_pass_ms = f_res.timings.total_pass_ms,
-                        });
-                        if (fence_busy) {
-                            fence.markDeferred();
-                        }
-                        gpu_compute_submitted = true;
-                    } else |err| switch (err) {
-                        error.ComputePipelineUnavailable => {},
-                        else => return err,
-                    }
-                } else if (wants_gpu_sixel) {
-                    if (renderer.renderImageSixelKeysReadback(
-                        gpa,
-                        frame_alloc,
-                        render_quad,
-                        render_dims,
-                        readback_plan.region,
-                    )) |s_res| {
-                        defer s_res.readback.deinit();
-                        last_gpu_pass_ms = s_res.timings.total_pass_ms;
-                        const klen = s_res.readback.keys_le_bytes.len;
-                        const staging = try encoder.acquireStagingBuf(klen);
-                        @memcpy(
-                            staging[0..klen],
-                            s_res.readback.keys_le_bytes,
-                        );
-                        encoder.submit(.{
-                            .pixels_buf = staging,
-                            .pixels_len = klen,
-                            .pitch = 0,
-                            .dims = s_res.readback.dims,
-                            .format = .sixel_keys,
-                            .crop = readback_plan.crop,
-                            .pixel_offset = readback_plan.pixel_offset,
-                            .layout = render_layout,
-                            .key = key,
-                            .quality = frame_quality,
-                            .half_res = half_res,
-                            .target = target,
-                            .compress = cli.compress,
-                            .vaxis_kitty_direct = false,
-                            .gpu_pass_ms = s_res.timings.total_pass_ms,
-                        });
-                        if (fence_busy) {
-                            fence.markDeferred();
-                        }
-                        gpu_compute_submitted = true;
-                    } else |err| switch (err) {
-                        error.ComputePipelineUnavailable => {},
-                        else => return err,
-                    }
-                }
+                    break :blk .{
+                        .png_filter = .{
+                            .filter = pf,
+                            .prefer_rgba = !is_axis_aligned,
+                        },
+                    };
+                } else switch (target.protocol) {
+                    .sixel => .sixel_keys,
+                    .kitty, .iterm2, .halfblocks => .rgba,
+                };
 
-                if (!gpu_compute_submitted) {
-                    const frame_res = try renderer.renderImageReadback(
+                const term_res = try renderer.renderTermReadback(
+                    gpa,
+                    frame_alloc,
+                    render_quad,
+                    render_dims,
+                    readback_plan.region,
+                    readback_mode,
+                );
+                defer term_res.payload.deinit();
+                last_gpu_pass_ms = term_res.timings.total_pass_ms;
+
+                if (use_async_encoder) {
+                    const staged: struct {
+                        buf: []u8,
+                        len: usize,
+                        pitch: u32,
+                        dims: PositiveDimsU32,
+                        format: ReadbackPayloadFormat,
+                    } = switch (term_res.payload) {
+                        .png_filtered => |pf| blk: {
+                            const n = pf.filtered.len;
+                            const buf = try encoder.acquireStagingBuf(n);
+                            @memcpy(buf[0..n], pf.filtered);
+                            break :blk .{
+                                .buf = buf,
+                                .len = n,
+                                .pitch = 0,
+                                .dims = pf.dims,
+                                .format = .{ .png_filtered = pf.opaque_rgb24 },
+                            };
+                        },
+                        .sixel_keys => |sk| blk: {
+                            const n = sk.keys_le_bytes.len;
+                            const buf = try encoder.acquireStagingBuf(n);
+                            @memcpy(buf[0..n], sk.keys_le_bytes);
+                            break :blk .{
+                                .buf = buf,
+                                .len = n,
+                                .pitch = 0,
+                                .dims = sk.dims,
+                                .format = .sixel_keys,
+                            };
+                        },
+                        .rgba => |rb| blk: {
+                            const row_bytes: usize = @as(usize, rb.dims.w) * 4;
+                            const tight = row_bytes * @as(usize, rb.dims.h);
+                            const buf = try encoder.acquireStagingBuf(tight);
+                            const copied = copyReadbackTightly(buf, rb);
+                            break :blk .{
+                                .buf = buf,
+                                .len = copied,
+                                .pitch = @intCast(row_bytes),
+                                .dims = rb.dims,
+                                .format = .rgba,
+                            };
+                        },
+                    };
+                    encoder.submit(.{
+                        .pixels_buf = staged.buf,
+                        .pixels_len = staged.len,
+                        .pitch = staged.pitch,
+                        .dims = staged.dims,
+                        .format = staged.format,
+                        .crop = readback_plan.crop,
+                        .pixel_offset = readback_plan.pixel_offset,
+                        .layout = render_layout,
+                        .key = key,
+                        .quality = frame_quality,
+                        .half_res = half_res,
+                        .target = target,
+                        .compress = cli.compress,
+                        .vaxis_kitty_direct = vx.caps.kitty_graphics and
+                            target.transport == .direct,
+                        .gpu_pass_ms = term_res.timings.total_pass_ms,
+                    });
+                    if (fence_busy) {
+                        fence.markDeferred();
+                    }
+                } else {
+                    const rb = switch (term_res.payload) {
+                        .rgba => |r| r,
+                        .png_filtered, .sixel_keys => unreachable,
+                    };
+                    frame_work_start = gpu_start;
+                    const hb = pres.ensureHalfblocks(
                         gpa,
-                        frame_alloc,
-                        render_quad,
-                        render_dims,
-                        readback_plan.region,
+                        io,
+                        &vx,
+                        tty.writer(),
                     );
-                    defer frame_res.readback.deinit();
-                    last_gpu_pass_ms = frame_res.timings.total_pass_ms;
-
-                    if (use_async_encoder) {
-                        const row_bytes: usize =
-                            @as(usize, frame_res.readback.dims.w) * 4;
-                        const tight_bytes = row_bytes *
-                            @as(usize, frame_res.readback.dims.h);
-                        const staging = try encoder.acquireStagingBuf(
-                            tight_bytes,
-                        );
-                        const copied = copyReadbackTightly(
-                            staging,
-                            frame_res.readback,
-                        );
-                        encoder.submit(.{
-                            .pixels_buf = staging,
-                            .pixels_len = copied,
-                            .pitch = @intCast(row_bytes),
-                            .dims = frame_res.readback.dims,
-                            .crop = readback_plan.crop,
-                            .pixel_offset = readback_plan.pixel_offset,
-                            .layout = render_layout,
-                            .key = key,
-                            .quality = frame_quality,
-                            .half_res = half_res,
-                            .target = target,
-                            .compress = cli.compress,
-                            .vaxis_kitty_direct = vx.caps.kitty_graphics and
-                                target.transport == .direct,
-                            .gpu_pass_ms = frame_res.timings.total_pass_ms,
-                        });
-                        if (fence_busy) {
-                            fence.markDeferred();
-                        }
-                    } else {
-                        frame_work_start = gpu_start;
-                        const hb = pres.ensureHalfblocks(
-                            gpa,
-                            io,
-                            &vx,
-                            tty.writer(),
-                        );
-                        try hb.update(
-                            gpa,
-                            frame_res.readback,
-                            readback_plan.crop,
-                        );
-                        pres.last_key = key;
-                        rendered_quality = frame_quality;
-                        last_rendered_quality = frame_quality;
-                        adaptive_quality.markRendered(frame_quality);
-                        image_changed = true;
-                    }
+                    try hb.update(gpa, rb, readback_plan.crop);
+                    pres.last_key = key;
+                    rendered_quality = frame_quality;
+                    last_rendered_quality = frame_quality;
+                    adaptive_quality.markRendered(frame_quality);
+                    image_changed = true;
                 }
             }
         } else {
