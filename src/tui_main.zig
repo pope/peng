@@ -1346,19 +1346,27 @@ const libdeflate_png_backend: ?termgfx.PngZlibBackend =
 
 fn encodeReadbackPng(
     gpa: std.mem.Allocator,
+    io: std.Io,
     readback: MappedReadback,
+    quality: Quality,
 ) ![]u8 {
     const is_opaque = termgfx.isRgbaOpaque(
         readback.pixels,
         readback.pitch,
         readback.dims,
     );
-    return termgfx.encodeFastPngWithBackendAlloc(
+    const mode: termgfx.FastPngMode = switch (quality) {
+        .full => .level_1,
+        .interactive => .huffman,
+    };
+    return termgfx.encodeFastPngParallelAlloc(
         gpa,
+        io,
         readback.pixels,
         readback.pitch,
         readback.dims,
         is_opaque,
+        mode,
         libdeflate_png_backend,
     );
 }
@@ -1383,16 +1391,18 @@ fn resolveKittyTransfer(
 }
 
 fn transmitVaxisKittyPng(
+    gpa: std.mem.Allocator,
     frame_allocator: std.mem.Allocator,
     io: std.Io,
     vx: *vaxis.Vaxis,
     tty_writer: *std.Io.Writer,
     readback: MappedReadback,
+    quality: Quality,
     w_u16: u16,
     h_u16: u16,
 ) !vaxis.Image {
-    const png = try encodeReadbackPng(frame_allocator, readback);
-    defer frame_allocator.free(png);
+    const png = try encodeReadbackPng(gpa, io, readback, quality);
+    defer gpa.free(png);
     const b64 = try frame_allocator.alloc(
         u8,
         termgfx.base64.calcSize(png.len),
@@ -1504,8 +1514,9 @@ fn transmitVaxisKittyTransfer(
 
 fn encodeReadbackIterm2(
     gpa: std.mem.Allocator,
+    io: std.Io,
     readback: MappedReadback,
-    jpeg_quality: u8,
+    quality: Quality,
     use_jpeg: bool,
 ) ![]u8 {
     const is_opaque = termgfx.isRgbaOpaque(
@@ -1514,18 +1525,28 @@ fn encodeReadbackIterm2(
         readback.dims,
     );
     if (use_jpeg and is_opaque) {
+        const jpeg_quality: u8 = switch (quality) {
+            .full => 85,
+            .interactive => 70,
+        };
         const surf = try wrapReadbackSurface(readback);
         defer surf.destroy();
         if (try surf.encodeJpegAlloc(gpa, jpeg_quality)) |jpeg| {
             return jpeg;
         }
     }
-    return termgfx.encodeFastPngWithBackendAlloc(
+    const mode: termgfx.FastPngMode = switch (quality) {
+        .full => .level_1,
+        .interactive => .huffman,
+    };
+    return termgfx.encodeFastPngParallelAlloc(
         gpa,
+        io,
         readback.pixels,
         readback.pitch,
         readback.dims,
         is_opaque,
+        mode,
         libdeflate_png_backend,
     );
 }
@@ -1636,11 +1657,13 @@ fn transmitFrame(
                         h_u16,
                     ),
                     .direct => try transmitVaxisKittyPng(
+                        gpa,
                         frame_allocator,
                         io,
                         vx,
                         tty_writer,
                         readback,
+                        quality,
                         w_u16,
                         h_u16,
                     ),
@@ -1684,11 +1707,13 @@ fn transmitFrame(
                     .auto => blk: {
                         if (target.is_remote) {
                             break :blk try transmitVaxisKittyPng(
+                                gpa,
                                 frame_allocator,
                                 io,
                                 vx,
                                 tty_writer,
                                 readback,
+                                quality,
                                 w_u16,
                                 h_u16,
                             );
@@ -1729,11 +1754,13 @@ fn transmitFrame(
                                     h_u16,
                                 ),
                                 .auto, .always => try transmitVaxisKittyPng(
+                                    gpa,
                                     frame_allocator,
                                     io,
                                     vx,
                                     tty_writer,
                                     readback,
+                                    quality,
                                     w_u16,
                                     h_u16,
                                 ),
@@ -1771,10 +1798,12 @@ fn transmitFrame(
                 switch (eff_transfer) {
                     .direct => {
                         const png = try encodeReadbackPng(
-                            frame_allocator,
+                            gpa,
+                            io,
                             readback,
+                            quality,
                         );
-                        defer frame_allocator.free(png);
+                        defer gpa.free(png);
                         try termgfx.writePreview(&aw.writer, .{
                             .kitty = .{
                                 .medium = .{ .direct_png = png },
@@ -1828,10 +1857,12 @@ fn transmitFrame(
                     },
                     .auto => if (target.is_remote) {
                         const png = try encodeReadbackPng(
-                            frame_allocator,
+                            gpa,
+                            io,
                             readback,
+                            quality,
                         );
-                        defer frame_allocator.free(png);
+                        defer gpa.free(png);
                         try termgfx.writePreview(&aw.writer, .{
                             .kitty = .{
                                 .medium = .{ .direct_png = png },
@@ -1904,18 +1935,15 @@ fn transmitFrame(
                 display_dims,
                 null,
             );
-            const jpeg_quality: u8 = switch (quality) {
-                .full => 85,
-                .interactive => 70,
-            };
             const use_jpeg = compress.isCompressed(target.is_remote);
             const img_bytes = try encodeReadbackIterm2(
-                frame_allocator,
+                gpa,
+                io,
                 trimmed_rb,
-                jpeg_quality,
+                quality,
                 use_jpeg,
             );
-            defer frame_allocator.free(img_bytes);
+            defer gpa.free(img_bytes);
             var aw: std.Io.Writer.Allocating = .fromArrayList(
                 gpa,
                 &payload.bytes,

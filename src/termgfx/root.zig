@@ -25,8 +25,10 @@ pub const cellsToPixels = detect.cellsToPixels;
 pub const CompressionMode = detect.CompressionMode;
 pub const default_cell_px = detect.default_cell_px;
 pub const encodeFastPngAlloc = fast_png.encodeFastPngAlloc;
+pub const encodeFastPngParallelAlloc = fast_png.encodeFastPngParallelAlloc;
 pub const encodeFastPngWithBackendAlloc =
     fast_png.encodeFastPngWithBackendAlloc;
+pub const FastPngMode = fast_png.FastPngMode;
 pub const HalfblockColor = halfblocks.ColorState;
 pub const HalfblockRgb = halfblocks.Rgb;
 pub const isRgbaOpaque = fast_png.isRgbaOpaque;

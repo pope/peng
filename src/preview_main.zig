@@ -277,12 +277,14 @@ pub fn main(init: std.process.Init) !void {
                     .crc32_chunk = deflate.crc32Chunk,
                     .level = 1,
                 } else null;
-            const png_bytes = termgfx.encodeFastPngWithBackendAlloc(
+            const png_bytes = termgfx.encodeFastPngParallelAlloc(
                 gpa,
+                io,
                 rgba.pixels,
                 rgba.pitch,
                 preview.dims,
                 is_opaque,
+                .level_1,
                 png_backend,
             ) catch |err| {
                 std.log.err(

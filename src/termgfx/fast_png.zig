@@ -6,11 +6,22 @@
 //! libpng's default level-6 adaptive encoder on photographic frames).
 
 const geom = @import("geom");
+const parallel = @import("parallel.zig");
 const std = @import("std");
 
 const PositiveDimsU32 = geom.PositiveDimsU32;
 
 const png_signature = [_]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
+
+/// Compression mode for `encodeFastPngParallelAlloc`:
+/// - `.huffman`: Huffman-only deflate (~2-3 ms on 1600x900, ideal for
+///   interactive pan/zoom frames).
+/// - `.level_1`: LZ77 + Huffman deflate (~5-8 ms on 1600x900, collapses
+///   flat/UI regions to ~25 KB, ideal for settled `.full` frames).
+pub const FastPngMode = enum {
+    huffman,
+    level_1,
+};
 
 /// Returns `true` when every pixel in the `dims.w x dims.h` RGBA32 image
 /// (with byte stride `pitch`) has alpha `== 255`. Uses 8-pixel SIMD loads.
@@ -313,6 +324,275 @@ pub fn encodeFastPngWithBackendAlloc(
     );
 }
 
+fn adler32Combine(adler1: u32, adler2: u32, len2: usize) u32 {
+    const base: u64 = 65521;
+    const rem: u64 = @intCast(len2 % base);
+    var sum1: u64 = adler1 & 0xFFFF;
+    var sum2: u64 = (rem * sum1) % base;
+    sum1 += (adler2 & 0xFFFF) + base - 1;
+    sum2 += ((adler1 >> 16) & 0xFFFF) + ((adler2 >> 16) & 0xFFFF) + base - rem;
+    if (sum1 >= base) sum1 -= base;
+    if (sum1 >= base) sum1 -= base;
+    if (sum2 >= (base << 1)) sum2 -= (base << 1);
+    if (sum2 >= base) sum2 -= base;
+    return @intCast(sum1 | (sum2 << 16));
+}
+
+fn compressFlateStrip(
+    allocator: std.mem.Allocator,
+    slice: []const u8,
+    mode: FastPngMode,
+    is_last: bool,
+) ![]u8 {
+    const flate_buf = try allocator.alloc(
+        u8,
+        std.compress.flate.max_window_len,
+    );
+    defer allocator.free(flate_buf);
+
+    var aw = std.Io.Writer.Allocating.init(allocator);
+    errdefer aw.deinit();
+    try aw.ensureUnusedCapacity(@max(@as(usize, 4096), slice.len / 2));
+
+    switch (mode) {
+        .huffman => {
+            var comp = try std.compress.flate.Compress.Huffman.init(
+                &aw.writer,
+                flate_buf,
+                .raw,
+            );
+            try comp.writer.writeAll(slice);
+            if (is_last) {
+                try comp.finish();
+            } else {
+                try comp.writer.flush();
+            }
+        },
+        .level_1 => {
+            const comp = try allocator.create(std.compress.flate.Compress);
+            defer allocator.destroy(comp);
+            comp.* = try std.compress.flate.Compress.init(
+                &aw.writer,
+                flate_buf,
+                .raw,
+                .level_1,
+            );
+            try comp.writer.writeAll(slice);
+            if (is_last) {
+                try comp.finish();
+            } else {
+                try comp.writer.flush();
+            }
+        },
+    }
+    return aw.toOwnedSlice();
+}
+
+/// Encodes a strided RGBA32 image into a valid in-memory PNG using parallel
+/// PNG `Sub` row filtering and parallel `std.compress.flate` strips stitched
+/// into a single RFC 1950 zlib stream via byte-aligned `flush()` and
+/// `adler32Combine`.
+///
+/// `allocator` **MUST** be thread-safe (e.g. `init.gpa`, never an
+/// unsynchronized `ArenaAllocator`) because worker strips allocate
+/// concurrently.
+///
+/// When `backend` is non-null:
+/// - Its `crc32_chunk` is always used for PNG chunk CRCs (e.g. hardware
+///   `libdeflate_crc32`).
+/// - For `.level_1` when `num_workers <= 2` (low-core hosts or small frames),
+///   delegates compression to `backend.compress_zlib` (`libdeflate` L1 is
+///   ~2-3x faster than 1-2 core pure-Zig `level_1`).
+pub fn encodeFastPngParallelAlloc(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+    opaque_rgb24: bool,
+    mode: FastPngMode,
+    backend: ?PngZlibBackend,
+) ![]u8 {
+    if (dims.w == 0 or dims.h == 0) return error.InvalidDimensions;
+    const w: usize = @intCast(dims.w);
+    const h: usize = @intCast(dims.h);
+    const src_row_bytes = std.math.mul(usize, w, 4) catch
+        return error.DimensionsTooLarge;
+    if (pitch < src_row_bytes) return error.InvalidPitch;
+    const req = @as(u64, h - 1) *| @as(u64, pitch) +| @as(u64, src_row_bytes);
+    if (req > pixels.len) return error.BufferTooSmall;
+
+    const dst_bpp: usize = if (opaque_rgb24) 3 else 4;
+    const filtered_row_len = 1 + (std.math.mul(usize, w, dst_bpp) catch
+        return error.DimensionsTooLarge);
+    const total_filtered = std.math.mul(usize, filtered_row_len, h) catch
+        return error.DimensionsTooLarge;
+    const filtered_buf = try allocator.alloc(u8, total_filtered);
+    defer allocator.free(filtered_buf);
+
+    const max_w = parallel.workerCount();
+
+    const FilterCtx = struct {
+        src: []const u8,
+        dst: []u8,
+        src_pitch: usize,
+        src_row_len: usize,
+        dst_row_len: usize,
+        width: usize,
+        rgb24: bool,
+
+        fn work(self: @This(), _: usize, start_y: usize, end_y: usize) void {
+            for (start_y..end_y) |y| {
+                const src_off = y * self.src_pitch;
+                const dst_off = y * self.dst_row_len;
+                const src_row = self.src[src_off..][0..self.src_row_len];
+                const dst_row = self.dst[dst_off..][0..self.dst_row_len];
+                if (self.rgb24) {
+                    filterRowSubRgb24FromRgba(dst_row, src_row, self.width);
+                } else {
+                    filterRowSubRgba(dst_row, src_row, self.width);
+                }
+            }
+        }
+    };
+    parallel.parallelRanges(
+        io,
+        h,
+        64,
+        max_w,
+        FilterCtx{
+            .src = pixels,
+            .dst = filtered_buf,
+            .src_pitch = pitch,
+            .src_row_len = src_row_bytes,
+            .dst_row_len = filtered_row_len,
+            .width = w,
+            .rgb24 = opaque_rgb24,
+        },
+        FilterCtx.work,
+    );
+
+    const crc_fn = if (backend) |b| b.crc32_chunk else defaultCrc32Chunk;
+    const min_strip_bytes: usize = 64 * 1024;
+    const num_w = if (total_filtered <= min_strip_bytes or max_w <= 1)
+        1
+    else
+        @min(max_w, @divCeil(total_filtered, min_strip_bytes));
+
+    if (backend) |b| {
+        const prefer_native = switch (mode) {
+            .level_1 => num_w <= 2,
+            .huffman => false,
+        };
+        if (prefer_native) {
+            const idat = try b.compress_zlib(allocator, filtered_buf, b.level);
+            defer allocator.free(idat);
+            return assemblePngAlloc(
+                allocator,
+                dims,
+                opaque_rgb24,
+                idat,
+                b.crc32_chunk,
+            );
+        }
+    }
+
+    var strip_outs: [parallel.default_max_workers]?[]u8 = @splat(null);
+    var strip_adlers: [parallel.default_max_workers]u32 = @splat(1);
+    var strip_lens: [parallel.default_max_workers]usize = @splat(0);
+    var strip_errs: [parallel.default_max_workers]?anyerror = @splat(null);
+    defer for (strip_outs) |opt| {
+        if (opt) |s| allocator.free(s);
+    };
+
+    const FlateCtx = struct {
+        alloc: std.mem.Allocator,
+        src: []const u8,
+        png_mode: FastPngMode,
+        total_workers: usize,
+        outs: *[parallel.default_max_workers]?[]u8,
+        adlers: *[parallel.default_max_workers]u32,
+        lens: *[parallel.default_max_workers]usize,
+        errs: *[parallel.default_max_workers]?anyerror,
+
+        fn work(
+            self: @This(),
+            worker_idx: usize,
+            start: usize,
+            end: usize,
+        ) void {
+            const slice = self.src[start..end];
+            self.lens[worker_idx] = slice.len;
+            self.adlers[worker_idx] = std.hash.Adler32.hash(slice);
+            const is_last = (worker_idx + 1 == self.total_workers);
+            self.outs[worker_idx] = compressFlateStrip(
+                self.alloc,
+                slice,
+                self.png_mode,
+                is_last,
+            ) catch |err| {
+                self.errs[worker_idx] = err;
+                return;
+            };
+        }
+    };
+
+    parallel.parallelRanges(
+        io,
+        total_filtered,
+        min_strip_bytes,
+        num_w,
+        FlateCtx{
+            .alloc = allocator,
+            .src = filtered_buf,
+            .png_mode = mode,
+            .total_workers = num_w,
+            .outs = &strip_outs,
+            .adlers = &strip_adlers,
+            .lens = &strip_lens,
+            .errs = &strip_errs,
+        },
+        FlateCtx.work,
+    );
+
+    for (strip_errs[0..num_w]) |err_opt| {
+        if (err_opt) |err| return err;
+    }
+
+    var idat_len: usize = 2 + 4;
+    for (strip_outs[0..num_w]) |s_opt| {
+        idat_len += s_opt.?.len;
+    }
+    const idat = try allocator.alloc(u8, idat_len);
+    defer allocator.free(idat);
+
+    idat[0] = 0x78;
+    idat[1] = 0x01;
+    var pos: usize = 2;
+    var combined_adler: u32 = strip_adlers[0];
+    for (0..num_w) |i| {
+        const s = strip_outs[i].?;
+        @memcpy(idat[pos .. pos + s.len], s);
+        pos += s.len;
+        if (i > 0) {
+            combined_adler = adler32Combine(
+                combined_adler,
+                strip_adlers[i],
+                strip_lens[i],
+            );
+        }
+    }
+    std.mem.writeInt(u32, idat[pos..][0..4], combined_adler, .big);
+
+    return assemblePngAlloc(
+        allocator,
+        dims,
+        opaque_rgb24,
+        idat,
+        crc_fn,
+    );
+}
+
 test "isRgbaOpaque detects opaque vs transparent pixels across SIMD tails" {
     // 10x2 opaque image (exercises 8-pixel SIMD chunk + 2-pixel scalar tail).
     var pixels: [10 * 2 * 4]u8 = @splat(255);
@@ -547,4 +827,112 @@ test "encodeFastPngWithBackendAlloc invokes external zlib and CRC backend" {
         },
         raw_aw.written(),
     );
+}
+
+test "encodeFastPngParallelAlloc roundtrips multi-worker huffman and level_1" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    // 256x256 RGB24 = 196 KiB filtered -> fans out across multiple workers.
+    const w: u32 = 256;
+    const h: u32 = 256;
+    const pitch: usize = w * 4;
+    const pixels = try allocator.alloc(u8, pitch * h);
+    defer allocator.free(pixels);
+    for (0..h) |y| {
+        for (0..w) |x| {
+            const off = y * pitch + x * 4;
+            pixels[off + 0] = @truncate(x *% 3 +% y);
+            pixels[off + 1] = @truncate(y *% 5 +% (x >> 1));
+            pixels[off + 2] = @truncate((x ^ y) *% 7);
+            pixels[off + 3] = 255;
+        }
+    }
+
+    const expected_png = try encodeFastPngAlloc(
+        allocator,
+        pixels,
+        pitch,
+        .{ .w = w, .h = h },
+        true,
+    );
+    defer allocator.free(expected_png);
+    const exp_idat_len = std.mem.readInt(u32, expected_png[33..37], .big);
+    var exp_r = std.Io.Reader.fixed(expected_png[41 .. 41 + exp_idat_len]);
+    var fb: [std.compress.flate.max_window_len]u8 = undefined;
+    var exp_d: std.compress.flate.Decompress = .init(&exp_r, .zlib, &fb);
+    var exp_aw = std.Io.Writer.Allocating.init(allocator);
+    defer exp_aw.deinit();
+    _ = try exp_d.reader.streamRemaining(&exp_aw.writer);
+
+    inline for (.{ FastPngMode.huffman, FastPngMode.level_1 }) |mode| {
+        const png = try encodeFastPngParallelAlloc(
+            allocator,
+            io,
+            pixels,
+            pitch,
+            .{ .w = w, .h = h },
+            true,
+            mode,
+            null,
+        );
+        defer allocator.free(png);
+
+        const idat_len = std.mem.readInt(u32, png[33..37], .big);
+        var r = std.Io.Reader.fixed(png[41 .. 41 + idat_len]);
+        var decomp: std.compress.flate.Decompress = .init(&r, .zlib, &fb);
+        var got_aw = std.Io.Writer.Allocating.init(allocator);
+        defer got_aw.deinit();
+        _ = try decomp.reader.streamRemaining(&got_aw.writer);
+        try std.testing.expectEqualSlices(
+            u8,
+            exp_aw.written(),
+            got_aw.written(),
+        );
+    }
+
+    // Exercise inline num_w == 1, non-opaque RGBA32, and padded pitch.
+    const small_padded = [_]u8{
+        10, 20, 30, 128, 40, 50, 60, 255, 99, 99, 99, 99,
+        70, 80, 90, 64,  1,  2,  3,  200, 88, 88, 88, 88,
+    };
+    const small_png = try encodeFastPngParallelAlloc(
+        allocator,
+        io,
+        &small_padded,
+        12,
+        .{ .w = 2, .h = 2 },
+        false,
+        .level_1,
+        null,
+    );
+    defer allocator.free(small_png);
+    try std.testing.expectEqual(@as(u8, 6), small_png[8 + 8 + 9]);
+    const s_idat_len = std.mem.readInt(u32, small_png[33..37], .big);
+    var sr = std.Io.Reader.fixed(small_png[41 .. 41 + s_idat_len]);
+    var s_decomp: std.compress.flate.Decompress = .init(&sr, .zlib, &fb);
+    var s_aw = std.Io.Writer.Allocating.init(allocator);
+    defer s_aw.deinit();
+    _ = try s_decomp.reader.streamRemaining(&s_aw.writer);
+    try std.testing.expectEqual(
+        @as(usize, (1 + 2 * 4) * 2),
+        s_aw.written().len,
+    );
+
+    // Verify adler32Combine wraparound when len2 >= 65521.
+    const big_len: usize = 70_000;
+    const part1 = try allocator.alloc(u8, 5000);
+    defer allocator.free(part1);
+    const part2 = try allocator.alloc(u8, big_len);
+    defer allocator.free(part2);
+    for (part1, 0..) |*b, i| b.* = @truncate(i *% 17 +% 3);
+    for (part2, 0..) |*b, i| b.* = @truncate(i *% 29 +% 7);
+    var full_adler: std.hash.Adler32 = .{};
+    full_adler.update(part1);
+    full_adler.update(part2);
+    const combined = adler32Combine(
+        std.hash.Adler32.hash(part1),
+        std.hash.Adler32.hash(part2),
+        part2.len,
+    );
+    try std.testing.expectEqual(full_adler.adler, combined);
 }
