@@ -3,6 +3,7 @@
   copyDesktopItems,
   glslang,
   lib,
+  libdeflate,
   libjpeg,
   libxkbcommon,
   makeDesktopItem,
@@ -195,6 +196,7 @@ stdenv.mkDerivation (_finalAttrs: {
   ];
 
   buildInputs = [
+    (lib.getDev libdeflate)
     (lib.getDev libjpeg)
     (lib.getDev sdl3)
     sdl3-ttf

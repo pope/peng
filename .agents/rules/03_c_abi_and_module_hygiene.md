@@ -8,12 +8,16 @@ description: SDL3 C-ABI encapsulation, hot-reload extern boundaries, IPC JSON co
 
 ## 1. C-ABI Encapsulation & Hot-Reload Boundaries
 
-- **Single Private C Translation Unit (`src/sdl/c.zig`)**:
-  - Consolidate all C headers (`SDL3`, `SDL3_ttf`, `SDL3_image`, and
+- **Private C Translation Units (`src/sdl/c.zig`, `src/deflate/root.zig`)**:
+  - Consolidate SDL3 C headers (`SDL3`, `SDL3_ttf`, `SDL3_image`, and
     `libturbojpeg` `<turbojpeg.h>` on non-Windows gated by
     `sdl_options.has_turbojpeg`) into `sdl_c` (`addTranslateC` in `build.zig`),
     re-exported solely via private `src/sdl/c.zig`. Never import `sdl_c` outside
     `src/sdl/`.
+  - Keep `libdeflate` (`<libdeflate.h>` on non-Windows gated by
+    `deflate_options.has_libdeflate`) isolated in its own `deflate_c`
+    translation unit inside `src/deflate/root.zig`. Never import `deflate_c`
+    outside `src/deflate/`.
   - Wrap C handles and structs in native Zig types (`src/geom/` for 2D geometry
     converted at the `src/sdl/` boundary; `src/sdl/` for `FColor`, `Vertex`, and
     GPU handles; `pub const FRect = c.SDL_FRect;` is forbidden).

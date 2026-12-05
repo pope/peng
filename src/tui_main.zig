@@ -6,6 +6,7 @@
 const app = @import("app");
 const cache = @import("cache");
 const core = @import("core");
+const deflate = @import("deflate");
 const geom = @import("geom");
 const gpu = @import("gpu");
 const sdl = @import("sdl");
@@ -1336,6 +1337,13 @@ fn wrapReadbackSurface(readback: MappedReadback) !sdl.Surface {
     ) orelse return error.SurfaceCreationFailed;
 }
 
+const libdeflate_png_backend: ?termgfx.PngZlibBackend =
+    if (deflate.available) .{
+        .compress_zlib = deflate.zlibCompressAlloc,
+        .crc32_chunk = deflate.crc32Chunk,
+        .level = 1,
+    } else null;
+
 fn encodeReadbackPng(
     gpa: std.mem.Allocator,
     readback: MappedReadback,
@@ -1345,12 +1353,13 @@ fn encodeReadbackPng(
         readback.pitch,
         readback.dims,
     );
-    return termgfx.encodeFastPngAlloc(
+    return termgfx.encodeFastPngWithBackendAlloc(
         gpa,
         readback.pixels,
         readback.pitch,
         readback.dims,
         is_opaque,
+        libdeflate_png_backend,
     );
 }
 
@@ -1509,12 +1518,13 @@ fn encodeReadbackIterm2(
             return jpeg;
         }
     }
-    return termgfx.encodeFastPngAlloc(
+    return termgfx.encodeFastPngWithBackendAlloc(
         gpa,
         readback.pixels,
         readback.pitch,
         readback.dims,
         is_opaque,
+        libdeflate_png_backend,
     );
 }
 

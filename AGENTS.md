@@ -9,12 +9,13 @@ ______________________________________________________________________
 
 - `zig build` — Build `peng`, `peng-tui`, `peng-msg`, `peng-preview`,
   `peng-precache`, and `peng-test-runner`.
-- `zig build test-unit` — Fast unit suite across all 19 modules (`geom`, `probe`,
-  `vfs`, `triage`, `palette`, `sdl`, `gpu`, `state`, `cache`, `core`, `app`,
-  `ui`, `tui`, `intents`, `config`, `input`, `ipc`, `thumbcache`, `termgfx`).
+- `zig build test-unit` — Fast unit suite across all 20 modules (`geom`, `probe`,
+  `vfs`, `triage`, `palette`, `sdl`, `deflate`, `gpu`, `state`, `cache`, `core`,
+  `app`, `ui`, `tui`, `intents`, `config`, `input`, `ipc`, `thumbcache`,
+  `termgfx`).
 - `zig build test-<mod>` — Isolated module tests (`geom`, `probe`, `vfs`,
-  `triage`, `palette`, `thumbcache`, `termgfx`, `tui`, `cache`, `core`, `state`,
-  `gpu`, `ui`, `ipc`).
+  `triage`, `palette`, `thumbcache`, `deflate`, `termgfx`, `tui`, `cache`,
+  `core`, `state`, `gpu`, `ui`, `ipc`).
 - `zig build test-integration` — Headless integration & golden screenshot suite.
 - `zig build test` — Full unit + headless integration suite.
 - `zig build -Dhot_reload=true` — Verify shared-library (`libviewer`) build
@@ -80,17 +81,20 @@ ______________________________________________________________________
     `@import("app")`** (imports `geom`, `intents`, `palette`, `state`,
     `termgfx`, `thumbcache`, `triage`, `vaxis`, `vfs`).
 - **Engine & Hardware Packages**:
-  - `sdl` (sole C wrapper via private `src/sdl/c.zig`, plus `libturbojpeg` on
-    non-Windows), `core` (`display`, `mpsc_queue`, `preview`, `thumbcache`),
-    `cache` (`ImageCache`, `CacheEntry`, `job_epochs`), `input` (`FrameInput`
-    polling & shortcuts), `gpu` (pipelines, shaders, `TextCache`,
-    `UploadStagingBuffer`, `pass.zig`), `app` (`state.zig`, `events.zig`,
-    `systems/`, `workers/` — **zero `@import("ui")`**).
+  - `sdl` (SDL3/TTF/Image C wrapper via private `src/sdl/c.zig`, plus
+    `libturbojpeg` on non-Windows), `deflate` (`libdeflate` C wrapper via
+    private `deflate_c` on non-Windows, comptime `available` fallback), `core`
+    (`display`, `mpsc_queue`, `preview`, `thumbcache`), `cache` (`ImageCache`,
+    `CacheEntry`, `job_epochs`), `input` (`FrameInput` polling & shortcuts),
+    `gpu` (pipelines, shaders, `TextCache`, `UploadStagingBuffer`, `pass.zig`),
+    `app` (`state.zig`, `events.zig`, `systems/`, `workers/` — **zero
+    `@import("ui")`**).
   - `src/viewer.zig`: GUI composition root bridging `app` and `ui` via
     `buildUiViewModel(*const AppState, *const RenderResources, now_ms)`
     (static or `-Dhot_reload=true`).
   - `src/tui_main.zig`: TUI composition root bridging `app`, headless `gpu`
-    (`executeOffscreenReadback`), `core`, `termgfx`, `tui`, and `vaxis`.
+    (`executeOffscreenReadback`), `core`, `deflate`, `termgfx`, `tui`, and
+    `vaxis`.
 - **Boundary Rules**: Pure/engine packages MUST NOT import `app`. Never import
   across modules by relative file path (use `@import("<mod>")`), and never add
   cross-module `pub const` proxy re-exports or `OldName = NewName` aliases.
@@ -124,7 +128,7 @@ ______________________________________________________________________
     `ZoomDirection`, `ResidentAsset`, `InFlightState`, `ThumbnailState`,
     `AsyncGpuUploadSlot`, `ThumbTier`, `DisplayState`, `DragState`,
     `MediaEntry`, `BackgroundEvent`, `InfobarPosition`, `Protocol`,
-    `ProtocolMode`, `TransportMode`, `PreviewSize`)
+    `ProtocolMode`, `TransportMode`, `CompressionMode`, `PreviewSize`)
     **MUST** list every variant without `else =>` wildcards or `if (x == .a)` chains. Use `intents.getSpec`
     for `EditParam` metadata.
   - Default declarations to private; delete dead/write-only zombie symbols and

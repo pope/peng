@@ -140,6 +140,32 @@ pub fn build(b: *std.Build) void {
     }
     sdl_module.addImport("sdl_c", translate_sdl.createModule());
 
+    // Standalone libdeflate wrapper module (pure-Zig fallback on Windows)
+    const has_libdeflate = !is_windows;
+    const deflate_options = b.addOptions();
+    deflate_options.addOption(bool, "has_libdeflate", has_libdeflate);
+
+    const deflate_module = b.createModule(.{
+        .root_source_file = b.path("src/deflate/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = has_libdeflate,
+    });
+    deflate_module.addOptions("deflate_options", deflate_options);
+    if (has_libdeflate) {
+        const deflate_c_h = wf.add("deflate_c.h", "#include <libdeflate.h>\n");
+        const translate_deflate = b.addTranslateC(.{
+            .root_source_file = deflate_c_h,
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        translate_deflate.linkSystemLibrary("libdeflate", .{
+            .preferred_link_mode = if (static_sdl) .static else .dynamic,
+        });
+        deflate_module.addImport("deflate_c", translate_deflate.createModule());
+    }
+
     const geom_module = createInternalModule(
         b,
         target,
@@ -455,6 +481,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "config", .module = config_module },
                 .{ .name = "core", .module = core_module },
+                .{ .name = "deflate", .module = deflate_module },
                 .{ .name = "termgfx", .module = termgfx_module },
                 .{ .name = "thumbcache", .module = thumbcache_module },
             },
@@ -480,6 +507,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "app", .module = app_module },
                 .{ .name = "cache", .module = cache_module },
                 .{ .name = "core", .module = core_module },
+                .{ .name = "deflate", .module = deflate_module },
                 .{ .name = "geom", .module = geom_module },
                 .{ .name = "gpu", .module = gpu_module },
                 .{ .name = "sdl", .module = sdl_module },
@@ -648,6 +676,11 @@ pub fn build(b: *std.Build) void {
             .module = ipc_module,
             .step_name = "test-ipc",
             .step_desc = "Run ipc tests",
+        },
+        .{
+            .module = deflate_module,
+            .step_name = "test-deflate",
+            .step_desc = "Run deflate tests",
         },
         .{
             .module = termgfx_module,

@@ -36,6 +36,7 @@
           final.peng.override {
             static = true;
             inherit (staticDeps)
+              libdeflate
               libjpeg
               linuxDlopenLibraryPath
               sdl3

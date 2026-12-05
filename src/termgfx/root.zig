@@ -24,12 +24,15 @@ pub const cellsToPixels = detect.cellsToPixels;
 pub const CompressionMode = detect.CompressionMode;
 pub const default_cell_px = detect.default_cell_px;
 pub const encodeFastPngAlloc = fast_png.encodeFastPngAlloc;
+pub const encodeFastPngWithBackendAlloc =
+    fast_png.encodeFastPngWithBackendAlloc;
 pub const HalfblockColor = halfblocks.ColorState;
 pub const HalfblockRgb = halfblocks.Rgb;
 pub const isRgbaOpaque = fast_png.isRgbaOpaque;
 pub const KittyMedium = kitty.KittyMedium;
 pub const KittyTransferMode = detect.KittyTransferMode;
 pub const packRgbaToRgb24 = fast_png.packRgbaToRgb24;
+pub const PngZlibBackend = fast_png.PngZlibBackend;
 pub const PreviewSize = detect.PreviewSize;
 pub const Protocol = detect.Protocol;
 pub const ProtocolMode = detect.ProtocolMode;

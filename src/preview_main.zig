@@ -1,5 +1,6 @@
 const app_config = @import("config");
 const core = @import("core");
+const deflate = @import("deflate");
 const std = @import("std");
 const termgfx = @import("termgfx");
 const thumbcache = @import("thumbcache");
@@ -270,12 +271,19 @@ pub fn main(init: std.process.Init) !void {
                 rgba.pitch,
                 preview.dims,
             );
-            const png_bytes = termgfx.encodeFastPngAlloc(
+            const png_backend: ?termgfx.PngZlibBackend =
+                if (deflate.available) .{
+                    .compress_zlib = deflate.zlibCompressAlloc,
+                    .crc32_chunk = deflate.crc32Chunk,
+                    .level = 1,
+                } else null;
+            const png_bytes = termgfx.encodeFastPngWithBackendAlloc(
                 gpa,
                 rgba.pixels,
                 rgba.pitch,
                 preview.dims,
                 is_opaque,
+                png_backend,
             ) catch |err| {
                 std.log.err(
                     "Failed to encode Kitty PNG preview for '{s}': {s}",

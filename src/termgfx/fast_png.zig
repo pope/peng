@@ -84,22 +84,43 @@ pub fn packRgbaToRgb24(
     return dest[0..out_len];
 }
 
+/// Optional external zlib compressor and CRC-32 backend (e.g. `deflate`
+/// backed by `libdeflate`) injected by callers outside pure `termgfx`.
+pub const PngZlibBackend = struct {
+    /// Compresses a full PNG-filtered scanline buffer into a zlib stream.
+    compress_zlib: *const fn (
+        allocator: std.mem.Allocator,
+        input: []const u8,
+        level: u8,
+    ) anyerror![]u8,
+    /// Computes IEEE CRC-32 over a 4-byte PNG chunk type and chunk payload.
+    crc32_chunk: *const fn (chunk_type: *const [4]u8, data: []const u8) u32,
+    /// Compression level forwarded to `compress_zlib` (e.g. `1..12` for
+    /// `libdeflate`).
+    level: u8 = 1,
+};
+
+fn defaultCrc32Chunk(chunk_type: *const [4]u8, data: []const u8) u32 {
+    var crc = std.hash.Crc32.init();
+    crc.update(chunk_type);
+    crc.update(data);
+    return crc.final();
+}
+
 fn writeChunk(
     out: *std.ArrayList(u8),
     allocator: std.mem.Allocator,
     chunk_type: *const [4]u8,
     data: []const u8,
+    crc32_fn: *const fn (*const [4]u8, []const u8) u32,
 ) !void {
     const len_u32 = std.math.cast(u32, data.len) orelse
         return error.PayloadTooLarge;
     var len_be: [4]u8 = undefined;
     std.mem.writeInt(u32, &len_be, len_u32, .big);
 
-    var crc = std.hash.Crc32.init();
-    crc.update(chunk_type);
-    crc.update(data);
     var crc_be: [4]u8 = undefined;
-    std.mem.writeInt(u32, &crc_be, crc.final(), .big);
+    std.mem.writeInt(u32, &crc_be, crc32_fn(chunk_type, data), .big);
 
     try out.ensureUnusedCapacity(allocator, 12 + data.len);
     out.appendSliceAssumeCapacity(&len_be);
@@ -161,6 +182,55 @@ pub fn encodeFastPngAlloc(
     dims: PositiveDimsU32,
     opaque_rgb24: bool,
 ) ![]u8 {
+    return encodeFastPngWithBackendAlloc(
+        allocator,
+        pixels,
+        pitch,
+        dims,
+        opaque_rgb24,
+        null,
+    );
+}
+
+fn assemblePngAlloc(
+    allocator: std.mem.Allocator,
+    dims: PositiveDimsU32,
+    opaque_rgb24: bool,
+    idat_bytes: []const u8,
+    crc32_fn: *const fn (*const [4]u8, []const u8) u32,
+) ![]u8 {
+    var png: std.ArrayList(u8) = .empty;
+    errdefer png.deinit(allocator);
+    try png.ensureTotalCapacity(allocator, 8 + 25 + 12 + idat_bytes.len + 12);
+
+    png.appendSliceAssumeCapacity(&png_signature);
+
+    var ihdr: [13]u8 = undefined;
+    std.mem.writeInt(u32, ihdr[0..4], dims.w, .big);
+    std.mem.writeInt(u32, ihdr[4..8], dims.h, .big);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = if (opaque_rgb24) 2 else 6; // RGB or RGBA
+    ihdr[10] = 0; // deflate compression
+    ihdr[11] = 0; // adaptive filter method
+    ihdr[12] = 0; // non-interlaced
+    try writeChunk(&png, allocator, "IHDR", &ihdr, crc32_fn);
+    try writeChunk(&png, allocator, "IDAT", idat_bytes, crc32_fn);
+    try writeChunk(&png, allocator, "IEND", &.{}, crc32_fn);
+
+    return png.toOwnedSlice(allocator);
+}
+
+/// Encodes a strided RGBA32 image into a valid in-memory PNG using PNG `Sub`
+/// row filtering and an optional external `backend` (such as `libdeflate`).
+/// Uses pure-Zig streaming `Compress.Huffman` when `backend` is `null`.
+pub fn encodeFastPngWithBackendAlloc(
+    allocator: std.mem.Allocator,
+    pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+    opaque_rgb24: bool,
+    backend: ?PngZlibBackend,
+) ![]u8 {
     if (dims.w == 0 or dims.h == 0) return error.InvalidDimensions;
     const w: usize = @intCast(dims.w);
     const h: usize = @intCast(dims.h);
@@ -173,6 +243,33 @@ pub fn encodeFastPngAlloc(
     const dst_bpp: usize = if (opaque_rgb24) 3 else 4;
     const filtered_row_len = 1 + (std.math.mul(usize, w, dst_bpp) catch
         return error.DimensionsTooLarge);
+
+    if (backend) |b| {
+        const total_filtered = std.math.mul(usize, filtered_row_len, h) catch
+            return error.DimensionsTooLarge;
+        const filtered_buf = try allocator.alloc(u8, total_filtered);
+        defer allocator.free(filtered_buf);
+
+        for (0..h) |y| {
+            const src_row = pixels[y * pitch .. y * pitch + src_row_bytes];
+            const dst_start = y * filtered_row_len;
+            const dst_row = filtered_buf[dst_start..][0..filtered_row_len];
+            if (opaque_rgb24) {
+                filterRowSubRgb24FromRgba(dst_row, src_row, w);
+            } else {
+                filterRowSubRgba(dst_row, src_row, w);
+            }
+        }
+        const idat = try b.compress_zlib(allocator, filtered_buf, b.level);
+        defer allocator.free(idat);
+        return assemblePngAlloc(
+            allocator,
+            dims,
+            opaque_rgb24,
+            idat,
+            b.crc32_chunk,
+        );
+    }
 
     const row_buf = try allocator.alloc(u8, filtered_row_len);
     defer allocator.free(row_buf);
@@ -207,26 +304,13 @@ pub fn encodeFastPngAlloc(
     }
     try comp.finish();
 
-    const idat_bytes = idat_aw.written();
-    var png: std.ArrayList(u8) = .empty;
-    errdefer png.deinit(allocator);
-    try png.ensureTotalCapacity(allocator, 8 + 25 + 12 + idat_bytes.len + 12);
-
-    png.appendSliceAssumeCapacity(&png_signature);
-
-    var ihdr: [13]u8 = undefined;
-    std.mem.writeInt(u32, ihdr[0..4], dims.w, .big);
-    std.mem.writeInt(u32, ihdr[4..8], dims.h, .big);
-    ihdr[8] = 8; // bit depth
-    ihdr[9] = if (opaque_rgb24) 2 else 6; // RGB or RGBA
-    ihdr[10] = 0; // deflate compression
-    ihdr[11] = 0; // adaptive filter method
-    ihdr[12] = 0; // non-interlaced
-    try writeChunk(&png, allocator, "IHDR", &ihdr);
-    try writeChunk(&png, allocator, "IDAT", idat_bytes);
-    try writeChunk(&png, allocator, "IEND", &.{});
-
-    return png.toOwnedSlice(allocator);
+    return assemblePngAlloc(
+        allocator,
+        dims,
+        opaque_rgb24,
+        idat_aw.written(),
+        defaultCrc32Chunk,
+    );
 }
 
 test "isRgbaOpaque detects opaque vs transparent pixels across SIMD tails" {
@@ -370,6 +454,91 @@ test "encodeFastPngAlloc respects padded pitch on opaque RGB24" {
     _ = try decomp.reader.streamRemaining(&raw_aw.writer);
     // Row 0: filter=1, [10,20,30], [40-10,50-20,60-30] = [30,30,30]
     // Row 1: filter=1, [70,80,90], [1-70,2-80,3-90] (mod 256)
+    try std.testing.expectEqualSlices(
+        u8,
+        &.{
+            1, 10, 20, 30, 30,  30,  30,
+            1, 70, 80, 90, 187, 178, 169,
+        },
+        raw_aw.written(),
+    );
+}
+
+test "encodeFastPngWithBackendAlloc invokes external zlib and CRC backend" {
+    const allocator = std.testing.allocator;
+    const Spy = struct {
+        var compress_calls: usize = 0;
+        var crc_calls: usize = 0;
+        var last_level: u8 = 0;
+
+        fn compress(
+            alloc: std.mem.Allocator,
+            input: []const u8,
+            level: u8,
+        ) ![]u8 {
+            compress_calls += 1;
+            last_level = level;
+            const flate_buf = try alloc.alloc(
+                u8,
+                std.compress.flate.max_window_len,
+            );
+            defer alloc.free(flate_buf);
+            var aw = std.Io.Writer.Allocating.init(alloc);
+            defer aw.deinit();
+            try aw.ensureUnusedCapacity(@max(@as(usize, 64), input.len));
+            var comp = try std.compress.flate.Compress.Huffman.init(
+                &aw.writer,
+                flate_buf,
+                .zlib,
+            );
+            try comp.writer.writeAll(input);
+            try comp.finish();
+            return alloc.dupe(u8, aw.written());
+        }
+
+        fn crc(chunk_type: *const [4]u8, data: []const u8) u32 {
+            crc_calls += 1;
+            return defaultCrc32Chunk(chunk_type, data);
+        }
+    };
+    Spy.compress_calls = 0;
+    Spy.crc_calls = 0;
+    Spy.last_level = 0;
+
+    const padded = [_]u8{
+        10, 20, 30, 255, 40, 50, 60, 255, 99, 99, 99, 99,
+        70, 80, 90, 255, 1,  2,  3,  255, 88, 88, 88, 88,
+    };
+    const png = try encodeFastPngWithBackendAlloc(
+        allocator,
+        &padded,
+        12,
+        .{ .w = 2, .h = 2 },
+        true,
+        .{
+            .compress_zlib = Spy.compress,
+            .crc32_chunk = Spy.crc,
+            .level = 3,
+        },
+    );
+    defer allocator.free(png);
+
+    try std.testing.expectEqual(@as(usize, 1), Spy.compress_calls);
+    // IHDR + IDAT + IEND = 3 chunks.
+    try std.testing.expectEqual(@as(usize, 3), Spy.crc_calls);
+    try std.testing.expectEqual(@as(u8, 3), Spy.last_level);
+
+    const idat_len = std.mem.readInt(u32, png[33..37], .big);
+    var reader = std.Io.Reader.fixed(png[41 .. 41 + idat_len]);
+    var flate_buf: [std.compress.flate.max_window_len]u8 = undefined;
+    var decomp: std.compress.flate.Decompress = .init(
+        &reader,
+        .zlib,
+        &flate_buf,
+    );
+    var raw_aw = std.Io.Writer.Allocating.init(allocator);
+    defer raw_aw.deinit();
+    _ = try decomp.reader.streamRemaining(&raw_aw.writer);
     try std.testing.expectEqualSlices(
         u8,
         &.{

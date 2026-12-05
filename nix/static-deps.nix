@@ -720,6 +720,7 @@ let
 in
 {
   inherit
+    libdeflate
     libjpeg
     sdl3
     sdl3-ttf
