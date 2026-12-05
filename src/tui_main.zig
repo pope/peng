@@ -33,6 +33,7 @@ const PositiveDimsU32 = geom.PositiveDimsU32;
 const PresentFence = tui.fence.PresentFence;
 const Quality = tui.quality.Quality;
 const QualityStats = tui.quality.QualityStats;
+const ReadbackRegion = gpu.graphics.ReadbackRegion;
 const RenderPacket = gpu.pass.RenderPacket;
 const RenderResources = gpu.graphics.RenderResources;
 const ResolvedTarget = termgfx.ResolvedTarget;
@@ -373,6 +374,7 @@ const GpuOffscreenRenderer = struct {
         frame_allocator: std.mem.Allocator,
         quad: ImageQuadContext,
         dims: PositiveDimsU32,
+        readback_region: ?ReadbackRegion,
     ) !gpu.pass.OffscreenFrameResult {
         return gpu.pass.executeOffscreenReadback(
             &self.resources,
@@ -384,6 +386,7 @@ const GpuOffscreenRenderer = struct {
                 .h = @floatFromInt(dims.h),
             },
             .{},
+            readback_region,
             quad,
             buildSingleImagePacket,
         );
@@ -419,6 +422,7 @@ const FrameRenderer = union(enum) {
         frame_allocator: std.mem.Allocator,
         quad: ImageQuadContext,
         dims: PositiveDimsU32,
+        readback_region: ?ReadbackRegion,
     ) !gpu.pass.OffscreenFrameResult {
         return switch (self.*) {
             .gpu => |*r| r.renderImageReadback(
@@ -426,6 +430,7 @@ const FrameRenderer = union(enum) {
                 frame_allocator,
                 quad,
                 dims,
+                readback_region,
             ),
         };
     }
@@ -1306,36 +1311,61 @@ const PresentationState = struct {
     }
 };
 
-const SlicedReadback = struct {
-    readback: MappedReadback,
+const ReadbackPlan = struct {
+    region: ?ReadbackRegion = null,
     crop: ImageCellCrop,
+    pixel_offset: ?KittyPixelOffset = null,
 };
 
-/// Returns a zero-copy strided sub-view of `readback` paired with the exact
-/// `ImageCellCrop` it covers. Falls back to `readback` + `render_crop` when
-/// `present_crop` matches `render_crop` or fails bounds validation.
-fn sliceReadbackToCrop(
-    readback: MappedReadback,
-    render_crop: ImageCellCrop,
-    present_crop: ImageCellCrop,
+/// Computes the GPU download sub-rect and placement crop for one offscreen
+/// frame so the GPU only reads back visible pixels (trimming letterbox margins
+/// and sub-cell transparent padding for Kitty/iTerm2 full-res frames).
+fn planGpuReadback(
+    active: ActiveImageQuad,
     cell_px: termgfx.CellPixelSize,
-) SlicedReadback {
-    if (render_crop.eql(present_crop)) {
-        return .{ .readback = readback, .crop = render_crop };
-    }
-    const range = ImageCellCrop.subRectByteRange(
-        render_crop,
-        present_crop,
-        cell_px,
-        readback.dims,
-        readback.pitch,
-        readback.pixels.len,
-    ) orelse return .{ .readback = readback, .crop = render_crop };
-
-    var sub = readback;
-    sub.pixels = readback.pixels[range.start..range.end];
-    sub.dims = present_crop.px;
-    return .{ .readback = sub, .crop = present_crop };
+    protocol: termgfx.Protocol,
+    half_res: bool,
+) ReadbackPlan {
+    if (half_res) return .{ .crop = active.present_crop };
+    const sub_opt: ?ImageCellCrop.ReadbackSubRect = switch (protocol) {
+        .kitty, .iterm2 => ImageCellCrop.visiblePixelSubRect(
+            active.render_crop,
+            active.visible_rect,
+            cell_px,
+        ) orelse ImageCellCrop.cellAlignedSubRect(
+            active.render_crop,
+            active.present_crop,
+            cell_px,
+        ),
+        .sixel, .halfblocks => if (active.render_crop.eql(
+            active.present_crop,
+        ))
+            null
+        else
+            ImageCellCrop.cellAlignedSubRect(
+                active.render_crop,
+                active.present_crop,
+                cell_px,
+            ),
+    };
+    const sub = sub_opt orelse return .{ .crop = active.render_crop };
+    const is_full_tex = sub.x == 0 and sub.y == 0 and
+        sub.dims.w == active.render_crop.px.w and
+        sub.dims.h == active.render_crop.px.h;
+    const px_off: ?KittyPixelOffset = if (sub.x_off > 0 or sub.y_off > 0) .{
+        .x = std.math.lossyCast(u16, sub.x_off),
+        .y = std.math.lossyCast(u16, sub.y_off),
+    } else null;
+    return .{
+        .region = if (is_full_tex) null else .{
+            .x = sub.x,
+            .y = sub.y,
+            .w = sub.dims.w,
+            .h = sub.dims.h,
+        },
+        .crop = sub.crop,
+        .pixel_offset = px_off,
+    };
 }
 
 /// Pure CPU pixel view passed to off-thread terminal protocol encoders (zero
@@ -1599,61 +1629,6 @@ fn encodeReadbackIterm2(
     );
 }
 
-const TrimmedReadback = struct {
-    readback: CpuReadback,
-    crop: ImageCellCrop,
-    pixel_offset: ?KittyPixelOffset = null,
-};
-
-fn trimReadbackToVisiblePixels(
-    readback: CpuReadback,
-    crop: ImageCellCrop,
-    visible_rect: FRect,
-    cell_px: termgfx.CellPixelSize,
-) TrimmedReadback {
-    const trimmed = ImageCellCrop.pixelTrimByteRange(
-        crop,
-        visible_rect,
-        cell_px,
-        readback.dims,
-        readback.pitch,
-        readback.pixels.len,
-    ) orelse return .{ .readback = readback, .crop = crop };
-    var sub = readback;
-    sub.pixels = readback.pixels[trimmed.start..trimmed.end];
-    sub.dims = trimmed.dims;
-    var adj_crop = crop;
-    var rem_x: u32 = 0;
-    var rem_y: u32 = 0;
-    if (cell_px.w > 0 and cell_px.h > 0) {
-        const dx_cells = trimmed.x_off / cell_px.w;
-        const dy_cells = trimmed.y_off / cell_px.h;
-        if (dx_cells < crop.cols and dy_cells < crop.rows) {
-            const dx_u16: u16 = @intCast(dx_cells);
-            const dy_u16: u16 = @intCast(dy_cells);
-            adj_crop.col_off +|= dx_u16;
-            adj_crop.row_off +|= dy_u16;
-            adj_crop.cols -= dx_u16;
-            adj_crop.rows -= dy_u16;
-            adj_crop.px = .{
-                .w = @as(u32, adj_crop.cols) * cell_px.w,
-                .h = @as(u32, adj_crop.rows) * cell_px.h,
-            };
-            rem_x = trimmed.x_off % cell_px.w;
-            rem_y = trimmed.y_off % cell_px.h;
-        }
-    }
-    const px_off: ?KittyPixelOffset = if (rem_x > 0 or rem_y > 0) .{
-        .x = std.math.lossyCast(u16, rem_x),
-        .y = std.math.lossyCast(u16, rem_y),
-    } else null;
-    return .{
-        .readback = sub,
-        .crop = adj_crop,
-        .pixel_offset = px_off,
-    };
-}
-
 fn writePostRenderKittyRaw(
     frame_allocator: std.mem.Allocator,
     writer: *std.Io.Writer,
@@ -1706,7 +1681,7 @@ const EncodeJob = struct {
     pitch: u32,
     dims: PositiveDimsU32,
     crop: ImageCellCrop,
-    visible_rect: FRect,
+    pixel_offset: ?KittyPixelOffset = null,
     layout: ViewportLayout,
     key: RenderKey,
     quality: Quality,
@@ -1802,43 +1777,26 @@ fn encodeJobOffThread(
     const readback = job.readback();
     const compressed = job.compress.isCompressed(job.target.is_remote);
     var fallback_err: ?anyerror = null;
-    var frame_crop = job.crop;
-    var pixel_offset: ?KittyPixelOffset = null;
 
     const payload: EncodedPayload = switch (job.target.protocol) {
         .halfblocks => unreachable,
         .kitty => blk: {
-            // Trim sub-cell transparent readback padding on full-res frames so
-            // opaque photos take the 3-byte RGB24 path (`f=24` / PNG color
-            // type 2) instead of falling back to RGBA32 due to edge alpha=0.
-            const trimmed = if (job.half_res)
-                TrimmedReadback{ .readback = readback, .crop = job.crop }
-            else
-                trimReadbackToVisiblePixels(
-                    readback,
-                    job.crop,
-                    job.visible_rect,
-                    job.layout.cell_px,
-                );
-            const kitty_rb = trimmed.readback;
-            frame_crop = trimmed.crop;
-            pixel_offset = trimmed.pixel_offset;
             const eff_transfer = resolveKittyTransfer(
                 job.target,
                 job.compress,
             );
             if (job.vaxis_kitty_direct and
-                kitty_rb.dims.w <= std.math.maxInt(u16) and
-                kitty_rb.dims.h <= std.math.maxInt(u16))
+                readback.dims.w <= std.math.maxInt(u16) and
+                readback.dims.h <= std.math.maxInt(u16))
             {
-                const w_u16: u16 = @intCast(kitty_rb.dims.w);
-                const h_u16: u16 = @intCast(kitty_rb.dims.h);
+                const w_u16: u16 = @intCast(readback.dims.w);
+                const h_u16: u16 = @intCast(readback.dims.h);
                 break :blk switch (eff_transfer) {
                     .direct_rgba => try encodeVaxisKittyRawPayload(
                         encode_alloc,
                         gpa,
                         io,
-                        kitty_rb,
+                        readback,
                         w_u16,
                         h_u16,
                     ),
@@ -1846,19 +1804,19 @@ fn encodeJobOffThread(
                         encode_alloc,
                         gpa,
                         io,
-                        kitty_rb,
+                        readback,
                         job.quality,
                         compressed,
                         w_u16,
                         h_u16,
                     ),
                     .shm => shm_blk: {
-                        const surf = try wrapReadbackSurface(kitty_rb);
+                        const surf = try wrapReadbackSurface(readback);
                         defer surf.destroy();
                         const transfer = try core.preview.writeSurfaceKittyShm(
                             io,
                             surf,
-                            kitty_rb.dims,
+                            readback.dims,
                         );
                         break :shm_blk .{
                             .vaxis_kitty_transfer = .{
@@ -1869,13 +1827,13 @@ fn encodeJobOffThread(
                         };
                     },
                     .temp_file => tmp_blk: {
-                        const surf = try wrapReadbackSurface(kitty_rb);
+                        const surf = try wrapReadbackSurface(readback);
                         defer surf.destroy();
                         const transfer =
                             try core.preview.writeSurfaceKittyTempFile(
                                 io,
                                 surf,
-                                kitty_rb.dims,
+                                readback.dims,
                             );
                         break :tmp_blk .{
                             .vaxis_kitty_transfer = .{
@@ -1891,19 +1849,19 @@ fn encodeJobOffThread(
                                 encode_alloc,
                                 gpa,
                                 io,
-                                kitty_rb,
+                                readback,
                                 job.quality,
                                 compressed,
                                 w_u16,
                                 h_u16,
                             );
                         }
-                        const surf = try wrapReadbackSurface(kitty_rb);
+                        const surf = try wrapReadbackSurface(readback);
                         defer surf.destroy();
                         if (core.preview.writeSurfaceKittyLocal(
                             io,
                             surf,
-                            kitty_rb.dims,
+                            readback.dims,
                         )) |transfer| {
                             break :auto_blk .{
                                 .vaxis_kitty_transfer = .{
@@ -1919,7 +1877,7 @@ fn encodeJobOffThread(
                                     encode_alloc,
                                     gpa,
                                     io,
-                                    kitty_rb,
+                                    readback,
                                     w_u16,
                                     h_u16,
                                 ),
@@ -1929,7 +1887,7 @@ fn encodeJobOffThread(
                                     encode_alloc,
                                     gpa,
                                     io,
-                                    kitty_rb,
+                                    readback,
                                     job.quality,
                                     compressed,
                                     w_u16,
@@ -1944,7 +1902,7 @@ fn encodeJobOffThread(
             const display_dims = if (job.half_res)
                 job.crop.px
             else
-                kitty_rb.dims;
+                readback.dims;
             var aw = std.Io.Writer.Allocating.init(gpa);
             errdefer aw.deinit();
             var pending_transfer: ?core.preview.KittyTransferResult = null;
@@ -1954,8 +1912,8 @@ fn encodeJobOffThread(
             const opts: termgfx.PreviewOptions = .{
                 .transport = job.target.transport,
                 .cell_dims = .{
-                    .cols = frame_crop.cols,
-                    .rows = frame_crop.rows,
+                    .cols = job.crop.cols,
+                    .rows = job.crop.rows,
                 },
                 .cell_px = job.layout.cell_px,
             };
@@ -1964,7 +1922,7 @@ fn encodeJobOffThread(
                     const png = try encodeReadbackPng(
                         encode_alloc,
                         io,
-                        kitty_rb,
+                        readback,
                         job.quality,
                         compressed,
                     );
@@ -1972,7 +1930,7 @@ fn encodeJobOffThread(
                     try termgfx.writePreview(&aw.writer, .{
                         .kitty = .{
                             .medium = .{ .direct_png = png },
-                            .dims = kitty_rb.dims,
+                            .dims = readback.dims,
                             .image_id = 1,
                         },
                     }, opts);
@@ -1980,42 +1938,42 @@ fn encodeJobOffThread(
                 .direct_rgba => try writePostRenderKittyRaw(
                     encode_alloc,
                     &aw.writer,
-                    kitty_rb,
+                    readback,
                     opts,
                 ),
                 .shm => {
-                    const surf = try wrapReadbackSurface(kitty_rb);
+                    const surf = try wrapReadbackSurface(readback);
                     defer surf.destroy();
                     const transfer = try core.preview.writeSurfaceKittyShm(
                         io,
                         surf,
-                        kitty_rb.dims,
+                        readback.dims,
                     );
                     pending_transfer = transfer;
                     is_one_shot = true;
                     try termgfx.writePreview(&aw.writer, .{
                         .kitty = .{
                             .medium = .{ .shared_memory = transfer.name() },
-                            .dims = kitty_rb.dims,
+                            .dims = readback.dims,
                             .image_id = 1,
                         },
                     }, opts);
                 },
                 .temp_file => {
-                    const surf = try wrapReadbackSurface(kitty_rb);
+                    const surf = try wrapReadbackSurface(readback);
                     defer surf.destroy();
                     const transfer =
                         try core.preview.writeSurfaceKittyTempFile(
                             io,
                             surf,
-                            kitty_rb.dims,
+                            readback.dims,
                         );
                     pending_transfer = transfer;
                     is_one_shot = true;
                     try termgfx.writePreview(&aw.writer, .{
                         .kitty = .{
                             .medium = .{ .temp_file = transfer.name() },
-                            .dims = kitty_rb.dims,
+                            .dims = readback.dims,
                             .image_id = 1,
                         },
                     }, opts);
@@ -2024,7 +1982,7 @@ fn encodeJobOffThread(
                     const png = try encodeReadbackPng(
                         encode_alloc,
                         io,
-                        kitty_rb,
+                        readback,
                         job.quality,
                         compressed,
                     );
@@ -2032,7 +1990,7 @@ fn encodeJobOffThread(
                     try termgfx.writePreview(&aw.writer, .{
                         .kitty = .{
                             .medium = .{ .direct_png = png },
-                            .dims = kitty_rb.dims,
+                            .dims = readback.dims,
                             .image_id = 1,
                         },
                     }, opts);
@@ -2040,7 +1998,7 @@ fn encodeJobOffThread(
                     try writePostRenderKittyRaw(
                         encode_alloc,
                         &aw.writer,
-                        kitty_rb,
+                        readback,
                         opts,
                     );
                 },
@@ -2082,26 +2040,15 @@ fn encodeJobOffThread(
             };
         },
         .iterm2 => blk: {
-            const trimmed = if (job.half_res)
-                TrimmedReadback{ .readback = readback, .crop = job.crop }
-            else
-                trimReadbackToVisiblePixels(
-                    readback,
-                    job.crop,
-                    job.visible_rect,
-                    job.layout.cell_px,
-                );
-            const trimmed_rb = trimmed.readback;
-            frame_crop = trimmed.crop;
             const display_dims = if (job.half_res)
                 job.crop.px
             else
-                trimmed_rb.dims;
+                readback.dims;
             const use_jpeg = job.compress.isCompressed(job.target.is_remote);
             const img_bytes = try encodeReadbackIterm2(
                 encode_alloc,
                 io,
-                trimmed_rb,
+                readback,
                 job.quality,
                 use_jpeg,
             );
@@ -2132,11 +2079,11 @@ fn encodeJobOffThread(
     const enc_end = std.Io.Clock.awake.now(io);
     return .{
         .payload = payload,
-        .crop = frame_crop,
+        .crop = job.crop,
         .key = job.key,
         .quality = job.quality,
         .half_res = job.half_res,
-        .pixel_offset = pixel_offset,
+        .pixel_offset = job.pixel_offset,
         .generation = job.generation,
         .encode_ms = state_pkg.durationToMs(enc_start.durationTo(enc_end)),
         .gpu_pass_ms = job.gpu_pass_ms,
@@ -3236,45 +3183,39 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                     break :blk target_px;
                 } else active.render_crop.px;
 
+                const readback_plan = planGpuReadback(
+                    active,
+                    render_layout.cell_px,
+                    target.protocol,
+                    half_res,
+                );
                 const frame_res = try renderer.renderImageReadback(
                     gpa,
                     frame_alloc,
                     render_quad,
                     render_dims,
+                    readback_plan.region,
                 );
                 defer frame_res.readback.deinit();
                 last_gpu_pass_ms = frame_res.timings.total_pass_ms;
 
-                const sliced: SlicedReadback = if (half_res)
-                    .{
-                        .readback = frame_res.readback,
-                        .crop = active.present_crop,
-                    }
-                else
-                    sliceReadbackToCrop(
-                        frame_res.readback,
-                        active.render_crop,
-                        active.present_crop,
-                        render_layout.cell_px,
-                    );
-
                 if (use_async_encoder) {
                     const row_bytes: usize =
-                        @as(usize, sliced.readback.dims.w) * 4;
+                        @as(usize, frame_res.readback.dims.w) * 4;
                     const tight_bytes = row_bytes *
-                        @as(usize, sliced.readback.dims.h);
+                        @as(usize, frame_res.readback.dims.h);
                     const staging = try encoder.acquireStagingBuf(tight_bytes);
                     const copied = copyReadbackTightly(
                         staging,
-                        sliced.readback,
+                        frame_res.readback,
                     );
                     encoder.submit(.{
                         .pixels_buf = staging,
                         .pixels_len = copied,
                         .pitch = @intCast(row_bytes),
-                        .dims = sliced.readback.dims,
-                        .crop = sliced.crop,
-                        .visible_rect = active.visible_rect,
+                        .dims = frame_res.readback.dims,
+                        .crop = readback_plan.crop,
+                        .pixel_offset = readback_plan.pixel_offset,
                         .layout = render_layout,
                         .key = key,
                         .quality = frame_quality,
@@ -3296,7 +3237,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                         &vx,
                         tty.writer(),
                     );
-                    try hb.update(gpa, sliced.readback, sliced.crop);
+                    try hb.update(gpa, frame_res.readback, readback_plan.crop);
                     pres.last_key = key;
                     rendered_quality = frame_quality;
                     last_rendered_quality = frame_quality;

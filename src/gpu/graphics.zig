@@ -626,6 +626,14 @@ pub const OffscreenTarget = union(enum) {
     }
 };
 
+/// Pixel sub-rectangle inside a rendered texture to read back from GPU memory.
+pub const ReadbackRegion = struct {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+};
+
 /// Mapped CPU-readable view of a downloaded GPU texture borrowing the caller's
 /// `sdl.gpu.TransferBuffer`. Call `deinit` to unmap before issuing another
 /// `downloadTexture` on the same buffer or releasing it.
@@ -1652,9 +1660,10 @@ fn ensureDownloadTransferBuffer(
     return tb;
 }
 
-/// Records a GPU-to-CPU copy of `texture` into `download_buf` (growing it if
-/// needed), submits `cmd`, waits on the fence, and returns a `MappedReadback`
-/// view of the downloaded pixels. Consumes `cmd` (submits or cancels on error).
+/// Records a GPU-to-CPU copy of `texture` (or optional pixel `region` inside
+/// it) into `download_buf` (growing it if needed), submits `cmd`, waits on the
+/// fence, and returns a tightly-packed `MappedReadback` view of the downloaded
+/// pixels. Consumes `cmd` (submits or cancels on error).
 pub fn downloadTexture(
     dev: sdl.gpu.Device,
     cmd: sdl.gpu.CommandBuffer,
@@ -1662,16 +1671,27 @@ pub fn downloadTexture(
     texture: sdl.gpu.Texture,
     dims: PositiveDimsU32,
     texture_format: sdl.gpu.TextureFormat,
+    region: ?ReadbackRegion,
 ) !MappedReadback {
     var cmd_consumed = false;
     errdefer if (!cmd_consumed) {
         _ = cmd.cancel();
     };
 
+    const reg: ReadbackRegion = if (region) |r| blk: {
+        if (r.w == 0 or r.h == 0) return error.InvalidReadbackRegion;
+        const x1 = std.math.add(u32, r.x, r.w) catch
+            return error.InvalidReadbackRegion;
+        const y1 = std.math.add(u32, r.y, r.h) catch
+            return error.InvalidReadbackRegion;
+        if (x1 > dims.w or y1 > dims.h) return error.InvalidReadbackRegion;
+        break :blk r;
+    } else .{ .x = 0, .y = 0, .w = dims.w, .h = dims.h };
+
     const bpp = getTextureFormatElementSize(texture_format);
-    const pitch = std.math.mul(u32, dims.w, bpp) catch
+    const pitch = std.math.mul(u32, reg.w, bpp) catch
         return error.ReadbackSizeOverflow;
-    const size = std.math.mul(u32, pitch, dims.h) catch
+    const size = std.math.mul(u32, pitch, reg.h) catch
         return error.ReadbackSizeOverflow;
 
     const transfer_buf = try ensureDownloadTransferBuffer(
@@ -1691,17 +1711,17 @@ pub fn downloadTexture(
         .texture = texture,
         .mip_level = 0,
         .layer = 0,
-        .x = 0,
-        .y = 0,
+        .x = reg.x,
+        .y = reg.y,
         .z = 0,
-        .w = dims.w,
-        .h = dims.h,
+        .w = reg.w,
+        .h = reg.h,
         .d = 1,
     }, &sdl.gpu.TextureTransferInfo{
         .transfer_buffer = transfer_buf,
         .offset = 0,
-        .pixels_per_row = dims.w,
-        .rows_per_layer = dims.h,
+        .pixels_per_row = reg.w,
+        .rows_per_layer = reg.h,
     });
     copy_pass.end();
 
@@ -1735,7 +1755,7 @@ pub fn downloadTexture(
         .transfer_buf = transfer_buf,
         .pixels = data_ptr[0..size],
         .pitch = pitch,
-        .dims = dims,
+        .dims = .{ .w = reg.w, .h = reg.h },
         .format = texture_format,
     };
 }
@@ -1977,6 +1997,7 @@ test "OffscreenTarget reuses handle and downloadTexture reads clear color" {
             tex1,
             dims,
             .rgba8_unorm,
+            null,
         );
         defer readback.deinit();
 
@@ -2015,6 +2036,7 @@ test "OffscreenTarget reuses handle and downloadTexture reads clear color" {
             tex3,
             big_dims,
             .rgba8_unorm,
+            null,
         );
         defer readback2.deinit();
 

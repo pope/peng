@@ -26,6 +26,7 @@ const MappedReadback = graphics.MappedReadback;
 const MaterialType = render_image.MaterialType;
 const PhysicalDims = geom.PhysicalDims;
 const PositiveDimsU32 = geom.PositiveDimsU32;
+const ReadbackRegion = graphics.ReadbackRegion;
 const Rect = geom.Rect;
 const RenderResources = graphics.RenderResources;
 const saveReadbackToPng = graphics.saveReadbackToPng;
@@ -82,7 +83,10 @@ pub const OffscreenFrameResult = struct {
 const FrameCapture = union(enum) {
     none,
     png_file: [:0]const u8,
-    readback: *?MappedReadback,
+    readback: struct {
+        out: *?MappedReadback,
+        region: ?ReadbackRegion = null,
+    },
 
     fn isRequested(self: FrameCapture) bool {
         return switch (self) {
@@ -1087,9 +1091,10 @@ pub fn executeFrame(
 }
 
 /// Renders a headless offscreen frame at `phys_dims` and downloads the
-/// rendered `.rgba8_unorm` pixels directly into memory without disk I/O.
-/// Caller owns the returned `readback` mapping and must call
-/// `result.readback.deinit()` before rendering another readback frame.
+/// rendered `.rgba8_unorm` pixels (or optional `readback_region` sub-rect)
+/// directly into memory without disk I/O. Caller owns the returned `readback`
+/// mapping and must call `result.readback.deinit()` before rendering another
+/// readback frame.
 pub fn executeOffscreenReadback(
     gpu_res: *RenderResources,
     view_params: ViewportParams,
@@ -1097,6 +1102,7 @@ pub fn executeOffscreenReadback(
     frame_allocator: std.mem.Allocator,
     phys_dims: PhysicalDims,
     scale: DpiScale,
+    readback_region: ?ReadbackRegion,
     context: anytype,
     comptime build_packet_fn: fn (
         ctx: @TypeOf(context),
@@ -1114,7 +1120,7 @@ pub fn executeOffscreenReadback(
             .target = .{ .headless = phys_dims },
             .scale = scale,
         },
-        .{ .readback = &readback },
+        .{ .readback = .{ .out = &readback, .region = readback_region } },
         context,
         build_packet_fn,
     );
@@ -1288,19 +1294,21 @@ fn executeFrameImpl(
                     tex,
                     target_dims,
                     target_format,
+                    null,
                 );
                 defer readback.deinit();
                 try saveReadbackToPng(readback, filename);
             },
-            .readback => |out| {
+            .readback => |rb| {
                 cmd_buf_submitted = true;
-                out.* = try downloadTexture(
+                rb.out.* = try downloadTexture(
                     dev,
                     cmd_buf,
                     &gpu_res.download_buffer,
                     tex,
                     target_dims,
                     target_format,
+                    rb.region,
                 );
             },
             .none => if (is_headless) {
@@ -1696,34 +1704,81 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
     var frame_arena = std.heap.ArenaAllocator.init(allocator);
     defer frame_arena.deinit();
 
-    const res = try executeOffscreenReadback(
-        &gpu_res,
-        .{},
-        allocator,
-        frame_arena.allocator(),
-        .{ .w = 4.0, .h = 4.0 },
-        .{},
-        {},
-        Builder.build,
-    );
-    defer res.readback.deinit();
+    {
+        const res = try executeOffscreenReadback(
+            &gpu_res,
+            .{},
+            allocator,
+            frame_arena.allocator(),
+            .{ .w = 4.0, .h = 4.0 },
+            .{},
+            null,
+            {},
+            Builder.build,
+        );
+        defer res.readback.deinit();
 
-    try std.testing.expectEqual(@as(u32, 4), res.readback.dims.w);
-    try std.testing.expectEqual(@as(u32, 4), res.readback.dims.h);
-    try std.testing.expectEqual(@as(u32, 16), res.readback.pitch);
-    try std.testing.expectEqual(
-        sdl.gpu.TextureFormat.rgba8_unorm,
-        res.readback.format,
-    );
-    try std.testing.expectEqual(@as(usize, 64), res.readback.pixels.len);
-    try std.testing.expectEqualSlices(
-        u8,
-        &.{ 0, 0, 255, 128 },
-        res.readback.pixels[0..4],
-    );
-    try std.testing.expectEqualSlices(
-        u8,
-        &.{ 0, 0, 0, 0 },
-        res.readback.pixels[8..12],
+        try std.testing.expectEqual(@as(u32, 4), res.readback.dims.w);
+        try std.testing.expectEqual(@as(u32, 4), res.readback.dims.h);
+        try std.testing.expectEqual(@as(u32, 16), res.readback.pitch);
+        try std.testing.expectEqual(
+            sdl.gpu.TextureFormat.rgba8_unorm,
+            res.readback.format,
+        );
+        try std.testing.expectEqual(@as(usize, 64), res.readback.pixels.len);
+        try std.testing.expectEqualSlices(
+            u8,
+            &.{ 0, 0, 255, 128 },
+            res.readback.pixels[0..4],
+        );
+        try std.testing.expectEqualSlices(
+            u8,
+            &.{ 0, 0, 0, 0 },
+            res.readback.pixels[8..12],
+        );
+    }
+
+    // Sub-rect readback downloads only the left opaque-blue half tightly.
+    {
+        const sub = try executeOffscreenReadback(
+            &gpu_res,
+            .{},
+            allocator,
+            frame_arena.allocator(),
+            .{ .w = 4.0, .h = 4.0 },
+            .{},
+            .{ .x = 0, .y = 1, .w = 2, .h = 2 },
+            {},
+            Builder.build,
+        );
+        defer sub.readback.deinit();
+
+        try std.testing.expectEqual(@as(u32, 2), sub.readback.dims.w);
+        try std.testing.expectEqual(@as(u32, 2), sub.readback.dims.h);
+        try std.testing.expectEqual(@as(u32, 8), sub.readback.pitch);
+        try std.testing.expectEqual(@as(usize, 16), sub.readback.pixels.len);
+        for (0..4) |px| {
+            try std.testing.expectEqualSlices(
+                u8,
+                &.{ 0, 0, 255, 128 },
+                sub.readback.pixels[px * 4 ..][0..4],
+            );
+        }
+    }
+
+    // Out-of-bounds readback region is rejected before GPU copy.
+    try std.testing.expectError(
+        error.InvalidReadbackRegion,
+        executeOffscreenReadback(
+            &gpu_res,
+            .{},
+            allocator,
+            frame_arena.allocator(),
+            .{ .w = 4.0, .h = 4.0 },
+            .{},
+            .{ .x = 3, .y = 0, .w = 2, .h = 2 },
+            {},
+            Builder.build,
+        ),
     );
 }

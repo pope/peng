@@ -93,83 +93,65 @@ pub const ImageCellCrop = struct {
         };
     }
 
-    /// Byte range (`start`, `end`) for a zero-copy strided RGBA8888 sub-view
-    /// covering `present_crop` inside `render_crop`.
-    pub const SubRectByteRange = struct {
-        start: usize,
-        end: usize,
+    /// Pixel sub-rectangle inside a `render_crop`-sized offscreen texture for
+    /// GPU-side readback trimming, paired with its adjusted placement `crop`
+    /// and sub-cell top-left pixel offsets (`x_off < cell_px.w`,
+    /// `y_off < cell_px.h`).
+    pub const ReadbackSubRect = struct {
+        x: u32,
+        y: u32,
+        dims: PositiveDimsU32,
+        crop: ImageCellCrop,
+        x_off: u32 = 0,
+        y_off: u32 = 0,
     };
 
-    /// Computes the checked byte range of `present_crop` inside a strided
-    /// RGBA8888 buffer rendered for `render_crop`. Returns `null` if
-    /// `present_crop` does not fit cleanly inside `render_crop` / `buf_dims`
-    /// or if any arithmetic overflows.
-    pub fn subRectByteRange(
+    /// Computes the checked cell-aligned pixel sub-rectangle of `present_crop`
+    /// inside a `render_crop`-sized offscreen texture. Returns `null` if
+    /// `present_crop` does not fit cleanly inside `render_crop` or if any
+    /// arithmetic overflows.
+    pub fn cellAlignedSubRect(
         render_crop: ImageCellCrop,
         present_crop: ImageCellCrop,
         cell_px: CellPixelSize,
-        buf_dims: PositiveDimsU32,
-        pitch: usize,
-        buf_len: usize,
-    ) ?SubRectByteRange {
+    ) ?ReadbackSubRect {
+        if (cell_px.w == 0 or cell_px.h == 0) return null;
         if (present_crop.col_off < render_crop.col_off or
             present_crop.row_off < render_crop.row_off)
         {
             return null;
         }
-        const sub_w: usize = present_crop.px.w;
-        const sub_h: usize = present_crop.px.h;
-        if (sub_w == 0 or sub_h == 0) return null;
+        if (present_crop.px.w == 0 or present_crop.px.h == 0) return null;
 
-        const dcol: usize = present_crop.col_off - render_crop.col_off;
-        const drow: usize = present_crop.row_off - render_crop.row_off;
-        const dx_px = std.math.mul(usize, dcol, @as(usize, cell_px.w)) catch
+        const dcol: u32 = present_crop.col_off - render_crop.col_off;
+        const drow: u32 = present_crop.row_off - render_crop.row_off;
+        const dx_px = std.math.mul(u32, dcol, cell_px.w) catch return null;
+        const dy_px = std.math.mul(u32, drow, cell_px.h) catch return null;
+        const end_x = std.math.add(u32, dx_px, present_crop.px.w) catch
             return null;
-        const dy_px = std.math.mul(usize, drow, @as(usize, cell_px.h)) catch
+        const end_y = std.math.add(u32, dy_px, present_crop.px.h) catch
             return null;
-        const end_x = std.math.add(usize, dx_px, sub_w) catch return null;
-        const end_y = std.math.add(usize, dy_px, sub_h) catch return null;
-        if (end_x > buf_dims.w or end_y > buf_dims.h) return null;
+        if (end_x > render_crop.px.w or end_y > render_crop.px.h) return null;
 
-        const row_bytes = std.math.mul(usize, sub_w, 4) catch return null;
-        if (pitch < row_bytes) return null;
-
-        const dx_bytes = std.math.mul(usize, dx_px, 4) catch return null;
-        const dy_bytes = std.math.mul(usize, dy_px, pitch) catch return null;
-        const start = std.math.add(usize, dy_bytes, dx_bytes) catch
-            return null;
-        const tail_rows = std.math.mul(usize, sub_h - 1, pitch) catch
-            return null;
-        const span = std.math.add(usize, tail_rows, row_bytes) catch
-            return null;
-        const end = std.math.add(usize, start, span) catch return null;
-        if (end > buf_len) return null;
-        return .{ .start = start, .end = end };
+        return .{
+            .x = dx_px,
+            .y = dy_px,
+            .dims = present_crop.px,
+            .crop = present_crop,
+        };
     }
 
-    /// Byte range (`start`, `end`), pixel dimensions, and top-left pixel
-    /// offset relative to `crop` for a zero-copy strided RGBA8888 sub-view
-    /// trimmed inward to exact pixel bounds.
-    pub const TrimmedByteRange = struct {
-        start: usize,
-        end: usize,
-        dims: PositiveDimsU32,
-        x_off: u32,
-        y_off: u32,
-    };
-
-    /// Trims sub-cell transparent padding inside a `crop`-aligned strided
-    /// RGBA8888 buffer inward to the exact pixel bounds of `visible_rect`
-    /// (in full-viewport pixel space). Returns `null` when no trimming is
-    /// needed or when bounds/arithmetic checks fail.
-    pub fn pixelTrimByteRange(
-        crop: ImageCellCrop,
+    /// Computes the exact pixel sub-rectangle of `visible_rect` (in
+    /// full-viewport pixel space) inside a `render_crop`-sized offscreen
+    /// texture, together with the adjusted cell anchor `crop` and sub-cell
+    /// top-left pixel offsets (`x_off`, `y_off`). Returns `null` when
+    /// `visible_rect` is invalid/empty or falls outside `render_crop`.
+    pub fn visiblePixelSubRect(
+        render_crop: ImageCellCrop,
         visible_rect: FRect,
         cell_px: CellPixelSize,
-        buf_dims: PositiveDimsU32,
-        pitch: usize,
-        buf_len: usize,
-    ) ?TrimmedByteRange {
+    ) ?ReadbackSubRect {
+        if (cell_px.w == 0 or cell_px.h == 0) return null;
         if (!std.math.isFinite(visible_rect.x) or
             !std.math.isFinite(visible_rect.y) or
             !std.math.isFinite(visible_rect.w) or
@@ -178,12 +160,12 @@ pub const ImageCellCrop = struct {
         {
             return null;
         }
-        const origin_x: f64 = @floatFromInt(@as(u64, crop.col_off) *
+        const origin_x: f64 = @floatFromInt(@as(u64, render_crop.col_off) *
             @as(u64, cell_px.w));
-        const origin_y: f64 = @floatFromInt(@as(u64, crop.row_off) *
+        const origin_y: f64 = @floatFromInt(@as(u64, render_crop.row_off) *
             @as(u64, cell_px.h));
-        const max_w_f: f64 = @floatFromInt(buf_dims.w);
-        const max_h_f: f64 = @floatFromInt(buf_dims.h);
+        const max_w_f: f64 = @floatFromInt(render_crop.px.w);
+        const max_h_f: f64 = @floatFromInt(render_crop.px.h);
         const vx: f64 = visible_rect.x;
         const vy: f64 = visible_rect.y;
         const vw: f64 = visible_rect.w;
@@ -199,43 +181,50 @@ pub const ImageCellCrop = struct {
         const y0: u32 = @intFromFloat(@ceil(rel_y0));
         const y1: u32 = @intFromFloat(@floor(rel_y1));
         if (x1 <= x0 or y1 <= y0) return null;
+        if (x1 > render_crop.px.w or y1 > render_crop.px.h) return null;
 
         const trim_w: u32 = x1 - x0;
         const trim_h: u32 = y1 - y0;
-        if (x0 == 0 and y0 == 0 and trim_w == buf_dims.w and
-            trim_h == buf_dims.h)
-        {
+        const dx_cells = x0 / cell_px.w;
+        const dy_cells = y0 / cell_px.h;
+        if (dx_cells >= render_crop.cols or dy_cells >= render_crop.rows) {
             return null;
         }
-        if (x1 > buf_dims.w or y1 > buf_dims.h) return null;
+        const rem_x = x0 % cell_px.w;
+        const rem_y = y0 % cell_px.h;
+        const dx_u16: u16 = @intCast(dx_cells);
+        const dy_u16: u16 = @intCast(dy_cells);
+        const max_cols: u16 = render_crop.cols - dx_u16;
+        const max_rows: u16 = render_crop.rows - dy_u16;
+        const span_cols = @max(
+            @as(u32, 1),
+            @divCeil(rem_x + trim_w, cell_px.w),
+        );
+        const span_rows = @max(
+            @as(u32, 1),
+            @divCeil(rem_y + trim_h, cell_px.h),
+        );
+        const cols: u16 = @intCast(@min(span_cols, @as(u32, max_cols)));
+        const rows: u16 = @intCast(@min(span_rows, @as(u32, max_rows)));
 
-        const min_pitch = std.math.mul(usize, @as(usize, x1), 4) catch
+        const px_w = std.math.mul(u32, @as(u32, cols), cell_px.w) catch
             return null;
-        if (pitch < min_pitch) return null;
-        const row_bytes = std.math.mul(usize, @as(usize, trim_w), 4) catch
+        const px_h = std.math.mul(u32, @as(u32, rows), cell_px.h) catch
             return null;
-        const dx_bytes = std.math.mul(usize, @as(usize, x0), 4) catch
-            return null;
-        const dy_bytes = std.math.mul(usize, @as(usize, y0), pitch) catch
-            return null;
-        const start = std.math.add(usize, dy_bytes, dx_bytes) catch
-            return null;
-        const tail_rows = std.math.mul(
-            usize,
-            @as(usize, trim_h) - 1,
-            pitch,
-        ) catch return null;
-        const span = std.math.add(usize, tail_rows, row_bytes) catch
-            return null;
-        const end = std.math.add(usize, start, span) catch return null;
-        if (end > buf_len) return null;
 
         return .{
-            .start = start,
-            .end = end,
+            .x = x0,
+            .y = y0,
             .dims = .{ .w = trim_w, .h = trim_h },
-            .x_off = x0,
-            .y_off = y0,
+            .crop = .{
+                .col_off = render_crop.col_off +| dx_u16,
+                .row_off = render_crop.row_off +| dy_u16,
+                .cols = cols,
+                .rows = rows,
+                .px = .{ .w = px_w, .h = px_h },
+            },
+            .x_off = rem_x,
+            .y_off = rem_y,
         };
     }
 
@@ -651,88 +640,66 @@ test "ViewportLayout.cropForRect snaps outward, clamps, handles edge cases" {
     try std.testing.expectApproxEqAbs(@as(f32, 200.0), rot_rect.w, 1e-3);
     try std.testing.expectApproxEqAbs(@as(f32, 400.0), rot_rect.h, 1e-3);
 
-    // Checked sub-rect byte range for strided RGBA readback slicing.
+    // Checked cell-aligned GPU readback sub-rect inside `fullCrop()`.
     const full = layout.fullCrop();
-    const pitch: usize = @as(usize, full.px.w) * 4;
-    const total_len: usize = pitch * @as(usize, full.px.h);
-    const range = ImageCellCrop.subRectByteRange(
+    const cell_sub = ImageCellCrop.cellAlignedSubRect(
         full,
         crop,
         layout.cell_px,
-        full.px,
-        pitch,
-        total_len,
     ) orelse return error.TestUnexpectedNull;
-    try std.testing.expectEqual(@as(usize, 250 * 4), range.start);
-    try std.testing.expectEqual(
-        @as(usize, 250 * 4 + (780 - 1) * pitch + 500 * 4),
-        range.end,
-    );
+    try std.testing.expectEqual(@as(u32, 250), cell_sub.x);
+    try std.testing.expectEqual(@as(u32, 0), cell_sub.y);
+    try std.testing.expectEqual(@as(u32, 500), cell_sub.dims.w);
+    try std.testing.expectEqual(@as(u32, 780), cell_sub.dims.h);
+    try std.testing.expect(cell_sub.crop.eql(crop));
 
-    // Reject zero dims, pitch < row_bytes, and same-dims-shifted-offset.
+    // Reject zero dims and shifted full-width crop exceeding bounds.
     var zero_h = crop;
     zero_h.px.h = 0;
     try std.testing.expectEqual(
-        @as(?ImageCellCrop.SubRectByteRange, null),
-        ImageCellCrop.subRectByteRange(
-            full,
-            zero_h,
-            layout.cell_px,
-            full.px,
-            pitch,
-            total_len,
-        ),
-    );
-    try std.testing.expectEqual(
-        @as(?ImageCellCrop.SubRectByteRange, null),
-        ImageCellCrop.subRectByteRange(
-            full,
-            crop,
-            layout.cell_px,
-            full.px,
-            100,
-            total_len,
-        ),
+        @as(?ImageCellCrop.ReadbackSubRect, null),
+        ImageCellCrop.cellAlignedSubRect(full, zero_h, layout.cell_px),
     );
     var shifted_full = full;
     shifted_full.col_off = 1;
     try std.testing.expectEqual(
-        @as(?ImageCellCrop.SubRectByteRange, null),
-        ImageCellCrop.subRectByteRange(
-            full,
-            shifted_full,
-            layout.cell_px,
-            full.px,
-            pitch,
-            total_len,
-        ),
+        @as(?ImageCellCrop.ReadbackSubRect, null),
+        ImageCellCrop.cellAlignedSubRect(full, shifted_full, layout.cell_px),
     );
 
-    // Sub-cell pixel trim removes 5px left/right margins inside `crop`.
+    // Exact visible pixel sub-rect trims 5px margins and computes cell anchor
+    // + sub-cell pixel offset from both `crop` and `fullCrop()`.
     const portrait_rect: FRect = .{
         .x = 255.0,
         .y = 0.0,
         .w = 490.0,
         .h = 780.0,
     };
-    const sub_len = range.end - range.start;
-    const trimmed = ImageCellCrop.pixelTrimByteRange(
+    const trimmed_crop = ImageCellCrop.visiblePixelSubRect(
         crop,
         portrait_rect,
         layout.cell_px,
-        crop.px,
-        pitch,
-        sub_len,
     ) orelse return error.TestUnexpectedNull;
-    try std.testing.expectEqual(@as(u32, 490), trimmed.dims.w);
-    try std.testing.expectEqual(@as(u32, 780), trimmed.dims.h);
-    try std.testing.expectEqual(@as(u32, 5), trimmed.x_off);
-    try std.testing.expectEqual(@as(u32, 0), trimmed.y_off);
-    try std.testing.expectEqual(@as(usize, 5 * 4), trimmed.start);
-    try std.testing.expectEqual(
-        @as(usize, 5 * 4 + (780 - 1) * pitch + 490 * 4),
-        trimmed.end,
-    );
+    try std.testing.expectEqual(@as(u32, 5), trimmed_crop.x);
+    try std.testing.expectEqual(@as(u32, 0), trimmed_crop.y);
+    try std.testing.expectEqual(@as(u32, 490), trimmed_crop.dims.w);
+    try std.testing.expectEqual(@as(u32, 780), trimmed_crop.dims.h);
+    try std.testing.expectEqual(@as(u32, 5), trimmed_crop.x_off);
+    try std.testing.expectEqual(@as(u32, 0), trimmed_crop.y_off);
+    try std.testing.expect(trimmed_crop.crop.eql(crop));
+
+    const trimmed_full = ImageCellCrop.visiblePixelSubRect(
+        full,
+        portrait_rect,
+        layout.cell_px,
+    ) orelse return error.TestUnexpectedNull;
+    try std.testing.expectEqual(@as(u32, 255), trimmed_full.x);
+    try std.testing.expectEqual(@as(u32, 0), trimmed_full.y);
+    try std.testing.expectEqual(@as(u32, 490), trimmed_full.dims.w);
+    try std.testing.expectEqual(@as(u32, 780), trimmed_full.dims.h);
+    try std.testing.expectEqual(@as(u32, 5), trimmed_full.x_off);
+    try std.testing.expectEqual(@as(u32, 0), trimmed_full.y_off);
+    try std.testing.expect(trimmed_full.crop.eql(crop));
 }
 
 test "InfobarPosition.next cycles bottom -> top -> none -> bottom" {
@@ -905,7 +872,7 @@ test "blitHalfblocksToWindow handles exact, padded, scaled, and invalid" {
     );
 }
 
-test "ImageCellCrop.pixelTrimByteRange rejects invalid and no-op trims" {
+test "ImageCellCrop.visiblePixelSubRect rejects invalid and boundary rects" {
     const cell_px: CellPixelSize = .{ .w = 10, .h = 20 };
     const crop: ImageCellCrop = .{
         .col_off = 0,
@@ -914,35 +881,31 @@ test "ImageCellCrop.pixelTrimByteRange rejects invalid and no-op trims" {
         .rows = 2,
         .px = .{ .w = 40, .h = 40 },
     };
-    const full_buf_len: usize = 40 * 40 * 4;
 
     // Non-finite rect returns null.
-    try std.testing.expect(ImageCellCrop.pixelTrimByteRange(
+    try std.testing.expect(ImageCellCrop.visiblePixelSubRect(
         crop,
         .{ .x = std.math.nan(f32), .y = 0, .w = 20, .h = 20 },
         cell_px,
-        crop.px,
-        40 * 4,
-        full_buf_len,
     ) == null);
 
-    // Exact full-crop rect is a no-op (returns null).
-    try std.testing.expect(ImageCellCrop.pixelTrimByteRange(
-        crop,
-        .{ .x = 0, .y = 0, .w = 40, .h = 40 },
-        cell_px,
-        crop.px,
-        40 * 4,
-        full_buf_len,
-    ) == null);
-
-    // Pitch smaller than x1 * 4 returns null.
-    try std.testing.expect(ImageCellCrop.pixelTrimByteRange(
+    // Zero cell_px returns null.
+    try std.testing.expect(ImageCellCrop.visiblePixelSubRect(
         crop,
         .{ .x = 4, .y = 4, .w = 20, .h = 20 },
-        cell_px,
-        crop.px,
-        16,
-        full_buf_len,
+        .{ .w = 0, .h = 20 },
     ) == null);
+
+    // Fractional x just before cell boundary (9.2 -> ceil 10) advances col_off
+    // to 1 with x_off == 0 instead of clamping to cell_px.w - 1.
+    const boundary = ImageCellCrop.visiblePixelSubRect(
+        crop,
+        .{ .x = 9.2, .y = 0.0, .w = 21.0, .h = 40.0 },
+        cell_px,
+    ) orelse return error.TestUnexpectedNull;
+    try std.testing.expectEqual(@as(u32, 10), boundary.x);
+    try std.testing.expectEqual(@as(u32, 20), boundary.dims.w);
+    try std.testing.expectEqual(@as(u16, 1), boundary.crop.col_off);
+    try std.testing.expectEqual(@as(u16, 2), boundary.crop.cols);
+    try std.testing.expectEqual(@as(u32, 0), boundary.x_off);
 }
