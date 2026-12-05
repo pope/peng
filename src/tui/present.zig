@@ -458,6 +458,10 @@ fn transmitVaxisKittyTransfer(
         .shared_memory => .shared_mem,
         .temp_file => .temp_file,
     };
+    const fmt: vaxis.Image.TransmitFormat = switch (transfer.format) {
+        .rgba => .rgba,
+        .rgb => .rgb,
+    };
     return vx.transmitLocalImagePath(
         frame_allocator,
         tty_writer,
@@ -465,7 +469,7 @@ fn transmitVaxisKittyTransfer(
         w_u16,
         h_u16,
         med,
-        .rgba,
+        fmt,
     );
 }
 

@@ -807,6 +807,11 @@ fn setupShaderCompilation(b: *std.Build) *std.Build.Step {
         },
         .{
             .stage = "comp",
+            .src_name = "pack_rgb24.comp.glsl",
+            .out_name = "pack_rgb24",
+        },
+        .{
+            .stage = "comp",
             .src_name = "png_filter.comp.glsl",
             .out_name = "png_filter",
         },

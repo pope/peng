@@ -27,6 +27,7 @@ const GlyphCacheValue = text_cache.GlyphCacheValue;
 const ImageUniforms = render_image.ImageUniforms;
 const MappedReadback = readback_mod.MappedReadback;
 const MaterialType = render_image.MaterialType;
+const packRgb24OrDownloadRgba = readback_mod.packRgb24OrDownloadRgba;
 const PhysicalDims = geom.PhysicalDims;
 const PngFilterType = readback_mod.PngFilterType;
 const PositiveDimsU32 = geom.PositiveDimsU32;
@@ -35,6 +36,7 @@ const quantizeSixelAndDownloadTexture =
 const ReadbackRegion = readback_mod.ReadbackRegion;
 const Rect = geom.Rect;
 const RenderResources = graphics.RenderResources;
+const Rgb24Readback = readback_mod.Rgb24Readback;
 const saveReadbackToPng = readback_mod.saveReadbackToPng;
 const SixelKeysReadback = readback_mod.SixelKeysReadback;
 const UiQuadInstance = geometry.UiQuadInstance;
@@ -81,12 +83,15 @@ pub const PassTimings = struct {
 
 /// GPU-side readback mode requested by `executeOffscreenTermReadback`:
 /// - `.rgba`: raw tightly-packed RGBA32 pixels.
+/// - `.pack_rgb24`: GPU `pack_rgb24.comp` speculative RGB24 packing (falls
+///   back to `.rgba` on transparency or when compute is unavailable).
 /// - `.png_filter`: GPU `png_filter.comp` pre-filtered PNG scanlines
 ///   (automatically falls back to `.rgba` when compute is unavailable).
 /// - `.sixel_keys`: GPU `sixel_quant.comp` 15-bit RGB555 Bayer-dithered keys
 ///   (automatically falls back to `.rgba` when compute is unavailable).
 pub const TermReadbackMode = union(enum) {
     rgba,
+    pack_rgb24,
     png_filter: struct {
         filter: PngFilterType,
         prefer_rgba: bool = false,
@@ -98,6 +103,7 @@ pub const TermReadbackMode = union(enum) {
 /// Caller must call `deinit()` before reusing `gpu_res.download_buffer`.
 pub const TermReadbackPayload = union(enum) {
     rgba: MappedReadback,
+    rgb24: Rgb24Readback,
     png_filtered: FilteredPngReadback,
     sixel_keys: SixelKeysReadback,
 
@@ -105,6 +111,7 @@ pub const TermReadbackPayload = union(enum) {
     pub fn deinit(self: TermReadbackPayload) void {
         switch (self) {
             .rgba => |rb| rb.deinit(),
+            .rgb24 => |rb| rb.deinit(),
             .png_filtered => |pf| pf.deinit(),
             .sixel_keys => |sk| sk.deinit(),
         }
@@ -1131,10 +1138,11 @@ pub fn executeFrame(
 
 /// Renders a headless offscreen frame at `phys_dims` and downloads pixels over
 /// `readback_region` (or the full target) using `mode` (`.rgba`, GPU
-/// `.png_filter`, or GPU `.sixel_keys`). When a requested compute pipeline is
-/// unavailable on the active GPU driver, seamlessly downgrades to `.rgba`
-/// before recording the render pass. Caller owns `result.payload` and must
-/// call `result.payload.deinit()` before the next readback frame.
+/// `.pack_rgb24`, GPU `.png_filter`, or GPU `.sixel_keys`). When a requested
+/// compute pipeline is unavailable on the active GPU driver, seamlessly
+/// downgrades to `.rgba` before recording the render pass. Caller owns
+/// `result.payload` and must call `result.payload.deinit()` before the next
+/// readback frame.
 pub fn executeOffscreenTermReadback(
     gpu_res: *RenderResources,
     view_params: ViewportParams,
@@ -1152,6 +1160,10 @@ pub fn executeOffscreenTermReadback(
 ) !OffscreenTermReadbackResult {
     const effective_mode: TermReadbackMode = switch (mode) {
         .rgba => .rgba,
+        .pack_rgb24 => if (gpu_res.ensurePackRgb24ComputePipeline() != null)
+            .pack_rgb24
+        else
+            .rgba,
         .png_filter => if (gpu_res.ensurePngFilterComputePipeline() != null)
             mode
         else
@@ -1378,6 +1390,17 @@ fn executeFrameImpl(
                             target_format,
                             tr.region,
                         ),
+                    },
+                    .pack_rgb24 => switch (try packRgb24OrDownloadRgba(
+                        gpu_res,
+                        cmd_buf,
+                        tex,
+                        target_dims,
+                        target_format,
+                        tr.region,
+                    )) {
+                        .rgb24 => |rb| .{ .rgb24 = rb },
+                        .rgba => |rb| .{ .rgba = rb },
                     },
                     .png_filter => |pf| .{
                         .png_filtered = try filterAndDownloadTexture(
@@ -1811,7 +1834,7 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
         defer res.payload.deinit();
         const rb = switch (res.payload) {
             .rgba => |r| r,
-            .png_filtered, .sixel_keys => unreachable,
+            .rgb24, .png_filtered, .sixel_keys => unreachable,
         };
 
         try std.testing.expectEqual(@as(u32, 4), rb.dims.w);
@@ -1851,7 +1874,7 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
         defer sub.payload.deinit();
         const rb = switch (sub.payload) {
             .rgba => |r| r,
-            .png_filtered, .sixel_keys => unreachable,
+            .rgb24, .png_filtered, .sixel_keys => unreachable,
         };
 
         try std.testing.expectEqual(@as(u32, 2), rb.dims.w);
@@ -2002,5 +2025,59 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
             );
             try std.testing.expectEqual(ek, got);
         }
+    }
+
+    // GPU speculative RGB24 pack on opaque red 3x2 (odd pixel count 6 -> tests
+    // partial 4-pixel tail without clobbering flag_word).
+    {
+        const p_res = try executeOffscreenTermReadback(
+            &gpu_res,
+            .{},
+            allocator,
+            frame_arena.allocator(),
+            .{ .w = 4.0, .h = 4.0 },
+            .{},
+            .{ .x = 0, .y = 0, .w = 3, .h = 2 },
+            .pack_rgb24,
+            {},
+            OpaqueBuilder.build,
+        );
+        defer p_res.payload.deinit();
+
+        const rb = p_res.payload.rgb24;
+        try std.testing.expectEqual(@as(u32, 3), rb.dims.w);
+        try std.testing.expectEqual(@as(u32, 2), rb.dims.h);
+        try std.testing.expectEqual(@as(usize, 18), rb.rgb_pixels.len);
+        const expected = [_]u8{
+            255, 0, 0, 255, 0, 0, 255, 0, 0,
+            255, 0, 0, 255, 0, 0, 255, 0, 0,
+        };
+        try std.testing.expectEqualSlices(u8, &expected, rb.rgb_pixels);
+    }
+
+    // GPU speculative RGB24 pack on semi-transparent blue falls back to .rgba.
+    {
+        const t_res = try executeOffscreenTermReadback(
+            &gpu_res,
+            .{},
+            allocator,
+            frame_arena.allocator(),
+            .{ .w = 4.0, .h = 4.0 },
+            .{},
+            .{ .x = 0, .y = 0, .w = 2, .h = 2 },
+            .pack_rgb24,
+            {},
+            Builder.build,
+        );
+        defer t_res.payload.deinit();
+
+        const rb = t_res.payload.rgba;
+        try std.testing.expectEqual(@as(u32, 2), rb.dims.w);
+        try std.testing.expectEqual(@as(u32, 2), rb.dims.h);
+        try std.testing.expectEqualSlices(
+            u8,
+            &.{ 0, 0, 255, 128 },
+            rb.pixels[0..4],
+        );
     }
 }

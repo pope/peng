@@ -89,8 +89,8 @@ ______________________________________________________________________
     private `deflate_c` on non-Windows, comptime `available` fallback), `core`
     (`display`, `mpsc_queue`, `preview`, `thumbcache`), `cache` (`ImageCache`,
     `CacheEntry`, `job_epochs`), `input` (`FrameInput` polling & shortcuts),
-    `gpu` (pipelines, shaders including `png_filter.comp` and
-    `sixel_quant.comp`, `TextCache`, `UploadStagingBuffer`, `pass.zig`,
+    `gpu` (pipelines, shaders including `pack_rgb24.comp`, `png_filter.comp`,
+    and `sixel_quant.comp`, `TextCache`, `UploadStagingBuffer`, `pass.zig`,
     `readback.zig`), `app` (`state.zig`, `events.zig`, `systems/`, `workers/` —
     **zero `@import("ui")`**).
   - `src/viewer.zig`: GUI composition root bridging `app` and `ui` via

@@ -45,6 +45,30 @@ pub const FilteredPngReadback = struct {
     }
 };
 
+/// Mapped CPU-readable view of tightly-packed GPU RGB24 pixels (`dims.w *
+/// dims.h * 3` bytes, confirmed opaque) borrowing the caller's
+/// `sdl.gpu.TransferBuffer`. Call `deinit` to unmap before issuing another
+/// readback on the same buffer or releasing it.
+pub const Rgb24Readback = struct {
+    device: sdl.gpu.Device,
+    transfer_buf: sdl.gpu.TransferBuffer,
+    rgb_pixels: []u8,
+    dims: PositiveDimsU32,
+
+    /// Unmaps the underlying GPU download transfer buffer.
+    pub fn deinit(self: Rgb24Readback) void {
+        self.device.unmapTransferBuffer(self.transfer_buf);
+    }
+};
+
+/// Result of `packRgb24OrDownloadRgba`: tightly-packed `.rgb24` when every
+/// pixel in the readback region is opaque (`a == 255`), or `.rgba` fallback
+/// when any transparent pixel is detected.
+pub const PackedRgbOrRgba = union(enum) {
+    rgb24: Rgb24Readback,
+    rgba: MappedReadback,
+};
+
 /// Mapped CPU-readable view of GPU-quantized little-endian 15-bit RGB555
 /// Bayer-dithered Sixel keys (`dims.w * dims.h * 2` bytes) borrowing the
 /// caller's `sdl.gpu.TransferBuffer`. Call `deinit` to unmap before issuing
@@ -493,6 +517,146 @@ pub fn filterAndDownloadTexture(
         .filtered = second.data_ptr[0..second.total_bytes],
         .dims = .{ .w = reg.w, .h = reg.h },
         .opaque_rgb24 = false,
+    };
+}
+
+const PackRgb24Params = extern struct {
+    reg_x: u32,
+    reg_y: u32,
+    width: u32,
+    total_pixels: u32,
+    flag_word: u32,
+    _pad0: u32 = 0,
+    _pad1: u32 = 0,
+    _pad2: u32 = 0,
+};
+
+/// Runs `pack_rgb24.comp` speculatively on `texture` (or optional pixel
+/// `region` inside it), downloading tightly-packed RGB24 bytes (`3 * w * h`,
+/// 25% smaller than RGBA32) plus a trailing opacity flag. When all pixels are
+/// opaque (`a == 255`), returns `.rgb24`; if any pixel has `a < 255`, unmaps
+/// and falls back to `downloadTexture` returning `.rgba`. Consumes `cmd`.
+pub fn packRgb24OrDownloadRgba(
+    gpu_res: *RenderResources,
+    cmd: sdl.gpu.CommandBuffer,
+    texture: sdl.gpu.Texture,
+    dims: PositiveDimsU32,
+    format: sdl.gpu.TextureFormat,
+    region: ?ReadbackRegion,
+) !PackedRgbOrRgba {
+    var cmd_consumed = false;
+    errdefer if (!cmd_consumed) {
+        _ = cmd.cancel();
+    };
+
+    const reg = try validateReadbackRegion(dims, region);
+    const pipe = gpu_res.ensurePackRgb24ComputePipeline() orelse
+        return error.ComputePipelineUnavailable;
+
+    const total_pixels = std.math.mul(u32, reg.w, reg.h) catch
+        return error.ReadbackSizeOverflow;
+    const total_bytes = std.math.mul(u32, total_pixels, 3) catch
+        return error.ReadbackSizeOverflow;
+    const flag_word = std.math.divCeil(u32, total_bytes, 4) catch
+        return error.ReadbackSizeOverflow;
+    const total_words = std.math.add(u32, flag_word, 1) catch
+        return error.ReadbackSizeOverflow;
+    const buf_bytes = std.math.mul(u32, total_words, 4) catch
+        return error.ReadbackSizeOverflow;
+    const num_groups4 = std.math.divCeil(u32, total_pixels, 4) catch
+        return error.ReadbackSizeOverflow;
+    const groups_x = std.math.divCeil(u32, num_groups4, 256) catch
+        return error.ReadbackSizeOverflow;
+
+    const dev = gpu_res.device;
+    const storage_buf = try ensureComputeStorageBuffer(
+        dev,
+        &gpu_res.compute_readback_buffer,
+        buf_bytes,
+    );
+    const transfer_buf = try ensureDownloadTransferBuffer(
+        dev,
+        &gpu_res.download_buffer,
+        buf_bytes,
+    );
+
+    const zero_tb = try ensurePngFilterZeroUpload(
+        dev,
+        &gpu_res.png_filter_zero_upload,
+    );
+    const zero_copy = cmd.beginCopyPass() orelse
+        return error.CopyPassCreationFailed;
+    zero_copy.uploadToBuffer(
+        &.{ .transfer_buffer = zero_tb, .offset = 0 },
+        &.{ .buffer = storage_buf, .offset = flag_word * 4, .size = 4 },
+        false,
+    );
+    zero_copy.end();
+
+    const compute_pass = cmd.beginComputePass(
+        null,
+        &[_]sdl.gpu.StorageBufferReadWriteBinding{
+            .{ .buffer = storage_buf, .cycle = false },
+        },
+    ) orelse return error.ComputePassCreationFailed;
+    compute_pass.bindPipeline(pipe);
+    compute_pass.bindStorageTextures(0, &[_]sdl.gpu.Texture{texture});
+    const params = PackRgb24Params{
+        .reg_x = reg.x,
+        .reg_y = reg.y,
+        .width = reg.w,
+        .total_pixels = total_pixels,
+        .flag_word = flag_word,
+    };
+    cmd.pushComputeUniform(0, std.mem.asBytes(&params));
+    compute_pass.dispatch(groups_x, 1, 1);
+    compute_pass.end();
+
+    const copy_pass = cmd.beginCopyPass() orelse
+        return error.CopyPassCreationFailed;
+    copy_pass.downloadFromBuffer(
+        &.{ .buffer = storage_buf, .offset = 0, .size = buf_bytes },
+        &.{ .transfer_buffer = transfer_buf, .offset = 0 },
+    );
+    copy_pass.end();
+
+    cmd_consumed = true;
+    const fence = cmd.submitAndAcquireFence() orelse
+        return error.FenceAcquisitionFailed;
+    defer dev.releaseFence(fence);
+    if (!dev.waitForFence(fence)) return error.FenceWaitFailed;
+
+    const data_ptr = dev.mapTransferBuffer(transfer_buf, false) orelse
+        return error.MapBufferFailed;
+    const has_alpha = std.mem.readInt(
+        u32,
+        data_ptr[flag_word * 4 ..][0..4],
+        .little,
+    );
+    if (has_alpha == 0) {
+        return .{
+            .rgb24 = .{
+                .device = dev,
+                .transfer_buf = transfer_buf,
+                .rgb_pixels = data_ptr[0..total_bytes],
+                .dims = .{ .w = reg.w, .h = reg.h },
+            },
+        };
+    }
+
+    dev.unmapTransferBuffer(transfer_buf);
+    const retry_cmd = dev.acquireCommandBuffer() orelse
+        return error.CommandBufferAcquisitionFailed;
+    return .{
+        .rgba = try downloadTexture(
+            dev,
+            retry_cmd,
+            &gpu_res.download_buffer,
+            texture,
+            dims,
+            format,
+            region,
+        ),
     };
 }
 

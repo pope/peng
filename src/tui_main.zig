@@ -1035,6 +1035,31 @@ fn notifyFrameEncoded(ctx: *anyopaque) void {
     _ = loop.tryPostEvent(.frame_encoded) catch {};
 }
 
+fn wantsGpuRgb24Pack(
+    target: ResolvedTarget,
+    compress: CompressionMode,
+    vaxis_kitty_direct: bool,
+    is_axis_aligned: bool,
+    dims: PositiveDimsU32,
+) bool {
+    if (!is_axis_aligned) return false;
+    return switch (target.protocol) {
+        .kitty => blk: {
+            const eff = termgfx.resolveKittyTransfer(target, compress);
+            const fits_vaxis = vaxis_kitty_direct and
+                dims.w <= std.math.maxInt(u16) and
+                dims.h <= std.math.maxInt(u16);
+            break :blk switch (eff) {
+                .direct_rgba => true,
+                .shm, .temp_file => fits_vaxis,
+                .auto => !target.is_remote,
+                .direct => false,
+            };
+        },
+        .sixel, .iterm2, .halfblocks => false,
+    };
+}
+
 fn wantsGpuPngFilter(
     target: ResolvedTarget,
     compress: CompressionMode,
@@ -1869,6 +1894,13 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                     target.protocol,
                     scaled_target_px != null,
                 );
+                const vaxis_kitty_direct = vx.caps.kitty_graphics and
+                    target.transport == .direct;
+                const readback_dims: PositiveDimsU32 =
+                    if (readback_plan.region) |reg|
+                        .{ .w = reg.w, .h = reg.h }
+                    else
+                        render_dims;
                 const readback_mode: TermReadbackMode = if (!use_async_encoder)
                     .rgba
                 else if (wantsGpuPngFilter(target, cli.compress)) |pf| .{
@@ -1876,7 +1908,15 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                         .filter = pf,
                         .prefer_rgba = !is_axis_aligned,
                     },
-                } else switch (target.protocol) {
+                } else if (wantsGpuRgb24Pack(
+                    target,
+                    cli.compress,
+                    vaxis_kitty_direct,
+                    is_axis_aligned,
+                    readback_dims,
+                ))
+                    .pack_rgb24
+                else switch (target.protocol) {
                     .sixel => .sixel_keys,
                     .kitty, .iterm2, .halfblocks => .rgba,
                 };
@@ -1924,6 +1964,18 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                                 .format = .sixel_keys,
                             };
                         },
+                        .rgb24 => |rb| blk: {
+                            const n = rb.rgb_pixels.len;
+                            const buf = try encoder.acquireStagingBuf(n);
+                            @memcpy(buf[0..n], rb.rgb_pixels);
+                            break :blk .{
+                                .buf = buf,
+                                .len = n,
+                                .pitch = rb.dims.w * 3,
+                                .dims = rb.dims,
+                                .format = .rgb24,
+                            };
+                        },
                         .rgba => |rb| blk: {
                             const row_bytes: usize = @as(usize, rb.dims.w) * 4;
                             const tight = row_bytes * @as(usize, rb.dims.h);
@@ -1952,8 +2004,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                         .half_res = half_res,
                         .target = target,
                         .compress = cli.compress,
-                        .vaxis_kitty_direct = vx.caps.kitty_graphics and
-                            target.transport == .direct,
+                        .vaxis_kitty_direct = vaxis_kitty_direct,
                         .gpu_pass_ms = term_res.timings.total_pass_ms,
                     });
                     if (fence_busy) {
@@ -1962,7 +2013,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                 } else {
                     const rb = switch (term_res.payload) {
                         .rgba => |r| r,
-                        .png_filtered, .sixel_keys => unreachable,
+                        .rgb24, .png_filtered, .sixel_keys => unreachable,
                     };
                     frame_work_start = gpu_start;
                     const hb = pres.ensureHalfblocks(

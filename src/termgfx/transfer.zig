@@ -28,16 +28,39 @@ pub const TempPreviewFile = struct {
 };
 
 /// Local Kitty Graphics Protocol transfer backend selected for a rendered
-/// RGBA32 preview.
+/// pixel preview.
 pub const KittyTransferKind = enum {
     shared_memory,
     temp_file,
 };
 
-/// Result of writing a local RGBA32 preview to POSIX shared memory (`t=s`) or
-/// a temporary file (`t=t`) for Kitty Graphics Protocol transmission.
+/// Pixel packing stored in a local Kitty transfer object (`f=32` RGBA32 or
+/// `f=24` RGB24).
+pub const KittyTransferFormat = enum {
+    rgba,
+    rgb,
+
+    fn bpp(self: KittyTransferFormat) usize {
+        return switch (self) {
+            .rgba => 4,
+            .rgb => 3,
+        };
+    }
+
+    fn ext(self: KittyTransferFormat) []const u8 {
+        return switch (self) {
+            .rgba => "rgba",
+            .rgb => "rgb",
+        };
+    }
+};
+
+/// Result of writing a local RGBA32 or RGB24 preview to POSIX shared memory
+/// (`t=s`) or a temporary file (`t=t`) for Kitty Graphics Protocol
+/// transmission.
 pub const KittyTransferResult = struct {
     kind: KittyTransferKind,
+    format: KittyTransferFormat = .rgba,
     name_buf: [max_kitty_path_len]u8 = undefined,
     name_len: usize = 0,
     dims: PositiveDimsU32,
@@ -267,35 +290,35 @@ fn writeStridedFd(
     }
 }
 
-fn validateRgbaBuffer(
-    rgba_pixels: []const u8,
+fn validatePixelBuffer(
+    pixels: []const u8,
     pitch: usize,
     dims: PositiveDimsU32,
+    bpp: usize,
 ) !struct { row_bytes: usize, total_bytes: usize, h: usize } {
     if (dims.w == 0 or dims.h == 0) return error.InvalidDimensions;
     const w: usize = @intCast(dims.w);
     const h: usize = @intCast(dims.h);
-    const row_bytes = std.math.mul(usize, w, 4) catch
+    const row_bytes = std.math.mul(usize, w, bpp) catch
         return error.ShmSizeOverflow;
     const total_bytes = std.math.mul(usize, row_bytes, h) catch
         return error.ShmSizeOverflow;
     if (pitch < row_bytes) return error.InvalidPitch;
     const req = @as(u64, h - 1) *| @as(u64, pitch) +| @as(u64, row_bytes);
-    if (req > rgba_pixels.len) return error.BufferTooSmall;
+    if (req > pixels.len) return error.BufferTooSmall;
     return .{ .row_bytes = row_bytes, .total_bytes = total_bytes, .h = h };
 }
 
-/// Writes strided RGBA32 pixels (`dims`) to POSIX shared memory (`t=s`).
-/// Returns `error.UnsupportedPlatform` on Windows or non-libc builds.
-pub fn writeRgbaKittyShm(
+fn writePixelsKittyShm(
     io: std.Io,
-    rgba_pixels: []const u8,
+    pixels: []const u8,
     pitch: usize,
     dims: PositiveDimsU32,
+    format: KittyTransferFormat,
 ) !KittyTransferResult {
     if (comptime !has_posix_shm) return error.UnsupportedPlatform;
 
-    const v = try validateRgbaBuffer(rgba_pixels, pitch, dims);
+    const v = try validatePixelBuffer(pixels, pitch, dims, format.bpp());
     const shm_len = std.math.cast(std.c.off_t, v.total_bytes) orelse
         return error.ShmSizeOverflow;
 
@@ -310,6 +333,7 @@ pub fn writeRgbaKittyShm(
 
     var res = KittyTransferResult{
         .kind = .shared_memory,
+        .format = format,
         .dims = dims,
     };
     var fd_opt: ?std.posix.fd_t = null;
@@ -338,7 +362,7 @@ pub fn writeRgbaKittyShm(
     errdefer unlinkShmName(res.name());
     defer _ = std.c.close(fd);
 
-    const base_ptr = rgba_pixels.ptr;
+    const base_ptr = pixels.ptr;
     if (comptime builtin.os.tag == .linux) {
         // On Linux, `shm_open` returns a tmpfs fd where `write(2)` /
         // `writev(2)` copies directly into page cache without user-space
@@ -376,16 +400,15 @@ pub fn writeRgbaKittyShm(
     return res;
 }
 
-/// Writes strided RGBA32 pixels (`dims`) to a temporary file (`t=t`) in
-/// `/dev/shm`, `/tmp`, or the Windows temp directory.
-pub fn writeRgbaKittyTempFile(
+fn writePixelsKittyTempFile(
     io: std.Io,
-    rgba_pixels: []const u8,
+    pixels: []const u8,
     pitch: usize,
     dims: PositiveDimsU32,
+    format: KittyTransferFormat,
 ) !KittyTransferResult {
-    const v = try validateRgbaBuffer(rgba_pixels, pitch, dims);
-    const tmp = try createTempPreviewFile(io, "rgba", dims);
+    const v = try validatePixelBuffer(pixels, pitch, dims, format.bpp());
+    const tmp = try createTempPreviewFile(io, format.ext(), dims);
     var out_file = tmp.file;
     const res = tmp.res;
     errdefer {
@@ -398,7 +421,7 @@ pub fn writeRgbaKittyTempFile(
     }
     defer out_file.close(io);
 
-    const base_ptr = rgba_pixels.ptr;
+    const base_ptr = pixels.ptr;
     if (comptime has_posix_shm) {
         try writeStridedFd(
             out_file.handle,
@@ -422,10 +445,52 @@ pub fn writeRgbaKittyTempFile(
     }
     return .{
         .kind = .temp_file,
+        .format = format,
         .name_buf = res.path_buf,
         .name_len = res.path_len,
         .dims = res.dims,
     };
+}
+
+fn writePixelsKittyLocal(
+    io: std.Io,
+    pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+    format: KittyTransferFormat,
+) !KittyTransferResult {
+    if (writePixelsKittyShm(io, pixels, pitch, dims, format)) |shm_res| {
+        return shm_res;
+    } else |err| {
+        std.log.debug(
+            "POSIX shm preview unavailable ({s}); falling back to temp file",
+            .{@errorName(err)},
+        );
+    }
+
+    return writePixelsKittyTempFile(io, pixels, pitch, dims, format);
+}
+
+/// Writes strided RGBA32 pixels (`dims`) to POSIX shared memory (`t=s`).
+/// Returns `error.UnsupportedPlatform` on Windows or non-libc builds.
+pub fn writeRgbaKittyShm(
+    io: std.Io,
+    rgba_pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+) !KittyTransferResult {
+    return writePixelsKittyShm(io, rgba_pixels, pitch, dims, .rgba);
+}
+
+/// Writes strided RGBA32 pixels (`dims`) to a temporary file (`t=t`) in
+/// `/dev/shm`, `/tmp`, or the Windows temp directory.
+pub fn writeRgbaKittyTempFile(
+    io: std.Io,
+    rgba_pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+) !KittyTransferResult {
+    return writePixelsKittyTempFile(io, rgba_pixels, pitch, dims, .rgba);
 }
 
 /// Writes strided RGBA32 pixels (`dims`) to POSIX shared memory (`t=s`) when
@@ -437,16 +502,40 @@ pub fn writeRgbaKittyLocal(
     pitch: usize,
     dims: PositiveDimsU32,
 ) !KittyTransferResult {
-    if (writeRgbaKittyShm(io, rgba_pixels, pitch, dims)) |shm_res| {
-        return shm_res;
-    } else |err| {
-        std.log.debug(
-            "POSIX shm preview unavailable ({s}); falling back to temp file",
-            .{@errorName(err)},
-        );
-    }
+    return writePixelsKittyLocal(io, rgba_pixels, pitch, dims, .rgba);
+}
 
-    return writeRgbaKittyTempFile(io, rgba_pixels, pitch, dims);
+/// Writes strided RGB24 pixels (`dims`) to POSIX shared memory (`t=s`,
+/// `f=24`). Returns `error.UnsupportedPlatform` on Windows or non-libc builds.
+pub fn writeRgb24KittyShm(
+    io: std.Io,
+    rgb_pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+) !KittyTransferResult {
+    return writePixelsKittyShm(io, rgb_pixels, pitch, dims, .rgb);
+}
+
+/// Writes strided RGB24 pixels (`dims`) to a temporary file (`t=t`, `f=24`)
+/// in `/dev/shm`, `/tmp`, or the Windows temp directory.
+pub fn writeRgb24KittyTempFile(
+    io: std.Io,
+    rgb_pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+) !KittyTransferResult {
+    return writePixelsKittyTempFile(io, rgb_pixels, pitch, dims, .rgb);
+}
+
+/// Writes strided RGB24 pixels (`dims`) to POSIX shared memory (`t=s`,
+/// `f=24`) when available, falling back to a temporary file (`t=t`, `f=24`).
+pub fn writeRgb24KittyLocal(
+    io: std.Io,
+    rgb_pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+) !KittyTransferResult {
+    return writePixelsKittyLocal(io, rgb_pixels, pitch, dims, .rgb);
 }
 
 test "writeRgbaKittyTempFile writes strided RGBA32 tightly and cleans up" {
@@ -550,4 +639,36 @@ test "utf16LeToUtf8Bounded converts UTF-16LE and rejects overflow/surrogates" {
         @as(?[]const u8, null),
         utf16LeToUtf8Bounded(&small, &lone_surrogate),
     );
+}
+
+test "writeRgb24KittyTempFile writes tightly packed RGB24 and sets format" {
+    const io = std.testing.io;
+    const w: u32 = 3;
+    const h: u32 = 2;
+    const pitch: usize = 12; // 3 * 3 = 9 bytes + 3 padding bytes per row
+    const px = [_]u8{
+        1,  2,  3,  4,  5,  6,  7,  8,  9,  99, 99, 99,
+        10, 11, 12, 13, 14, 15, 16, 17, 18, 88, 88, 88,
+    };
+    const res = try writeRgb24KittyTempFile(
+        io,
+        &px,
+        pitch,
+        .{ .w = w, .h = h },
+    );
+    defer res.cleanup(io);
+
+    try std.testing.expectEqual(KittyTransferKind.temp_file, res.kind);
+    try std.testing.expectEqual(KittyTransferFormat.rgb, res.format);
+    const data = try std.Io.Dir.cwd().readFileAlloc(
+        io,
+        res.name(),
+        std.testing.allocator,
+        .limited(1024),
+    );
+    defer std.testing.allocator.free(data);
+    try std.testing.expectEqualSlices(u8, &[_]u8{
+        1,  2,  3,  4,  5,  6,  7,  8,  9,
+        10, 11, 12, 13, 14, 15, 16, 17, 18,
+    }, data);
 }

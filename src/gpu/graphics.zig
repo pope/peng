@@ -642,6 +642,8 @@ pub const RenderResources = struct {
     fullscreen_vertex_buffer: sdl.gpu.Buffer,
     unpack_compute_pipeline: LazyPipeline(sdl.gpu.ComputePipeline) =
         .uninitialized,
+    pack_rgb24_compute_pipeline: LazyPipeline(sdl.gpu.ComputePipeline) =
+        .uninitialized,
     png_filter_compute_pipeline: LazyPipeline(sdl.gpu.ComputePipeline) =
         .uninitialized,
     sixel_quant_compute_pipeline: LazyPipeline(sdl.gpu.ComputePipeline) =
@@ -923,6 +925,57 @@ pub const RenderResources = struct {
         return pipe;
     }
 
+    /// Lazily compiles `pack_rgb24.comp` for GPU-side speculative RGBA32 ->
+    /// RGB24 packing and opacity detection on first demand. Latches `.failed`
+    /// to avoid retry churn.
+    pub fn ensurePackRgb24ComputePipeline(
+        self: *RenderResources,
+    ) ?sdl.gpu.ComputePipeline {
+        switch (self.pack_rgb24_compute_pipeline) {
+            .ready => |pipe| return pipe,
+            .failed => return null,
+            .uninitialized => {},
+        }
+
+        const dev = self.device;
+        const shader_formats = dev.getShaderFormats();
+        const comp_code_spv = @embedFile("shaders/pack_rgb24.spv");
+        const comp_code_msl = @embedFile("shaders/pack_rgb24.msl");
+
+        const is_comp_spirv =
+            (shader_formats & sdl.gpu.ShaderFormat.spirv) != 0;
+        const comp_code = if (is_comp_spirv) comp_code_spv else comp_code_msl;
+        const comp_fmt = if (is_comp_spirv)
+            sdl.gpu.ShaderFormat.spirv
+        else
+            sdl.gpu.ShaderFormat.msl;
+        const comp_entry = if (is_comp_spirv) "main" else "main0";
+
+        const comp_pipeline_info = sdl.gpu.ComputePipelineCreateInfo{
+            .code_size = comp_code.len,
+            .code = comp_code.ptr,
+            .entrypoint = comp_entry,
+            .format = comp_fmt,
+            .num_readonly_storage_textures = 1,
+            .num_readwrite_storage_buffers = 1,
+            .num_uniform_buffers = 1,
+            .threadcount_x = 256,
+            .threadcount_y = 1,
+            .threadcount_z = 1,
+        };
+        const pipe = dev.createComputePipeline(&comp_pipeline_info) orelse {
+            std.log.warn(
+                "Failed to create pack_rgb24 compute pipeline " ++
+                    "(will fallback to CPU): {s}",
+                .{sdl.getError()},
+            );
+            self.pack_rgb24_compute_pipeline = .failed;
+            return null;
+        };
+        self.pack_rgb24_compute_pipeline = .{ .ready = pipe };
+        return pipe;
+    }
+
     /// Lazily compiles `sixel_quant.comp` for GPU-side Sixel Bayer dithering
     /// and 5-bit RGB key packing on first demand. Latches `.failed` to avoid
     /// retry churn.
@@ -1176,6 +1229,9 @@ pub const RenderResources = struct {
         self.device.releasePipeline(self.glyph_pipeline);
         self.device.releasePipeline(self.sdf_pipeline);
         if (self.unpack_compute_pipeline.get()) |pipe| {
+            self.device.releaseComputePipeline(pipe);
+        }
+        if (self.pack_rgb24_compute_pipeline.get()) |pipe| {
             self.device.releaseComputePipeline(pipe);
         }
         if (self.png_filter_compute_pipeline.get()) |pipe| {
