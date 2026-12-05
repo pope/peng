@@ -12,6 +12,7 @@ const geom = @import("geom");
 const halfblocks = @import("halfblocks.zig");
 const iterm2 = @import("iterm2.zig");
 const kitty = @import("kitty.zig");
+const parallel_mod = @import("parallel.zig");
 const sixel = @import("sixel.zig");
 const std = @import("std");
 
@@ -32,6 +33,7 @@ pub const isRgbaOpaque = fast_png.isRgbaOpaque;
 pub const KittyMedium = kitty.KittyMedium;
 pub const KittyTransferMode = detect.KittyTransferMode;
 pub const packRgbaToRgb24 = fast_png.packRgbaToRgb24;
+pub const parallel = parallel_mod;
 pub const PngZlibBackend = fast_png.PngZlibBackend;
 pub const PreviewSize = detect.PreviewSize;
 pub const Protocol = detect.Protocol;
@@ -435,5 +437,6 @@ test {
     _ = halfblocks;
     _ = iterm2;
     _ = kitty;
+    _ = parallel_mod;
     _ = sixel;
 }

@@ -4,6 +4,7 @@
 //! `@Vector(16, u8)` iteration using `@shuffle` and branchless range offsets,
 //! delegating the trailing `< 12`-byte tail to `std.base64.standard.Encoder`.
 
+const parallel = @import("parallel.zig");
 const std = @import("std");
 
 const Vec12 = @Vector(12, u8);
@@ -122,6 +123,63 @@ pub fn encode(noalias dest: []u8, noalias source: []const u8) []const u8 {
     return dest[0..out_len];
 }
 
+/// Minimum 3-byte triplet count (`48 KiB` raw -> `64 KiB` base64) per worker
+/// before `encodeParallel` fans out across `std.Io.Group`.
+const parallel_min_triplets: usize = 16_384;
+
+/// Encodes `source` into non-overlapping `dest` using RFC 4648 standard base64
+/// with `=` padding, fanning 3-byte triplet slabs out across CPU cores via
+/// `parallel.parallelRanges` when `source.len >= 48 KiB`. Asserts
+/// `dest.len >= calcSize(source.len)` and returns
+/// `dest[0..calcSize(source.len)]`.
+pub fn encodeParallel(
+    io: std.Io,
+    noalias dest: []u8,
+    noalias source: []const u8,
+) []const u8 {
+    const out_len = calcSize(source.len);
+    std.debug.assert(dest.len >= out_len);
+
+    const full_triplets = source.len / 3;
+    if (full_triplets <= parallel_min_triplets) {
+        return encode(dest, source);
+    }
+
+    const Ctx = struct {
+        dst: []u8,
+        src: []const u8,
+
+        fn work(
+            self: @This(),
+            _: usize,
+            start_triplet: usize,
+            end_triplet: usize,
+        ) void {
+            const src_slice = self.src[start_triplet * 3 .. end_triplet * 3];
+            const dst_slice = self.dst[start_triplet * 4 .. end_triplet * 4];
+            _ = encode(dst_slice, src_slice);
+        }
+    };
+
+    parallel.parallelRanges(
+        io,
+        full_triplets,
+        parallel_min_triplets,
+        parallel.workerCount(),
+        Ctx{ .dst = dest, .src = source },
+        Ctx.work,
+    );
+
+    const tail_in = full_triplets * 3;
+    if (tail_in < source.len) {
+        _ = std.base64.standard.Encoder.encode(
+            dest[full_triplets * 4 ..],
+            source[tail_in..],
+        );
+    }
+    return dest[0..out_len];
+}
+
 test "encode matches std.base64.standard across lengths 0..128" {
     var src_buf: [128]u8 = undefined;
     for (&src_buf, 0..) |*b, i| {
@@ -166,4 +224,29 @@ test "encode matches std.base64.standard on 3072-byte Kitty chunk" {
     const got = encode(&got_buf, &src);
     const exp = std.base64.standard.Encoder.encode(&exp_buf, &src);
     try std.testing.expectEqualStrings(exp, got);
+}
+
+test "encodeParallel matches encode across multi-worker buffers and tails" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    // Test lengths above parallel_min_triplets * 3 with mod-3 tails 0, 1, 2.
+    inline for (.{ 0, 1, 2 }) |tail| {
+        const len: usize = parallel_min_triplets * 3 * 3 + 37 * 3 + tail;
+        const src = try allocator.alloc(u8, len);
+        defer allocator.free(src);
+        for (src, 0..) |*b, i| {
+            b.* = @truncate((i *% 131) ^ (i >> 5));
+        }
+
+        const out_len = calcSize(len);
+        const got_buf = try allocator.alloc(u8, out_len);
+        defer allocator.free(got_buf);
+        const exp_buf = try allocator.alloc(u8, out_len);
+        defer allocator.free(exp_buf);
+
+        const got = encodeParallel(io, got_buf, src);
+        const exp = encode(exp_buf, src);
+        try std.testing.expectEqualStrings(exp, got);
+    }
 }

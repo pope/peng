@@ -1384,6 +1384,7 @@ fn resolveKittyTransfer(
 
 fn transmitVaxisKittyPng(
     frame_allocator: std.mem.Allocator,
+    io: std.Io,
     vx: *vaxis.Vaxis,
     tty_writer: *std.Io.Writer,
     readback: MappedReadback,
@@ -1397,12 +1398,13 @@ fn transmitVaxisKittyPng(
         termgfx.base64.calcSize(png.len),
     );
     defer frame_allocator.free(b64);
-    const encoded = termgfx.base64.encode(b64, png);
+    const encoded = termgfx.base64.encodeParallel(io, b64, png);
     return vx.transmitPreEncodedImage(tty_writer, encoded, w_u16, h_u16, .png);
 }
 
 fn transmitVaxisKittyRaw(
     frame_allocator: std.mem.Allocator,
+    io: std.Io,
     vx: *vaxis.Vaxis,
     tty_writer: *std.Io.Writer,
     readback: MappedReadback,
@@ -1440,7 +1442,7 @@ fn transmitVaxisKittyRaw(
             termgfx.base64.calcSize(rgb.len),
         );
         defer frame_allocator.free(b64);
-        const encoded = termgfx.base64.encode(b64, rgb);
+        const encoded = termgfx.base64.encodeParallel(io, b64, rgb);
         return vx.transmitPreEncodedImage(
             tty_writer,
             encoded,
@@ -1458,7 +1460,7 @@ fn transmitVaxisKittyRaw(
     );
     defer frame_allocator.free(b64);
     const encoded = if (readback.pitch == row_bytes)
-        termgfx.base64.encode(b64, readback.pixels[0..total_bytes])
+        termgfx.base64.encodeParallel(io, b64, readback.pixels[0..total_bytes])
     else blk: {
         const packed_rgba = try frame_allocator.alloc(u8, total_bytes);
         defer frame_allocator.free(packed_rgba);
@@ -1470,7 +1472,7 @@ fn transmitVaxisKittyRaw(
                 readback.pixels[src_start .. src_start + row_bytes],
             );
         }
-        break :blk termgfx.base64.encode(b64, packed_rgba);
+        break :blk termgfx.base64.encodeParallel(io, b64, packed_rgba);
     };
     return vx.transmitPreEncodedImage(tty_writer, encoded, w_u16, h_u16, .rgba);
 }
@@ -1626,6 +1628,7 @@ fn transmitFrame(
                 const new_img: vaxis.Image = switch (eff_transfer) {
                     .direct_rgba => try transmitVaxisKittyRaw(
                         frame_allocator,
+                        io,
                         vx,
                         tty_writer,
                         readback,
@@ -1634,6 +1637,7 @@ fn transmitFrame(
                     ),
                     .direct => try transmitVaxisKittyPng(
                         frame_allocator,
+                        io,
                         vx,
                         tty_writer,
                         readback,
@@ -1681,6 +1685,7 @@ fn transmitFrame(
                         if (target.is_remote) {
                             break :blk try transmitVaxisKittyPng(
                                 frame_allocator,
+                                io,
                                 vx,
                                 tty_writer,
                                 readback,
@@ -1716,6 +1721,7 @@ fn transmitFrame(
                             break :blk switch (compress) {
                                 .never => try transmitVaxisKittyRaw(
                                     frame_allocator,
+                                    io,
                                     vx,
                                     tty_writer,
                                     readback,
@@ -1724,6 +1730,7 @@ fn transmitFrame(
                                 ),
                                 .auto, .always => try transmitVaxisKittyPng(
                                     frame_allocator,
+                                    io,
                                     vx,
                                     tty_writer,
                                     readback,
