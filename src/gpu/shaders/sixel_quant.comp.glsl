@@ -44,8 +44,8 @@ params;
 //   row 3: ( 10, -1,   7, -4) -> 0xFC07FF0A
 int bayerOffset(uint x, uint y) {
     uint row = ((y & 2u) != 0u)
-        ? (((y & 1u) != 0u) ? 0xFC07FF0Au : 0x01F604F9u)
-        : (((y & 1u) != 0u) ? 0xFD09FA06u : 0x03F700F4u);
+                   ? (((y & 1u) != 0u) ? 0xFC07FF0Au : 0x01F604F9u)
+                   : (((y & 1u) != 0u) ? 0xFD09FA06u : 0x03F700F4u);
     return bitfieldExtract(int(row), int((x & 3u) << 3u), 8);
 }
 

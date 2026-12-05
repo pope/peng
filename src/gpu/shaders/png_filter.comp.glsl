@@ -22,8 +22,7 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, rgba8) readonly uniform image2D srcImage;
 
-layout(std430, set = OUT_BUF_SET,
-       binding = OUT_BUF_BINDING) buffer OutBuffer {
+layout(std430, set = OUT_BUF_SET, binding = OUT_BUF_BINDING) buffer OutBuffer {
     uint data[];
 }
 out_buf;
@@ -116,9 +115,8 @@ void main() {
                     } else {
                         left_px = (x > 0u) ? loadPx(x - 1u, y) : 0u;
                         if (params.filter_type == 4u) {
-                            ul_px = (x > 0u && y > 0u)
-                                ? loadPx(x - 1u, y - 1u)
-                                : 0u;
+                            ul_px = (x > 0u && y > 0u) ? loadPx(x - 1u, y - 1u)
+                                                       : 0u;
                         }
                     }
                     cached_x = x;
