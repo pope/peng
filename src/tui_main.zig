@@ -1501,16 +1501,17 @@ fn wantsGpuPngFilter(
     compress: CompressionMode,
 ) ?PngFilterType {
     const compressed = compress.isCompressed(target.is_remote);
-    const filter: PngFilterType = if (compressed) .paeth else .sub;
+    // On the GPU, Paeth is virtually the same speed as Sub while producing
+    // 5-12% smaller PNGs, so use Paeth for all GPU-filtered PNGs.
     return switch (target.protocol) {
         .kitty => switch (resolveKittyTransfer(target, compress)) {
-            .direct => filter,
-            .auto => if (target.is_remote) filter else null,
+            .direct => .paeth,
+            .auto => if (target.is_remote) .paeth else null,
             .direct_rgba, .shm, .temp_file => null,
         },
         // Local/uncompressed iTerm2 always encodes PNG; compressed/SSH iTerm2
         // prefers JPEG for opaque photos and falls back to PNG only on alpha.
-        .iterm2 => if (!compressed) filter else null,
+        .iterm2 => if (!compressed) .paeth else null,
         .sixel, .halfblocks => null,
     };
 }
@@ -2612,10 +2613,7 @@ fn protocolDisplayLabel(
         .kitty => switch (resolveKittyTransfer(target, compress)) {
             .shm => "Kitty (shm)",
             .temp_file => "Kitty (temp)",
-            .direct => if (compressed)
-                "Kitty (PNG Paeth)"
-            else
-                "Kitty (PNG Sub)",
+            .direct => "Kitty (PNG Paeth)",
             .direct_rgba => "Kitty (direct raw)",
             .auto => switch (target.transport) {
                 .direct => if (target.is_remote)
@@ -2634,7 +2632,7 @@ fn protocolDisplayLabel(
         .iterm2 => if (compressed)
             "iTerm2 (JPEG)"
         else
-            "iTerm2 (PNG Sub)",
+            "iTerm2 (PNG Paeth)",
         .halfblocks => "Halfblocks (SIMD)",
     };
 }
