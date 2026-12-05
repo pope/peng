@@ -35,6 +35,8 @@ pub const TextureType = enum(c_int) {
 pub const TextureUsage = struct {
     pub const sampler: u32 = c.SDL_GPU_TEXTUREUSAGE_SAMPLER;
     pub const color_target: u32 = c.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    pub const compute_storage_read: u32 =
+        c.SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ;
     pub const compute_storage_write: u32 =
         c.SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE;
 };
@@ -44,6 +46,8 @@ pub const BufferUsage = struct {
     pub const vertex: u32 = c.SDL_GPU_BUFFERUSAGE_VERTEX;
     pub const compute_storage_read: u32 =
         c.SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ;
+    pub const compute_storage_write: u32 =
+        c.SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
 };
 
 pub const SampleCount = enum(c_int) {
@@ -277,13 +281,21 @@ pub const ComputePipelineCreateInfo = struct {
     entrypoint: [:0]const u8,
     format: u32,
     num_samplers: u32 = 0,
+    num_readonly_storage_textures: u32 = 0,
     num_readonly_storage_buffers: u32 = 0,
     num_readwrite_storage_textures: u32 = 0,
+    num_readwrite_storage_buffers: u32 = 0,
     num_uniform_buffers: u32 = 0,
     threadcount_x: u32 = 16,
     threadcount_y: u32 = 16,
     threadcount_z: u32 = 1,
     props: u32 = 0,
+};
+
+/// Binding descriptor for a read-write storage buffer in compute passes.
+pub const StorageBufferReadWriteBinding = struct {
+    buffer: Buffer,
+    cycle: bool = false,
 };
 
 /// Binding descriptor for a read-write storage texture in compute passes.
@@ -593,6 +605,24 @@ pub const CopyPass = struct {
         c.SDL_DownloadFromGPUTexture(self.ptr, &c_src, &c_dst);
     }
 
+    /// Copies data from a GPU buffer region into a destination transfer buffer.
+    pub fn downloadFromBuffer(
+        self: CopyPass,
+        source: *const BufferRegion,
+        destination: *const TransferBufferLocation,
+    ) void {
+        const c_src = c.SDL_GPUBufferRegion{
+            .buffer = source.buffer.ptr,
+            .offset = source.offset,
+            .size = source.size,
+        };
+        const c_dst = c.SDL_GPUTransferBufferLocation{
+            .transfer_buffer = destination.transfer_buffer.ptr,
+            .offset = destination.offset,
+        };
+        c.SDL_DownloadFromGPUBuffer(self.ptr, &c_src, &c_dst);
+    }
+
     /// Concludes recording commands for this copy pass.
     pub fn end(self: CopyPass) void {
         c.SDL_EndGPUCopyPass(self.ptr);
@@ -606,6 +636,26 @@ pub const ComputePass = struct {
     /// Binds a compiled compute pipeline for subsequent dispatch commands.
     pub fn bindPipeline(self: ComputePass, pipeline: ComputePipeline) void {
         c.SDL_BindGPUComputePipeline(self.ptr, pipeline.ptr);
+    }
+
+    /// Binds read-only storage textures starting at the specified binding slot.
+    pub fn bindStorageTextures(
+        self: ComputePass,
+        first_slot: u32,
+        textures: []const Texture,
+    ) void {
+        // Stack array avoids per-dispatch allocation; clamped to max 4 slots.
+        var c_texs: [4]*c.SDL_GPUTexture = undefined;
+        const count = @min(textures.len, 4);
+        for (0..count) |i| {
+            c_texs[i] = textures[i].ptr;
+        }
+        c.SDL_BindGPUComputeStorageTextures(
+            self.ptr,
+            first_slot,
+            &c_texs,
+            @intCast(count),
+        );
     }
 
     /// Binds read-only storage buffers starting at the specified binding slot.
@@ -720,12 +770,13 @@ pub const CommandBuffer = struct {
     }
 
     /// Begins recording commands for a compute pass with optional read-write
-    /// storage texture bindings.
+    /// storage texture and buffer bindings.
     pub fn beginComputePass(
         self: CommandBuffer,
         storage_textures: ?[]const StorageTextureReadWriteBinding,
+        storage_buffers: ?[]const StorageBufferReadWriteBinding,
     ) ?ComputePass {
-        // Stack array avoids per-pass allocation; size matches compute binding
+        // Stack arrays avoid per-pass allocation; sizes match compute binding
         // limits (4 slots), asserted below.
         var c_storage_tex: [4]c.SDL_GPUStorageTextureReadWriteBinding =
             undefined;
@@ -747,12 +798,30 @@ pub const CommandBuffer = struct {
             }
         }
 
+        var c_storage_buf: [4]c.SDL_GPUStorageBufferReadWriteBinding =
+            undefined;
+        var buf_count: u32 = 0;
+        if (storage_buffers) |sbufs| {
+            buf_count = @intCast(sbufs.len);
+            std.debug.assert(buf_count <= 4);
+            for (0..buf_count) |i| {
+                const b = sbufs[i];
+                c_storage_buf[i] = .{
+                    .buffer = b.buffer.ptr,
+                    .cycle = b.cycle,
+                    .padding1 = 0,
+                    .padding2 = 0,
+                    .padding3 = 0,
+                };
+            }
+        }
+
         const raw = c.SDL_BeginGPUComputePass(
             self.ptr,
             if (tex_count > 0) &c_storage_tex else null,
             tex_count,
-            null,
-            0,
+            if (buf_count > 0) &c_storage_buf else null,
+            buf_count,
         );
         return if (raw) |r| .{ .ptr = r } else null;
     }
@@ -934,17 +1003,19 @@ pub const Device = struct {
         self: Device,
         info: *const ComputePipelineCreateInfo,
     ) ?ComputePipeline {
+        const ro_tex_count = info.num_readonly_storage_textures;
         const rw_tex_count = info.num_readwrite_storage_textures;
+        const rw_buf_count = info.num_readwrite_storage_buffers;
         const c_info = c.SDL_GPUComputePipelineCreateInfo{
             .code_size = info.code_size,
             .code = info.code,
             .entrypoint = info.entrypoint.ptr,
             .format = info.format,
             .num_samplers = info.num_samplers,
-            .num_readonly_storage_textures = 0,
+            .num_readonly_storage_textures = ro_tex_count,
             .num_readonly_storage_buffers = info.num_readonly_storage_buffers,
             .num_readwrite_storage_textures = rw_tex_count,
-            .num_readwrite_storage_buffers = 0,
+            .num_readwrite_storage_buffers = rw_buf_count,
             .num_uniform_buffers = info.num_uniform_buffers,
             .threadcount_x = info.threadcount_x,
             .threadcount_y = info.threadcount_y,

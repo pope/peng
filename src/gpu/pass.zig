@@ -18,6 +18,8 @@ const BlurResources = graphics.BlurResources;
 const BlurUniforms = graphics.BlurUniforms;
 const downloadTexture = graphics.downloadTexture;
 const DpiScale = geom.DpiScale;
+const FilteredPngReadback = graphics.FilteredPngReadback;
+const filterAndDownloadTexture = graphics.filterAndDownloadTexture;
 const FontSizePage = text_cache.FontSizePage;
 const GlyphCacheKey = text_cache.GlyphCacheKey;
 const GlyphCacheValue = text_cache.GlyphCacheValue;
@@ -25,6 +27,7 @@ const ImageUniforms = render_image.ImageUniforms;
 const MappedReadback = graphics.MappedReadback;
 const MaterialType = render_image.MaterialType;
 const PhysicalDims = geom.PhysicalDims;
+const PngFilterType = graphics.PngFilterType;
 const PositiveDimsU32 = geom.PositiveDimsU32;
 const ReadbackRegion = graphics.ReadbackRegion;
 const Rect = geom.Rect;
@@ -80,6 +83,14 @@ pub const OffscreenFrameResult = struct {
     timings: PassTimings,
 };
 
+/// Result of a GPU-filtered PNG readback pass executed via
+/// `executeOffscreenPngFilterReadback`. Caller must call `readback.deinit()`
+/// before reusing `gpu_res.download_buffer` on a subsequent frame.
+pub const OffscreenPngFilterResult = struct {
+    readback: FilteredPngReadback,
+    timings: PassTimings,
+};
+
 const FrameCapture = union(enum) {
     none,
     png_file: [:0]const u8,
@@ -87,11 +98,17 @@ const FrameCapture = union(enum) {
         out: *?MappedReadback,
         region: ?ReadbackRegion = null,
     },
+    png_filter: struct {
+        out: *?FilteredPngReadback,
+        region: ?ReadbackRegion = null,
+        filter: PngFilterType,
+        prefer_rgba: bool = false,
+    },
 
     fn isRequested(self: FrameCapture) bool {
         return switch (self) {
             .none => false,
-            .png_file, .readback => true,
+            .png_file, .readback, .png_filter => true,
         };
     }
 };
@@ -1130,6 +1147,58 @@ pub fn executeOffscreenReadback(
     };
 }
 
+/// Renders a headless offscreen frame at `phys_dims`, runs `png_filter.comp`
+/// over `readback_region` (or the full target), and downloads pre-filtered PNG
+/// scanlines directly into memory. Caller owns the returned `readback` mapping
+/// and must call `result.readback.deinit()` before rendering another readback
+/// frame.
+pub fn executeOffscreenPngFilterReadback(
+    gpu_res: *RenderResources,
+    view_params: ViewportParams,
+    gpa_allocator: std.mem.Allocator,
+    frame_allocator: std.mem.Allocator,
+    phys_dims: PhysicalDims,
+    scale: DpiScale,
+    readback_region: ?ReadbackRegion,
+    filter: PngFilterType,
+    prefer_rgba: bool,
+    context: anytype,
+    comptime build_packet_fn: fn (
+        ctx: @TypeOf(context),
+        build_ctx: PacketBuildContext,
+    ) anyerror!RenderPacket,
+) !OffscreenPngFilterResult {
+    if (gpu_res.ensurePngFilterComputePipeline() == null) {
+        return error.ComputePipelineUnavailable;
+    }
+    var readback: ?FilteredPngReadback = null;
+    errdefer if (readback) |rb| rb.deinit();
+    const timings = try executeFrameImpl(
+        gpu_res,
+        view_params,
+        gpa_allocator,
+        frame_allocator,
+        .{
+            .target = .{ .headless = phys_dims },
+            .scale = scale,
+        },
+        .{
+            .png_filter = .{
+                .out = &readback,
+                .region = readback_region,
+                .filter = filter,
+                .prefer_rgba = prefer_rgba,
+            },
+        },
+        context,
+        build_packet_fn,
+    );
+    return .{
+        .readback = readback orelse return error.OffscreenReadbackUnavailable,
+        .timings = timings,
+    };
+}
+
 fn executeFrameImpl(
     gpu_res: *RenderResources,
     view_params: ViewportParams,
@@ -1262,7 +1331,12 @@ fn executeFrameImpl(
         const batch_count = packet.batches.items.len;
 
         const clear_color: sdl.gpu.FColor = switch (capture) {
-            .readback => .{ .r = 0.0, .g = 0.0, .b = 0.0, .a = 0.0 },
+            .readback, .png_filter => .{
+                .r = 0.0,
+                .g = 0.0,
+                .b = 0.0,
+                .a = 0.0,
+            },
             .none, .png_file => .{ .r = 0.0, .g = 0.0, .b = 0.0, .a = 1.0 },
         };
 
@@ -1309,6 +1383,18 @@ fn executeFrameImpl(
                     target_dims,
                     target_format,
                     rb.region,
+                );
+            },
+            .png_filter => |pf| {
+                cmd_buf_submitted = true;
+                pf.out.* = try filterAndDownloadTexture(
+                    gpu_res,
+                    cmd_buf,
+                    tex,
+                    target_dims,
+                    pf.region,
+                    pf.filter,
+                    pf.prefer_rgba,
                 );
             },
             .none => if (is_headless) {
@@ -1781,4 +1867,98 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
             Builder.build,
         ),
     );
+
+    // GPU PNG filter on semi-transparent blue (alpha=128): speculative RGB24
+    // detects transparency and automatically falls back to RGBA32.
+    {
+        const f_res = try executeOffscreenPngFilterReadback(
+            &gpu_res,
+            .{},
+            allocator,
+            frame_arena.allocator(),
+            .{ .w = 4.0, .h = 4.0 },
+            .{},
+            .{ .x = 0, .y = 0, .w = 2, .h = 2 },
+            .paeth,
+            false,
+            {},
+            Builder.build,
+        );
+        defer f_res.readback.deinit();
+
+        try std.testing.expect(!f_res.readback.opaque_rgb24);
+        try std.testing.expectEqual(@as(u32, 2), f_res.readback.dims.w);
+        try std.testing.expectEqual(@as(u32, 2), f_res.readback.dims.h);
+        // Row 0: [4, 0,0,255,128, 0,0,0,0] (Paeth on constant row -> deltas 0)
+        // Row 1: [4, 0,0,0,0, 0,0,0,0]     (Paeth pred == up == cur -> all 0)
+        const expected = [_]u8{
+            4, 0, 0, 255, 128, 0, 0, 0, 0,
+            4, 0, 0, 0,   0,   0, 0, 0, 0,
+        };
+        try std.testing.expectEqualSlices(
+            u8,
+            &expected,
+            f_res.readback.filtered,
+        );
+    }
+
+    // GPU PNG filter on fully opaque quad: stays on 3-byte RGB24 path.
+    const OpaqueBuilder = struct {
+        fn build(
+            _: void,
+            build_ctx: PacketBuildContext,
+        ) !RenderPacket {
+            var packet: RenderPacket = .{};
+            errdefer packet.deinit(build_ctx.frame_allocator);
+            // Opaque red (R=255, G=0, B=0, A=255) in 0xAABBGGRR.
+            const red: u32 = 0xFF0000FF;
+            const verts = [_]Vertex{
+                .{ .x = -1.0, .y = -1.0, .u = 0.0, .v = 1.0, .color = red },
+                .{ .x = 1.0, .y = -1.0, .u = 1.0, .v = 1.0, .color = red },
+                .{ .x = 1.0, .y = 1.0, .u = 1.0, .v = 0.0, .color = red },
+                .{ .x = -1.0, .y = -1.0, .u = 0.0, .v = 1.0, .color = red },
+                .{ .x = 1.0, .y = 1.0, .u = 1.0, .v = 0.0, .color = red },
+                .{ .x = -1.0, .y = 1.0, .u = 0.0, .v = 0.0, .color = red },
+            };
+            try packet.vertices.appendSlice(build_ctx.frame_allocator, &verts);
+            try addBatch(
+                &packet.batches,
+                build_ctx.frame_allocator,
+                0,
+                verts.len,
+                build_ctx.gpu_res.white_texture,
+                .ui_element,
+                null,
+            );
+            return packet;
+        }
+    };
+    {
+        const f_res = try executeOffscreenPngFilterReadback(
+            &gpu_res,
+            .{},
+            allocator,
+            frame_arena.allocator(),
+            .{ .w = 4.0, .h = 4.0 },
+            .{},
+            .{ .x = 1, .y = 1, .w = 2, .h = 2 },
+            .sub,
+            false,
+            {},
+            OpaqueBuilder.build,
+        );
+        defer f_res.readback.deinit();
+
+        try std.testing.expect(f_res.readback.opaque_rgb24);
+        // Row 0: [1, 255,0,0, 0,0,0]; Row 1: [1, 255,0,0, 0,0,0]
+        const expected = [_]u8{
+            1, 255, 0, 0, 0, 0, 0,
+            1, 255, 0, 0, 0, 0, 0,
+        };
+        try std.testing.expectEqualSlices(
+            u8,
+            &expected,
+            f_res.readback.filtered,
+        );
+    }
 }

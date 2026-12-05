@@ -597,6 +597,41 @@ pub fn encodeFastPngParallelAlloc(
         FilterCtx.work,
     );
 
+    return encodeFilteredPngParallelAlloc(
+        allocator,
+        io,
+        filtered_buf,
+        dims,
+        opaque_rgb24,
+        mode,
+        backend,
+    );
+}
+
+/// Encodes already-filtered PNG scanlines (`(1 + dims.w * bpp) * dims.h` bytes,
+/// e.g. produced by a GPU compute shader) into a complete PNG file using
+/// parallel `std.compress.flate` strips (or `backend.compress_zlib` when
+/// `num_w <= 2` in `.level_1` mode). Caller owns the returned slice.
+pub fn encodeFilteredPngParallelAlloc(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    filtered_buf: []const u8,
+    dims: PositiveDimsU32,
+    opaque_rgb24: bool,
+    mode: FastPngMode,
+    backend: ?PngZlibBackend,
+) ![]u8 {
+    if (dims.w == 0 or dims.h == 0) return error.InvalidDimensions;
+    const w: usize = @intCast(dims.w);
+    const h: usize = @intCast(dims.h);
+    const dst_bpp: usize = if (opaque_rgb24) 3 else 4;
+    const filtered_row_len = 1 + (std.math.mul(usize, w, dst_bpp) catch
+        return error.DimensionsTooLarge);
+    const total_filtered = std.math.mul(usize, filtered_row_len, h) catch
+        return error.DimensionsTooLarge;
+    if (filtered_buf.len != total_filtered) return error.InvalidFilteredSize;
+
+    const max_w = parallel.workerCount();
     const crc_fn = if (backend) |b| b.crc32_chunk else defaultCrc32Chunk;
     const min_strip_bytes: usize = 64 * 1024;
     const num_w = if (total_filtered <= min_strip_bytes or max_w <= 1)

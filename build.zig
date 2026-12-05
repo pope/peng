@@ -805,6 +805,11 @@ fn setupShaderCompilation(b: *std.Build) *std.Build.Step {
             .src_name = "unpack_rgb.comp.glsl",
             .out_name = "unpack_rgb",
         },
+        .{
+            .stage = "comp",
+            .src_name = "png_filter.comp.glsl",
+            .out_name = "png_filter",
+        },
     };
 
     for (shader_defs) |def| {

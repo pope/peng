@@ -28,6 +28,8 @@ pub const encodeFastPngAlloc = fast_png.encodeFastPngAlloc;
 pub const encodeFastPngParallelAlloc = fast_png.encodeFastPngParallelAlloc;
 pub const encodeFastPngWithBackendAlloc =
     fast_png.encodeFastPngWithBackendAlloc;
+pub const encodeFilteredPngParallelAlloc =
+    fast_png.encodeFilteredPngParallelAlloc;
 pub const FastPngMode = fast_png.FastPngMode;
 pub const HalfblockColor = halfblocks.ColorState;
 pub const HalfblockRgb = halfblocks.Rgb;

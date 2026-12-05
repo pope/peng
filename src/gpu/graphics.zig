@@ -588,7 +588,8 @@ pub const OffscreenTarget = union(enum) {
         const tex = dev.createTexture(&sdl.gpu.TextureCreateInfo{
             .type = .type_2d,
             .format = format,
-            .usage = sdl.gpu.TextureUsage.color_target,
+            .usage = sdl.gpu.TextureUsage.color_target |
+                sdl.gpu.TextureUsage.compute_storage_read,
             .width = dims.w,
             .height = dims.h,
             .layer_count_or_depth = 1,
@@ -634,6 +635,28 @@ pub const ReadbackRegion = struct {
     h: u32,
 };
 
+/// PNG scanline filter type executed by `png_filter.comp.glsl`.
+pub const PngFilterType = enum(u32) {
+    sub = 1,
+    paeth = 4,
+};
+
+/// Mapped CPU-readable view of GPU-filtered PNG scanlines borrowing the
+/// caller's `sdl.gpu.TransferBuffer`. Call `deinit` to unmap before issuing
+/// another readback on the same buffer or releasing it.
+pub const FilteredPngReadback = struct {
+    device: sdl.gpu.Device,
+    transfer_buf: sdl.gpu.TransferBuffer,
+    filtered: []u8,
+    dims: PositiveDimsU32,
+    opaque_rgb24: bool,
+
+    /// Unmaps the underlying GPU download transfer buffer.
+    pub fn deinit(self: FilteredPngReadback) void {
+        self.device.unmapTransferBuffer(self.transfer_buf);
+    }
+};
+
 /// Mapped CPU-readable view of a downloaded GPU texture borrowing the caller's
 /// `sdl.gpu.TransferBuffer`. Call `deinit` to unmap before issuing another
 /// `downloadTexture` on the same buffer or releasing it.
@@ -666,15 +689,19 @@ pub const RenderResources = struct {
     fullscreen_vertex_buffer: sdl.gpu.Buffer,
     unpack_compute_pipeline: LazyPipeline(sdl.gpu.ComputePipeline) =
         .uninitialized,
+    png_filter_compute_pipeline: LazyPipeline(sdl.gpu.ComputePipeline) =
+        .uninitialized,
     sampler: sdl.gpu.Sampler,
     white_texture: sdl.gpu.Texture,
 
     // Offscreen blur subsystem (lazily initialized on first blur demand)
     blur: BlurResources = .uninitialized,
 
-    // Reusable headless offscreen render target and GPU->CPU readback buffer
+    // Reusable headless offscreen render target and GPU->CPU readback buffers
     offscreen_target: OffscreenTarget = .unallocated,
     download_buffer: sdl.gpu.RetainedTransferBuffer = .unallocated,
+    png_filter_buffer: sdl.gpu.RetainedBuffer = .unallocated,
+    png_filter_zero_upload: ?sdl.gpu.TransferBuffer = null,
 
     // Persistent double-buffered vertex and transfer staging buffers
     vertex_buffers: [2]sdl.gpu.RetainedBuffer = .{
@@ -891,6 +918,56 @@ pub const RenderResources = struct {
         return pipe;
     }
 
+    /// Lazily compiles `png_filter.comp` for GPU-side PNG row filtering on
+    /// first demand. Latches `.failed` to avoid retry churn.
+    pub fn ensurePngFilterComputePipeline(
+        self: *RenderResources,
+    ) ?sdl.gpu.ComputePipeline {
+        switch (self.png_filter_compute_pipeline) {
+            .ready => |pipe| return pipe,
+            .failed => return null,
+            .uninitialized => {},
+        }
+
+        const dev = self.device;
+        const shader_formats = dev.getShaderFormats();
+        const comp_code_spv = @embedFile("shaders/png_filter.spv");
+        const comp_code_msl = @embedFile("shaders/png_filter.msl");
+
+        const is_comp_spirv =
+            (shader_formats & sdl.gpu.ShaderFormat.spirv) != 0;
+        const comp_code = if (is_comp_spirv) comp_code_spv else comp_code_msl;
+        const comp_fmt = if (is_comp_spirv)
+            sdl.gpu.ShaderFormat.spirv
+        else
+            sdl.gpu.ShaderFormat.msl;
+        const comp_entry = if (is_comp_spirv) "main" else "main0";
+
+        const comp_pipeline_info = sdl.gpu.ComputePipelineCreateInfo{
+            .code_size = comp_code.len,
+            .code = comp_code.ptr,
+            .entrypoint = comp_entry,
+            .format = comp_fmt,
+            .num_readonly_storage_textures = 1,
+            .num_readwrite_storage_buffers = 1,
+            .num_uniform_buffers = 1,
+            .threadcount_x = 256,
+            .threadcount_y = 1,
+            .threadcount_z = 1,
+        };
+        const pipe = dev.createComputePipeline(&comp_pipeline_info) orelse {
+            std.log.warn(
+                "Failed to create png_filter compute pipeline " ++
+                    "(will fallback to CPU): {s}",
+                .{sdl.getError()},
+            );
+            self.png_filter_compute_pipeline = .failed;
+            return null;
+        };
+        self.png_filter_compute_pipeline = .{ .ready = pipe };
+        return pipe;
+    }
+
     /// Snapshots UI vertex/batch counts and live font-atlas metrics for HUD
     /// overlay display.
     pub fn snapshotMetrics(
@@ -1033,6 +1110,19 @@ pub const RenderResources = struct {
                 released = true;
             },
         }
+        switch (self.png_filter_buffer) {
+            .unallocated => {},
+            .allocated => |a| {
+                self.device.releaseBuffer(a.handle);
+                self.png_filter_buffer = .unallocated;
+                released = true;
+            },
+        }
+        if (self.png_filter_zero_upload) |tb| {
+            self.device.releaseTransferBuffer(tb);
+            self.png_filter_zero_upload = null;
+            released = true;
+        }
         for (&self.vertex_buffers) |*slot| {
             switch (slot.*) {
                 .unallocated => {},
@@ -1080,6 +1170,9 @@ pub const RenderResources = struct {
         self.device.releasePipeline(self.glyph_pipeline);
         self.device.releasePipeline(self.sdf_pipeline);
         if (self.unpack_compute_pipeline.get()) |pipe| {
+            self.device.releaseComputePipeline(pipe);
+        }
+        if (self.png_filter_compute_pipeline.get()) |pipe| {
             self.device.releaseComputePipeline(pipe);
         }
         self.device.releaseSampler(self.sampler);
@@ -1757,6 +1850,287 @@ pub fn downloadTexture(
         .pitch = pitch,
         .dims = .{ .w = reg.w, .h = reg.h },
         .format = texture_format,
+    };
+}
+
+fn ensureComputeStorageBuffer(
+    dev: sdl.gpu.Device,
+    slot: *sdl.gpu.RetainedBuffer,
+    required_size: u32,
+) !sdl.gpu.Buffer {
+    switch (slot.*) {
+        .allocated => |a| {
+            if (a.capacity >= required_size) return a.handle;
+            dev.releaseBuffer(a.handle);
+            slot.* = .unallocated;
+        },
+        .unallocated => {},
+    }
+    const buf = dev.createBuffer(&sdl.gpu.BufferCreateInfo{
+        .usage = sdl.gpu.BufferUsage.compute_storage_write,
+        .size = required_size,
+        .props = 0,
+    }) orelse {
+        std.log.err(
+            "Failed to create compute storage buffer: {s}",
+            .{sdl.getError()},
+        );
+        return error.StorageBufferCreationFailed;
+    };
+    slot.* = .{
+        .allocated = .{
+            .handle = buf,
+            .capacity = required_size,
+        },
+    };
+    return buf;
+}
+
+fn ensurePngFilterZeroUpload(
+    dev: sdl.gpu.Device,
+    slot: *?sdl.gpu.TransferBuffer,
+) !sdl.gpu.TransferBuffer {
+    if (slot.*) |tb| return tb;
+    const tb = dev.createTransferBuffer(&sdl.gpu.TransferBufferCreateInfo{
+        .usage = .upload,
+        .size = 4,
+        .props = 0,
+    }) orelse {
+        std.log.err(
+            "Failed to create zero-flag upload buffer: {s}",
+            .{sdl.getError()},
+        );
+        return error.TransferBufferCreationFailed;
+    };
+    errdefer dev.releaseTransferBuffer(tb);
+    const ptr = dev.mapTransferBuffer(tb, false) orelse
+        return error.MapBufferFailed;
+    @memset(ptr[0..4], 0);
+    dev.unmapTransferBuffer(tb);
+    slot.* = tb;
+    return tb;
+}
+
+const PngFilterParams = extern struct {
+    reg_x: u32,
+    reg_y: u32,
+    width: u32,
+    height: u32,
+    bpp: u32,
+    filter_type: u32,
+    row_stride: u32,
+    total_bytes: u32,
+    flag_word: u32,
+    _pad0: u32 = 0,
+    _pad1: u32 = 0,
+    _pad2: u32 = 0,
+};
+
+const PngFilterDispatchResult = struct {
+    transfer_buf: sdl.gpu.TransferBuffer,
+    data_ptr: [*]u8,
+    total_bytes: u32,
+    has_alpha: bool,
+};
+
+fn runPngFilterDispatch(
+    gpu_res: *RenderResources,
+    cmd: sdl.gpu.CommandBuffer,
+    pipe: sdl.gpu.ComputePipeline,
+    texture: sdl.gpu.Texture,
+    reg: ReadbackRegion,
+    filter: PngFilterType,
+    rgb24: bool,
+) !PngFilterDispatchResult {
+    var cmd_consumed = false;
+    errdefer if (!cmd_consumed) {
+        _ = cmd.cancel();
+    };
+
+    const dev = gpu_res.device;
+    const bpp: u32 = if (rgb24) 3 else 4;
+    const pix_row = std.math.mul(u32, reg.w, bpp) catch
+        return error.ReadbackSizeOverflow;
+    const row_stride = std.math.add(u32, pix_row, 1) catch
+        return error.ReadbackSizeOverflow;
+    const total_bytes = std.math.mul(u32, row_stride, reg.h) catch
+        return error.ReadbackSizeOverflow;
+    const padded = std.math.add(u32, total_bytes, 3) catch
+        return error.ReadbackSizeOverflow;
+    const num_words = padded / 4;
+    const total_words = std.math.add(
+        u32,
+        num_words,
+        if (rgb24) 1 else 0,
+    ) catch return error.ReadbackSizeOverflow;
+    const buf_bytes = std.math.mul(u32, total_words, 4) catch
+        return error.ReadbackSizeOverflow;
+
+    const groups_x = std.math.divCeil(u32, num_words, 256) catch
+        return error.ReadbackSizeOverflow;
+
+    const storage_buf = try ensureComputeStorageBuffer(
+        dev,
+        &gpu_res.png_filter_buffer,
+        buf_bytes,
+    );
+    const transfer_buf = try ensureDownloadTransferBuffer(
+        dev,
+        &gpu_res.download_buffer,
+        buf_bytes,
+    );
+
+    if (rgb24) {
+        const zero_tb = try ensurePngFilterZeroUpload(
+            dev,
+            &gpu_res.png_filter_zero_upload,
+        );
+        const zero_copy = cmd.beginCopyPass() orelse
+            return error.CopyPassCreationFailed;
+        zero_copy.uploadToBuffer(
+            &.{ .transfer_buffer = zero_tb, .offset = 0 },
+            &.{
+                .buffer = storage_buf,
+                .offset = num_words * 4,
+                .size = 4,
+            },
+            false,
+        );
+        zero_copy.end();
+    }
+
+    const compute_pass = cmd.beginComputePass(
+        null,
+        &[_]sdl.gpu.StorageBufferReadWriteBinding{
+            .{ .buffer = storage_buf, .cycle = !rgb24 },
+        },
+    ) orelse return error.ComputePassCreationFailed;
+    compute_pass.bindPipeline(pipe);
+    compute_pass.bindStorageTextures(0, &[_]sdl.gpu.Texture{texture});
+    const params = PngFilterParams{
+        .reg_x = reg.x,
+        .reg_y = reg.y,
+        .width = reg.w,
+        .height = reg.h,
+        .bpp = bpp,
+        .filter_type = @backingInt(filter),
+        .row_stride = row_stride,
+        .total_bytes = total_bytes,
+        .flag_word = if (rgb24) num_words else 0xFFFFFFFF,
+    };
+    cmd.pushComputeUniform(0, std.mem.asBytes(&params));
+    compute_pass.dispatch(groups_x, 1, 1);
+    compute_pass.end();
+
+    const copy_pass = cmd.beginCopyPass() orelse
+        return error.CopyPassCreationFailed;
+    copy_pass.downloadFromBuffer(
+        &.{ .buffer = storage_buf, .offset = 0, .size = buf_bytes },
+        &.{ .transfer_buffer = transfer_buf, .offset = 0 },
+    );
+    copy_pass.end();
+
+    cmd_consumed = true;
+    const fence = cmd.submitAndAcquireFence() orelse
+        return error.FenceAcquisitionFailed;
+    defer dev.releaseFence(fence);
+    if (!dev.waitForFence(fence)) return error.FenceWaitFailed;
+
+    const data_ptr = dev.mapTransferBuffer(transfer_buf, false) orelse
+        return error.MapBufferFailed;
+    const has_alpha = if (rgb24) blk: {
+        const flag_bytes = data_ptr[num_words * 4 ..][0..4];
+        break :blk std.mem.readInt(u32, flag_bytes, .little) != 0;
+    } else true;
+
+    return .{
+        .transfer_buf = transfer_buf,
+        .data_ptr = data_ptr,
+        .total_bytes = total_bytes,
+        .has_alpha = has_alpha,
+    };
+}
+
+/// Runs `png_filter.comp` on `texture` (or optional pixel `region` inside it),
+/// downloads the pre-filtered PNG scanlines into `gpu_res.download_buffer`,
+/// and returns a `FilteredPngReadback`. When `prefer_rgba` is `false`, runs
+/// speculative RGB24 (25% smaller readback) with a GPU `has_alpha` check and
+/// automatically retries RGBA32 on the same texture if any pixel has
+/// `alpha < 255`. Consumes `cmd` (submits or cancels on error).
+pub fn filterAndDownloadTexture(
+    gpu_res: *RenderResources,
+    cmd: sdl.gpu.CommandBuffer,
+    texture: sdl.gpu.Texture,
+    dims: PositiveDimsU32,
+    region: ?ReadbackRegion,
+    filter: PngFilterType,
+    prefer_rgba: bool,
+) !FilteredPngReadback {
+    const reg: ReadbackRegion = if (region) |r| blk: {
+        if (r.w == 0 or r.h == 0) {
+            _ = cmd.cancel();
+            return error.InvalidReadbackRegion;
+        }
+        const x1 = std.math.add(u32, r.x, r.w) catch {
+            _ = cmd.cancel();
+            return error.InvalidReadbackRegion;
+        };
+        const y1 = std.math.add(u32, r.y, r.h) catch {
+            _ = cmd.cancel();
+            return error.InvalidReadbackRegion;
+        };
+        if (x1 > dims.w or y1 > dims.h) {
+            _ = cmd.cancel();
+            return error.InvalidReadbackRegion;
+        }
+        break :blk r;
+    } else .{ .x = 0, .y = 0, .w = dims.w, .h = dims.h };
+
+    const pipe = gpu_res.ensurePngFilterComputePipeline() orelse {
+        _ = cmd.cancel();
+        return error.ComputePipelineUnavailable;
+    };
+
+    const dev = gpu_res.device;
+    const first = try runPngFilterDispatch(
+        gpu_res,
+        cmd,
+        pipe,
+        texture,
+        reg,
+        filter,
+        !prefer_rgba,
+    );
+    if (prefer_rgba or !first.has_alpha) {
+        return .{
+            .device = dev,
+            .transfer_buf = first.transfer_buf,
+            .filtered = first.data_ptr[0..first.total_bytes],
+            .dims = .{ .w = reg.w, .h = reg.h },
+            .opaque_rgb24 = !prefer_rgba,
+        };
+    }
+
+    // Transparent pixel detected during speculative RGB24 pass: unmap and
+    // re-filter the already-rendered offscreen texture in RGBA32 mode.
+    dev.unmapTransferBuffer(first.transfer_buf);
+    const cmd2 = dev.acquireCommandBuffer() orelse
+        return error.CommandBufferAcquisitionFailed;
+    const second = try runPngFilterDispatch(
+        gpu_res,
+        cmd2,
+        pipe,
+        texture,
+        reg,
+        filter,
+        false,
+    );
+    return .{
+        .device = dev,
+        .transfer_buf = second.transfer_buf,
+        .filtered = second.data_ptr[0..second.total_bytes],
+        .dims = .{ .w = reg.w, .h = reg.h },
+        .opaque_rgb24 = false,
     };
 }
 

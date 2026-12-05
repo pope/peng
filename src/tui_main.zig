@@ -29,6 +29,7 @@ const LogicalDims = geom.LogicalDims;
 const MappedReadback = gpu.graphics.MappedReadback;
 const PacketBuildContext = gpu.pass.PacketBuildContext;
 const PhysicalDims = geom.PhysicalDims;
+const PngFilterType = gpu.graphics.PngFilterType;
 const PositiveDimsU32 = geom.PositiveDimsU32;
 const PresentFence = tui.fence.PresentFence;
 const Quality = tui.quality.Quality;
@@ -391,6 +392,34 @@ const GpuOffscreenRenderer = struct {
             buildSingleImagePacket,
         );
     }
+
+    fn renderImagePngFilterReadback(
+        self: *GpuOffscreenRenderer,
+        gpa: std.mem.Allocator,
+        frame_allocator: std.mem.Allocator,
+        quad: ImageQuadContext,
+        dims: PositiveDimsU32,
+        readback_region: ?ReadbackRegion,
+        filter: PngFilterType,
+        prefer_rgba: bool,
+    ) !gpu.pass.OffscreenPngFilterResult {
+        return gpu.pass.executeOffscreenPngFilterReadback(
+            &self.resources,
+            quad.view_params,
+            gpa,
+            frame_allocator,
+            .{
+                .w = @floatFromInt(dims.w),
+                .h = @floatFromInt(dims.h),
+            },
+            .{},
+            readback_region,
+            filter,
+            prefer_rgba,
+            quad,
+            buildSingleImagePacket,
+        );
+    }
 };
 
 /// Closed tagged union abstracting offscreen image rendering so a future CPU
@@ -431,6 +460,29 @@ const FrameRenderer = union(enum) {
                 quad,
                 dims,
                 readback_region,
+            ),
+        };
+    }
+
+    fn renderImagePngFilterReadback(
+        self: *FrameRenderer,
+        gpa: std.mem.Allocator,
+        frame_allocator: std.mem.Allocator,
+        quad: ImageQuadContext,
+        dims: PositiveDimsU32,
+        readback_region: ?ReadbackRegion,
+        filter: PngFilterType,
+        prefer_rgba: bool,
+    ) !gpu.pass.OffscreenPngFilterResult {
+        return switch (self.*) {
+            .gpu => |*r| r.renderImagePngFilterReadback(
+                gpa,
+                frame_allocator,
+                quad,
+                dims,
+                readback_region,
+                filter,
+                prefer_rgba,
             ),
         };
     }
@@ -1369,11 +1421,13 @@ fn planGpuReadback(
 }
 
 /// Pure CPU pixel view passed to off-thread terminal protocol encoders (zero
-/// GPU handle fields).
+/// GPU handle fields). When `pre_filtered_opaque` is non-null, `pixels` holds
+/// GPU-filtered PNG scanlines (`(1 + dims.w * bpp) * dims.h` bytes).
 const CpuReadback = struct {
     pixels: []const u8,
     pitch: usize,
     dims: PositiveDimsU32,
+    pre_filtered_opaque: ?bool = null,
 };
 
 fn wrapReadbackSurface(readback: CpuReadback) !sdl.Surface {
@@ -1406,17 +1460,28 @@ fn encodeReadbackPng(
     quality: Quality,
     compressed: bool,
 ) ![]u8 {
-    const is_opaque = termgfx.isRgbaOpaque(
-        readback.pixels,
-        readback.pitch,
-        readback.dims,
-    );
     const mode: termgfx.FastPngMode = if (compressed)
         .level_1
     else switch (quality) {
         .full => .level_1,
         .interactive => .huffman,
     };
+    if (readback.pre_filtered_opaque) |opaque_rgb24| {
+        return termgfx.encodeFilteredPngParallelAlloc(
+            gpa,
+            io,
+            readback.pixels,
+            readback.dims,
+            opaque_rgb24,
+            mode,
+            libdeflate_png_backend,
+        );
+    }
+    const is_opaque = termgfx.isRgbaOpaque(
+        readback.pixels,
+        readback.pitch,
+        readback.dims,
+    );
     const filter: termgfx.PngFilter = if (compressed) .paeth else .sub;
     return termgfx.encodeFastPngParallelAlloc(
         gpa,
@@ -1429,6 +1494,25 @@ fn encodeReadbackPng(
         filter,
         libdeflate_png_backend,
     );
+}
+
+fn wantsGpuPngFilter(
+    target: ResolvedTarget,
+    compress: CompressionMode,
+) ?PngFilterType {
+    const compressed = compress.isCompressed(target.is_remote);
+    const filter: PngFilterType = if (compressed) .paeth else .sub;
+    return switch (target.protocol) {
+        .kitty => switch (resolveKittyTransfer(target, compress)) {
+            .direct => filter,
+            .auto => if (target.is_remote) filter else null,
+            .direct_rgba, .shm, .temp_file => null,
+        },
+        // Local/uncompressed iTerm2 always encodes PNG; compressed/SSH iTerm2
+        // prefers JPEG for opaque photos and falls back to PNG only on alpha.
+        .iterm2 => if (!compressed) filter else null,
+        .sixel, .halfblocks => null,
+    };
 }
 
 fn resolveKittyTransfer(
@@ -1593,6 +1677,23 @@ fn encodeReadbackIterm2(
     quality: Quality,
     use_jpeg: bool,
 ) ![]u8 {
+    const mode: termgfx.FastPngMode = if (use_jpeg)
+        .level_1
+    else switch (quality) {
+        .full => .level_1,
+        .interactive => .huffman,
+    };
+    if (readback.pre_filtered_opaque) |opaque_rgb24| {
+        return termgfx.encodeFilteredPngParallelAlloc(
+            gpa,
+            io,
+            readback.pixels,
+            readback.dims,
+            opaque_rgb24,
+            mode,
+            libdeflate_png_backend,
+        );
+    }
     const is_opaque = termgfx.isRgbaOpaque(
         readback.pixels,
         readback.pitch,
@@ -1609,12 +1710,6 @@ fn encodeReadbackIterm2(
             return jpeg;
         }
     }
-    const mode: termgfx.FastPngMode = if (use_jpeg)
-        .level_1
-    else switch (quality) {
-        .full => .level_1,
-        .interactive => .huffman,
-    };
     const filter: termgfx.PngFilter = if (use_jpeg) .paeth else .sub;
     return termgfx.encodeFastPngParallelAlloc(
         gpa,
@@ -1680,6 +1775,7 @@ const EncodeJob = struct {
     pixels_len: usize,
     pitch: u32,
     dims: PositiveDimsU32,
+    pre_filtered_opaque: ?bool = null,
     crop: ImageCellCrop,
     pixel_offset: ?KittyPixelOffset = null,
     layout: ViewportLayout,
@@ -1697,6 +1793,7 @@ const EncodeJob = struct {
             .pixels = self.pixels_buf[0..self.pixels_len],
             .pitch = self.pitch,
             .dims = self.dims,
+            .pre_filtered_opaque = self.pre_filtered_opaque,
         };
     }
 
@@ -3189,60 +3286,119 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                     target.protocol,
                     half_res,
                 );
-                const frame_res = try renderer.renderImageReadback(
-                    gpa,
-                    frame_alloc,
-                    render_quad,
-                    render_dims,
-                    readback_plan.region,
-                );
-                defer frame_res.readback.deinit();
-                last_gpu_pass_ms = frame_res.timings.total_pass_ms;
+                const gpu_png_filter = if (use_async_encoder)
+                    wantsGpuPngFilter(target, cli.compress)
+                else
+                    null;
 
-                if (use_async_encoder) {
-                    const row_bytes: usize =
-                        @as(usize, frame_res.readback.dims.w) * 4;
-                    const tight_bytes = row_bytes *
-                        @as(usize, frame_res.readback.dims.h);
-                    const staging = try encoder.acquireStagingBuf(tight_bytes);
-                    const copied = copyReadbackTightly(
-                        staging,
-                        frame_res.readback,
-                    );
-                    encoder.submit(.{
-                        .pixels_buf = staging,
-                        .pixels_len = copied,
-                        .pitch = @intCast(row_bytes),
-                        .dims = frame_res.readback.dims,
-                        .crop = readback_plan.crop,
-                        .pixel_offset = readback_plan.pixel_offset,
-                        .layout = render_layout,
-                        .key = key,
-                        .quality = frame_quality,
-                        .half_res = half_res,
-                        .target = target,
-                        .compress = cli.compress,
-                        .vaxis_kitty_direct = vx.caps.kitty_graphics and
-                            target.transport == .direct,
-                        .gpu_pass_ms = frame_res.timings.total_pass_ms,
-                    });
-                    if (fence_busy) {
-                        fence.markDeferred();
-                    }
-                } else {
-                    frame_work_start = gpu_start;
-                    const hb = pres.ensureHalfblocks(
+                var gpu_filtered_submitted = false;
+                if (gpu_png_filter) |pf| {
+                    const rot = active.quad.view_params.rotation_angle;
+                    const is_axis_aligned = @abs(@mod(rot, 90.0)) < 1e-3;
+                    if (renderer.renderImagePngFilterReadback(
                         gpa,
-                        io,
-                        &vx,
-                        tty.writer(),
+                        frame_alloc,
+                        render_quad,
+                        render_dims,
+                        readback_plan.region,
+                        pf,
+                        !is_axis_aligned,
+                    )) |f_res| {
+                        defer f_res.readback.deinit();
+                        last_gpu_pass_ms = f_res.timings.total_pass_ms;
+                        const flen = f_res.readback.filtered.len;
+                        const staging = try encoder.acquireStagingBuf(flen);
+                        @memcpy(staging[0..flen], f_res.readback.filtered);
+                        encoder.submit(.{
+                            .pixels_buf = staging,
+                            .pixels_len = flen,
+                            .pitch = 0,
+                            .dims = f_res.readback.dims,
+                            .pre_filtered_opaque = f_res.readback.opaque_rgb24,
+                            .crop = readback_plan.crop,
+                            .pixel_offset = readback_plan.pixel_offset,
+                            .layout = render_layout,
+                            .key = key,
+                            .quality = frame_quality,
+                            .half_res = half_res,
+                            .target = target,
+                            .compress = cli.compress,
+                            .vaxis_kitty_direct = vx.caps.kitty_graphics and
+                                target.transport == .direct,
+                            .gpu_pass_ms = f_res.timings.total_pass_ms,
+                        });
+                        if (fence_busy) {
+                            fence.markDeferred();
+                        }
+                        gpu_filtered_submitted = true;
+                    } else |err| switch (err) {
+                        error.ComputePipelineUnavailable => {},
+                        else => return err,
+                    }
+                }
+
+                if (!gpu_filtered_submitted) {
+                    const frame_res = try renderer.renderImageReadback(
+                        gpa,
+                        frame_alloc,
+                        render_quad,
+                        render_dims,
+                        readback_plan.region,
                     );
-                    try hb.update(gpa, frame_res.readback, readback_plan.crop);
-                    pres.last_key = key;
-                    rendered_quality = frame_quality;
-                    last_rendered_quality = frame_quality;
-                    adaptive_quality.markRendered(frame_quality);
-                    image_changed = true;
+                    defer frame_res.readback.deinit();
+                    last_gpu_pass_ms = frame_res.timings.total_pass_ms;
+
+                    if (use_async_encoder) {
+                        const row_bytes: usize =
+                            @as(usize, frame_res.readback.dims.w) * 4;
+                        const tight_bytes = row_bytes *
+                            @as(usize, frame_res.readback.dims.h);
+                        const staging = try encoder.acquireStagingBuf(
+                            tight_bytes,
+                        );
+                        const copied = copyReadbackTightly(
+                            staging,
+                            frame_res.readback,
+                        );
+                        encoder.submit(.{
+                            .pixels_buf = staging,
+                            .pixels_len = copied,
+                            .pitch = @intCast(row_bytes),
+                            .dims = frame_res.readback.dims,
+                            .crop = readback_plan.crop,
+                            .pixel_offset = readback_plan.pixel_offset,
+                            .layout = render_layout,
+                            .key = key,
+                            .quality = frame_quality,
+                            .half_res = half_res,
+                            .target = target,
+                            .compress = cli.compress,
+                            .vaxis_kitty_direct = vx.caps.kitty_graphics and
+                                target.transport == .direct,
+                            .gpu_pass_ms = frame_res.timings.total_pass_ms,
+                        });
+                        if (fence_busy) {
+                            fence.markDeferred();
+                        }
+                    } else {
+                        frame_work_start = gpu_start;
+                        const hb = pres.ensureHalfblocks(
+                            gpa,
+                            io,
+                            &vx,
+                            tty.writer(),
+                        );
+                        try hb.update(
+                            gpa,
+                            frame_res.readback,
+                            readback_plan.crop,
+                        );
+                        pres.last_key = key;
+                        rendered_quality = frame_quality;
+                        last_rendered_quality = frame_quality;
+                        adaptive_quality.markRendered(frame_quality);
+                        image_changed = true;
+                    }
                 }
             }
         } else {

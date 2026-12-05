@@ -632,6 +632,7 @@ pub fn uploadSurfaceToGpu(
                     .cycle = false,
                 },
             },
+            null,
         ) orelse {
             _ = cmd_wrapper.cancel();
             dev.releaseTexture(gpu_tex);
@@ -1053,6 +1054,7 @@ pub fn finishAsyncUpload(
                         .cycle = false,
                     },
                 },
+                null,
             ) orelse {
                 _ = cmd_wrapper.cancel();
                 dev.releaseTexture(prepared.gpu_tex);
