@@ -9,17 +9,22 @@ const geom = @import("geom");
 const probe = @import("probe");
 const sdl = @import("sdl");
 const std = @import("std");
+const termgfx = @import("termgfx");
 const thumbcache = @import("thumbcache");
 const thumbcache_sdl = @import("thumbcache.zig");
 const vfs = @import("vfs");
 
+const createTempPreviewFile = termgfx.createTempPreviewFile;
 const decompressCbzMediaEntry = vfs.decompressCbzMediaEntry;
 const isRawFile = vfs.isRawFile;
+const KittyTransferKind = termgfx.KittyTransferKind;
+const KittyTransferResult = termgfx.KittyTransferResult;
 const loadCachedThumbnail = thumbcache_sdl.loadCachedThumbnail;
 const max_cbz_entry_bytes = vfs.max_cbz_entry_bytes;
 const MediaEntry = vfs.MediaEntry;
 const Orientation = probe.Orientation;
 const PositiveDimsU32 = geom.PositiveDimsU32;
+const PreviewRenderResult = termgfx.PreviewRenderResult;
 const readLocationBytes = probe.readLocationBytes;
 const readRangePositional = probe.readRangePositional;
 const scaleAndOrientSurface = thumbcache_sdl.scaleAndOrientSurface;
@@ -29,7 +34,6 @@ const ThumbCacheKey = thumbcache.ThumbCacheKey;
 const ThumbnailLocation = probe.ThumbnailLocation;
 
 const header_probe_limit: usize = 256 * 1024;
-var preview_file_seq: std.atomic.Value(u64) = .init(0);
 
 /// Zero-cost non-canceling token for one-shot CLI preview rendering.
 pub const NoCancel = struct {
@@ -49,23 +53,6 @@ pub const PreviewSurface = struct {
     /// Destroys the owned `sdl.Surface`.
     pub fn deinit(self: PreviewSurface) void {
         self.surface.destroy();
-    }
-};
-
-/// Maximum byte length of a local Kitty transfer path or shared-memory name
-/// (`384` raw bytes encode to `512` base64 characters, matching `termgfx`).
-pub const max_kitty_path_len: usize = 384;
-
-/// Result of rendering a raw RGBA32 preview file for the Kitty Graphics
-/// Protocol (`t=t`).
-pub const PreviewRenderResult = struct {
-    path_buf: [max_kitty_path_len]u8 = undefined,
-    path_len: usize,
-    dims: PositiveDimsU32,
-
-    /// Returns the written temporary file path slice.
-    pub fn path(self: *const PreviewRenderResult) []const u8 {
-        return self.path_buf[0..self.path_len];
     }
 };
 
@@ -401,130 +388,6 @@ pub fn renderPreviewSurface(
     };
 }
 
-const TempPreviewFile = struct {
-    file: std.Io.File,
-    res: PreviewRenderResult,
-};
-
-const win32 = if (builtin.os.tag == .windows) struct {
-    extern "kernel32" fn GetTempPathW(
-        nBufferLength: u32,
-        lpBuffer: [*]u16,
-    ) callconv(.winapi) u32;
-} else struct {};
-
-fn utf16LeToUtf8Bounded(buf: []u8, utf16le: []const u16) ?[]const u8 {
-    var iter = std.unicode.Utf16LeIterator.init(utf16le);
-    var out_len: usize = 0;
-    while (iter.nextCodepoint() catch return null) |cp| {
-        const cp_len = std.unicode.utf8CodepointSequenceLength(cp) catch
-            return null;
-        if (out_len + cp_len > buf.len) return null;
-        _ = std.unicode.utf8Encode(cp, buf[out_len..]) catch return null;
-        out_len += cp_len;
-    }
-    return buf[0..out_len];
-}
-
-fn resolveWindowsTempDir(buf: []u8) ?[]const u8 {
-    if (comptime builtin.os.tag != .windows) {
-        @compileError("resolveWindowsTempDir is Windows-only");
-    }
-    var wide_buf: [512]u16 = undefined;
-    const n = win32.GetTempPathW(@intCast(wide_buf.len), &wide_buf);
-    if (n == 0 or n >= wide_buf.len) return null;
-    const dir = utf16LeToUtf8Bounded(buf, wide_buf[0..n]) orelse return null;
-    if (dir.len == 0) return null;
-    return dir;
-}
-
-fn formatTempPreviewPath(
-    buf: []u8,
-    dir_prefix: []const u8,
-    tick: u64,
-    seq: u64,
-    ext: []const u8,
-) ![]const u8 {
-    if (dir_prefix.len == 0) return error.InvalidTempDir;
-    const last = dir_prefix[dir_prefix.len - 1];
-    const sep: []const u8 = if (last == '/' or last == '\\')
-        ""
-    else if (comptime builtin.os.tag == .windows)
-        "\\"
-    else
-        "/";
-    return std.mem.print(
-        buf,
-        "{s}{s}tty-graphics-protocol-peng-{x}-{d}.{s}",
-        .{ dir_prefix, sep, tick, seq, ext },
-    );
-}
-
-fn createTempPreviewFile(
-    io: std.Io,
-    ext: []const u8,
-    dims: PositiveDimsU32,
-) !TempPreviewFile {
-    const seq = preview_file_seq.fetchAdd(1, .monotonic);
-    const tick: u64 =
-        @intCast(@max(0, std.Io.Clock.awake.now(io).nanoseconds));
-    const file_perms: std.Io.File.Permissions =
-        if (std.Io.File.Permissions.has_executable_bit)
-            .fromMode(0o600)
-        else
-            .default_file;
-
-    var res: PreviewRenderResult = .{
-        .path_len = 0,
-        .dims = dims,
-    };
-
-    var win_dir_buf: [max_kitty_path_len]u8 = undefined;
-    var candidate_buf: [2][]const u8 = undefined;
-    const candidate_dirs: []const []const u8 =
-        if (comptime builtin.os.tag == .windows) blk: {
-            const tmp = resolveWindowsTempDir(&win_dir_buf) orelse
-                return error.TempFileCreateFailed;
-            candidate_buf[0] = tmp;
-            break :blk candidate_buf[0..1];
-        } else blk: {
-            candidate_buf[0] = "/dev/shm";
-            candidate_buf[1] = "/tmp";
-            break :blk candidate_buf[0..2];
-        };
-
-    dir_loop: for (candidate_dirs) |dir_prefix| {
-        for (0..4) |attempt| {
-            const candidate_path = formatTempPreviewPath(
-                &res.path_buf,
-                dir_prefix,
-                tick,
-                seq + attempt,
-                ext,
-            ) catch continue :dir_loop;
-            if (std.Io.Dir.createFile(
-                std.Io.Dir.cwd(),
-                io,
-                candidate_path,
-                .{ .permissions = file_perms, .exclusive = true },
-            )) |f| {
-                res.path_len = candidate_path.len;
-                return .{ .file = f, .res = res };
-            } else |err| switch (err) {
-                error.PathAlreadyExists => continue,
-                else => {
-                    std.log.debug(
-                        "Preview temp file create failed in '{s}': {}",
-                        .{ dir_prefix, err },
-                    );
-                    continue :dir_loop;
-                },
-            }
-        }
-    }
-    return error.TempFileCreateFailed;
-}
-
 /// Atomically writes `bytes` to `out_path` via temp-file creation and rename.
 pub fn writeOutputFileAtomic(
     io: std.Io,
@@ -619,279 +482,19 @@ pub fn renderPreviewToOutputFile(
     return preview.dims;
 }
 
-/// Local Kitty Graphics Protocol transfer backend selected for a rendered
-/// RGBA32 preview.
-pub const KittyTransferKind = enum {
-    shared_memory,
-    temp_file,
-};
-
-/// Result of writing a local RGBA32 preview to POSIX shared memory (`t=s`) or
-/// a temporary file (`t=t`) for Kitty Graphics Protocol transmission.
-pub const KittyTransferResult = struct {
-    kind: KittyTransferKind,
-    name_buf: [max_kitty_path_len]u8 = undefined,
-    name_len: usize = 0,
-    dims: PositiveDimsU32,
-
-    /// Returns the shared-memory object name or temporary file path slice.
-    pub fn name(self: *const KittyTransferResult) []const u8 {
-        return self.name_buf[0..self.name_len];
-    }
-
-    /// Removes the underlying shared-memory object or temporary file (called
-    /// when terminal emission fails so nothing leaks).
-    pub fn cleanup(self: *const KittyTransferResult, io: std.Io) void {
-        switch (self.kind) {
-            .shared_memory => unlinkShmName(self.name()),
-            .temp_file => {
-                std.Io.Dir.deleteFile(
-                    std.Io.Dir.cwd(),
-                    io,
-                    self.name(),
-                ) catch |del_e| {
-                    std.log.warn(
-                        "Failed to clean up preview temp file '{s}': {}",
-                        .{ self.name(), del_e },
-                    );
-                };
-            },
-        }
-    }
-};
-
 const has_posix_shm = builtin.os.tag != .windows and builtin.link_libc;
 
-fn unlinkShmName(shm_name: []const u8) void {
-    if (comptime !has_posix_shm) return;
-    var name_z: [128]u8 = undefined;
-    if (shm_name.len >= name_z.len) return;
-    @memcpy(name_z[0..shm_name.len], shm_name);
-    name_z[shm_name.len] = 0;
-    _ = std.c.shm_unlink(@ptrCast(&name_z));
-}
-
-fn validateSurfacePitch(
+fn surfaceRgbaSlice(
     surf: sdl.Surface,
-    row_bytes: usize,
-) !usize {
+    dims: PositiveDimsU32,
+) !struct { pixels: []const u8, pitch: usize } {
+    if (dims.w == 0 or dims.h == 0) return error.InvalidDimensions;
     const raw_pitch = surf.pitch();
     if (raw_pitch < 0) return error.InvalidPitch;
-    const pitch_usize: usize = @intCast(raw_pitch);
-    if (pitch_usize < row_bytes) return error.InvalidPitch;
-    return pitch_usize;
-}
-
-fn writeAllFd(fd: std.posix.fd_t, bytes: []const u8) !void {
-    var written: usize = 0;
-    while (written < bytes.len) {
-        const rc = std.c.write(fd, bytes.ptr + written, bytes.len - written);
-        if (rc > 0) {
-            written += @intCast(rc);
-            continue;
-        }
-        if (rc < 0 and std.posix.errno(rc) == .INTR) continue;
-        return error.WriteFailed;
-    }
-}
-
-fn writeAllIovecsFd(
-    fd: std.posix.fd_t,
-    iovecs: []std.posix.iovec_const,
-) !void {
-    var idx: usize = 0;
-    while (idx < iovecs.len) {
-        const rem = iovecs[idx..];
-        const rc = std.c.writev(fd, rem.ptr, @intCast(rem.len));
-        if (rc > 0) {
-            var n: usize = @intCast(rc);
-            while (idx < iovecs.len and n >= iovecs[idx].len) {
-                n -= iovecs[idx].len;
-                idx += 1;
-            }
-            if (idx < iovecs.len and n > 0) {
-                iovecs[idx].base += n;
-                iovecs[idx].len -= n;
-            }
-            continue;
-        }
-        if (rc < 0 and std.posix.errno(rc) == .INTR) continue;
-        return error.WriteFailed;
-    }
-}
-
-fn writeStridedFd(
-    fd: std.posix.fd_t,
-    base_ptr: [*]const u8,
-    row_bytes: usize,
-    pitch: usize,
-    height: usize,
-) !void {
-    if (pitch == row_bytes) {
-        try writeAllFd(fd, base_ptr[0 .. row_bytes * height]);
-        return;
-    }
-    const batch_max: usize = @min(256, std.posix.IOV_MAX);
-    var iovecs: [batch_max]std.posix.iovec_const = undefined;
-    var row: usize = 0;
-    while (row < height) {
-        const count = @min(batch_max, height - row);
-        for (0..count) |i| {
-            iovecs[i] = .{
-                .base = base_ptr + (row + i) * pitch,
-                .len = row_bytes,
-            };
-        }
-        try writeAllIovecsFd(fd, iovecs[0..count]);
-        row += count;
-    }
-}
-
-fn writeRgbaToShm(
-    io: std.Io,
-    final_surf: sdl.Surface,
-    dims: PositiveDimsU32,
-) !KittyTransferResult {
-    if (comptime !has_posix_shm) return error.UnsupportedPlatform;
-
-    const w_usize: usize = @intCast(dims.w);
-    const h_usize: usize = @intCast(dims.h);
-    const row_bytes = std.math.mul(usize, w_usize, 4) catch
+    const pitch: usize = @intCast(raw_pitch);
+    const total = std.math.mul(usize, pitch, @as(usize, dims.h)) catch
         return error.ShmSizeOverflow;
-    const total_bytes = std.math.mul(usize, row_bytes, h_usize) catch
-        return error.ShmSizeOverflow;
-    if (total_bytes == 0) return error.InvalidDimensions;
-    const shm_len = std.math.cast(std.c.off_t, total_bytes) orelse
-        return error.ShmSizeOverflow;
-    const pitch_usize = try validateSurfacePitch(final_surf, row_bytes);
-
-    const seq = preview_file_seq.fetchAdd(1, .monotonic);
-    const raw_ns: u96 = @bitCast(std.Io.Clock.awake.now(io).nanoseconds);
-    const tick: u32 = @truncate(raw_ns >> 12);
-    const oflag: c_int = @intCast(@backingInt(std.c.O{
-        .ACCMODE = .RDWR,
-        .CREAT = true,
-        .EXCL = true,
-    }));
-
-    var res = KittyTransferResult{
-        .kind = .shared_memory,
-        .dims = dims,
-    };
-    var fd_opt: ?std.posix.fd_t = null;
-    for (0..8) |attempt| {
-        // Enforce macOS PSHMNAMLEN (30 chars + NUL = 31 bytes).
-        const shm_name = std.mem.print(
-            &res.name_buf,
-            "/peng-{x}-{x}",
-            .{ tick, seq + attempt },
-        ) catch return error.NameTooLong;
-        if (shm_name.len > 30) return error.NameTooLong;
-        res.name_buf[shm_name.len] = 0;
-        const name_z: [*:0]const u8 = @ptrCast(&res.name_buf);
-
-        const raw_fd = if (comptime builtin.os.tag.isDarwin())
-            std.c.shm_open(name_z, oflag, @as(c_uint, 0o600))
-        else
-            std.c.shm_open(name_z, oflag, @as(std.c.mode_t, 0o600));
-        if (raw_fd >= 0) {
-            res.name_len = shm_name.len;
-            fd_opt = @intCast(raw_fd);
-            break;
-        }
-    }
-    const fd = fd_opt orelse return error.ShmOpenFailed;
-    errdefer unlinkShmName(res.name());
-    defer _ = std.c.close(fd);
-
-    const base_ptr = final_surf.pixels();
-    if (comptime builtin.os.tag == .linux) {
-        // On Linux, `shm_open` returns a tmpfs fd where `write(2)` /
-        // `writev(2)` copies directly into page cache without user-space
-        // `mmap` minor page faults or `munmap` TLB shootdowns.
-        writeStridedFd(fd, base_ptr, row_bytes, pitch_usize, h_usize) catch
-            return error.ShmWriteFailed;
-    } else {
-        if (std.c.ftruncate(fd, shm_len) != 0) {
-            return error.ShmTruncateFailed;
-        }
-
-        const mapped = try std.posix.mmap(
-            null,
-            total_bytes,
-            .{ .READ = true, .WRITE = true },
-            .{ .TYPE = .SHARED },
-            fd,
-            0,
-        );
-        defer std.posix.munmap(mapped);
-
-        if (pitch_usize == row_bytes) {
-            @memcpy(mapped[0..total_bytes], base_ptr[0..total_bytes]);
-        } else {
-            for (0..h_usize) |row| {
-                const src_start = row * pitch_usize;
-                const dst_start = row * row_bytes;
-                @memcpy(
-                    mapped[dst_start .. dst_start + row_bytes],
-                    base_ptr[src_start .. src_start + row_bytes],
-                );
-            }
-        }
-    }
-    return res;
-}
-
-fn writeSurfaceRgbaToTempFile(
-    io: std.Io,
-    final_surf: sdl.Surface,
-    dims: PositiveDimsU32,
-) !PreviewRenderResult {
-    const w_usize: usize = @intCast(dims.w);
-    const h_usize: usize = @intCast(dims.h);
-    const row_bytes = std.math.mul(usize, w_usize, 4) catch
-        return error.InvalidDimensions;
-    const total_bytes = std.math.mul(usize, row_bytes, h_usize) catch
-        return error.InvalidDimensions;
-    if (total_bytes == 0) return error.InvalidDimensions;
-    const pitch_usize = try validateSurfacePitch(final_surf, row_bytes);
-
-    const tmp = try createTempPreviewFile(io, "rgba", dims);
-    var out_file = tmp.file;
-    const res = tmp.res;
-    errdefer {
-        std.Io.Dir.deleteFile(std.Io.Dir.cwd(), io, res.path()) catch |del_e| {
-            std.log.warn(
-                "Failed to clean up preview temp file '{s}': {}",
-                .{ res.path(), del_e },
-            );
-        };
-    }
-    defer out_file.close(io);
-
-    const base_ptr = final_surf.pixels();
-    if (comptime has_posix_shm) {
-        try writeStridedFd(
-            out_file.handle,
-            base_ptr,
-            row_bytes,
-            pitch_usize,
-            h_usize,
-        );
-    } else if (pitch_usize == row_bytes) {
-        try out_file.writeStreamingAll(io, base_ptr[0..total_bytes]);
-    } else {
-        var buf: [64 * 1024]u8 = undefined;
-        var w = out_file.writerStreaming(io, &buf);
-        for (0..h_usize) |row| {
-            const row_start = row * pitch_usize;
-            try w.interface.writeAll(
-                base_ptr[row_start .. row_start + row_bytes],
-            );
-        }
-        try w.interface.flush();
-    }
-    return res;
+    return .{ .pixels = surf.pixels()[0..total], .pitch = pitch };
 }
 
 /// Writes an already-rendered RGBA32 `sdl.Surface` (`dims`) to POSIX shared
@@ -901,7 +504,8 @@ pub fn writeSurfaceKittyShm(
     surface: sdl.Surface,
     dims: PositiveDimsU32,
 ) !KittyTransferResult {
-    return writeRgbaToShm(io, surface, dims);
+    const view = try surfaceRgbaSlice(surface, dims);
+    return termgfx.writeRgbaKittyShm(io, view.pixels, view.pitch, dims);
 }
 
 /// Writes an already-rendered RGBA32 `sdl.Surface` (`dims`) to a temporary
@@ -911,13 +515,8 @@ pub fn writeSurfaceKittyTempFile(
     surface: sdl.Surface,
     dims: PositiveDimsU32,
 ) !KittyTransferResult {
-    const tmp_res = try writeSurfaceRgbaToTempFile(io, surface, dims);
-    return .{
-        .kind = .temp_file,
-        .name_buf = tmp_res.path_buf,
-        .name_len = tmp_res.path_len,
-        .dims = tmp_res.dims,
-    };
+    const view = try surfaceRgbaSlice(surface, dims);
+    return termgfx.writeRgbaKittyTempFile(io, view.pixels, view.pitch, dims);
 }
 
 /// Writes an already-rendered RGBA32 `sdl.Surface` (`dims`) to POSIX shared
@@ -928,16 +527,8 @@ pub fn writeSurfaceKittyLocal(
     surface: sdl.Surface,
     dims: PositiveDimsU32,
 ) !KittyTransferResult {
-    if (writeSurfaceKittyShm(io, surface, dims)) |shm_res| {
-        return shm_res;
-    } else |err| {
-        std.log.debug(
-            "POSIX shm preview unavailable ({s}); falling back to temp file",
-            .{@errorName(err)},
-        );
-    }
-
-    return writeSurfaceKittyTempFile(io, surface, dims);
+    const view = try surfaceRgbaSlice(surface, dims);
+    return termgfx.writeRgbaKittyLocal(io, view.pixels, view.pitch, dims);
 }
 
 /// Decodes, orients, and scales `path` to fit within `max_dims`, then writes
@@ -962,11 +553,16 @@ pub fn renderPreviewRgbaFile(
     );
     defer preview.deinit();
 
-    const res = try writeSurfaceRgbaToTempFile(
+    const tmp_res = try writeSurfaceKittyTempFile(
         io,
         preview.surface,
         preview.dims,
     );
+    const res: PreviewRenderResult = .{
+        .path_buf = tmp_res.name_buf,
+        .path_len = tmp_res.name_len,
+        .dims = tmp_res.dims,
+    };
     if (cancel.isCanceled()) {
         std.Io.Dir.deleteFile(std.Io.Dir.cwd(), io, res.path()) catch |del_e| {
             std.log.warn(
@@ -1066,76 +662,6 @@ test "writeSurfaceKittyLocal writes RGBA32 to local transfer and cleans up" {
             @as(u64, res.dims.h) * 4;
         try std.testing.expectEqual(expected, stat.size);
     }
-}
-
-test "formatTempPreviewPath handles trailing separators and empty dir" {
-    var buf: [max_kitty_path_len]u8 = undefined;
-    try std.testing.expectError(
-        error.InvalidTempDir,
-        formatTempPreviewPath(&buf, "", 0x10, 1, "rgba"),
-    );
-
-    const with_trailing = try formatTempPreviewPath(
-        &buf,
-        "C:\\Temp\\",
-        0x10,
-        2,
-        "rgba",
-    );
-    try std.testing.expectEqualStrings(
-        "C:\\Temp\\tty-graphics-protocol-peng-10-2.rgba",
-        with_trailing,
-    );
-
-    const without_trailing = try formatTempPreviewPath(
-        &buf,
-        "/tmp",
-        0x1a,
-        3,
-        "rgba",
-    );
-    const expected_sep = if (comptime builtin.os.tag == .windows) "\\" else "/";
-    var exp_buf: [64]u8 = undefined;
-    const expected = try std.mem.print(
-        &exp_buf,
-        "/tmp{s}tty-graphics-protocol-peng-1a-3.rgba",
-        .{expected_sep},
-    );
-    try std.testing.expectEqualStrings(expected, without_trailing);
-}
-
-test "utf16LeToUtf8Bounded converts UTF-16LE and rejects overflow/surrogates" {
-    var small: [8]u8 = undefined;
-    // Exact 8-byte ASCII fit.
-    const ascii_ok = [_]u16{ 'C', ':', '\\', 'T', 'e', 'm', 'p', '\\' };
-    try std.testing.expectEqualStrings(
-        "C:\\Temp\\",
-        utf16LeToUtf8Bounded(&small, &ascii_ok).?,
-    );
-    // 9-byte ASCII overflows 8-byte buffer without panicking.
-    const ascii_over = [_]u16{ 'C', ':', '\\', 'T', 'e', 'm', 'p', '\\', 'x' };
-    try std.testing.expectEqual(
-        @as(?[]const u8, null),
-        utf16LeToUtf8Bounded(&small, &ascii_over),
-    );
-    // Three 3-byte BMP chars (9 UTF-8 bytes) overflow 8-byte buffer.
-    const bmp_over = [_]u16{ 0x65E5, 0x672C, 0x8A9E };
-    try std.testing.expectEqual(
-        @as(?[]const u8, null),
-        utf16LeToUtf8Bounded(&small, &bmp_over),
-    );
-    // Two 3-byte BMP chars (6 UTF-8 bytes) fit in 8-byte buffer.
-    const bmp_ok = [_]u16{ 0x65E5, 0x672C };
-    try std.testing.expectEqualStrings(
-        "\xe6\x97\xa5\xe6\x9c\xac",
-        utf16LeToUtf8Bounded(&small, &bmp_ok).?,
-    );
-    // Unpaired high surrogate is rejected cleanly.
-    const lone_surrogate = [_]u16{ 0xD800, 'a' };
-    try std.testing.expectEqual(
-        @as(?[]const u8, null),
-        utf16LeToUtf8Bounded(&small, &lone_surrogate),
-    );
 }
 
 test "strided Kitty shm and temp-file writers pack multi-batch rows cleanly" {

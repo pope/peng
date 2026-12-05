@@ -67,8 +67,9 @@ ______________________________________________________________________
     EXIF, RAW headers), `vfs` (dir scan, CBZ seek, RAW+JPEG pairs), `triage`
     (picks/rejects, 256-bit SIMD filter), `palette` (unmanaged fuzzy/nav state),
     `thumbcache` (Freedesktop MD5/PNG `tEXt`, DPI-mapped `ThumbTier` selection,
-    precache scheduling), `termgfx` (Kitty `t=s`/`t=t`/`t=d`/`U=1`, iTerm2,
-    Sixel, and Halfblocks terminal encoders + protocol detection), `intents`
+    precache scheduling), `termgfx` (Kitty `t=s`/`t=t`/`t=d`/`U=1`, local
+    `transfer.zig`, iTerm2, Sixel, Halfblocks, `PngSource`/`SixelSource`,
+    `NativeCodecs`, and protocol detection/labels), `intents`
     (`AppIntent`, `actions.zig`), `ipc` (UDS JSON protocol), `state`
     (`ViewerState`, `UiState`, `InteractionState`, `AnimationState`, motion
     controllers), `config` (CLI).
@@ -93,8 +94,7 @@ ______________________________________________________________________
     `buildUiViewModel(*const AppState, *const RenderResources, now_ms)`
     (static or `-Dhot_reload=true`).
   - `src/tui_main.zig`: TUI composition root bridging `app`, headless `gpu`
-    (`executeOffscreenReadback`), `core`, `deflate`, `termgfx`, `tui`, and
-    `vaxis`.
+    (`executeOffscreenReadback`), `deflate`, `termgfx`, `tui`, and `vaxis`.
 - **Boundary Rules**: Pure/engine packages MUST NOT import `app`. Never import
   across modules by relative file path (use `@import("<mod>")`), and never add
   cross-module `pub const` proxy re-exports or `OldName = NewName` aliases.

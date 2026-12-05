@@ -309,6 +309,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "geom", .module = geom_module },
             .{ .name = "probe", .module = probe_module },
             .{ .name = "sdl", .module = sdl_module },
+            .{ .name = "termgfx", .module = termgfx_module },
             .{ .name = "thumbcache", .module = thumbcache_module },
             .{ .name = "vfs", .module = vfs_module },
         },
@@ -506,7 +507,6 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "app", .module = app_module },
                 .{ .name = "cache", .module = cache_module },
-                .{ .name = "core", .module = core_module },
                 .{ .name = "deflate", .module = deflate_module },
                 .{ .name = "geom", .module = geom_module },
                 .{ .name = "gpu", .module = gpu_module },

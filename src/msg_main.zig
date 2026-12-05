@@ -563,9 +563,14 @@ fn writeTerminalPreview(
                 .sixel = .{
                     .allocator = gpa,
                     .io = io,
-                    .rgba_pixels = rgba.pixels,
-                    .pitch = rgba.pitch,
                     .dims = prev.dims,
+                    .source = .{
+                        .rgba = .{
+                            .pixels = rgba.pixels,
+                            .pitch = rgba.pitch,
+                            .dims = prev.dims,
+                        },
+                    },
                 },
             }, preview_opts);
         },

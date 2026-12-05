@@ -5,7 +5,6 @@
 
 const app = @import("app");
 const cache = @import("cache");
-const core = @import("core");
 const deflate = @import("deflate");
 const geom = @import("geom");
 const gpu = @import("gpu");
@@ -25,6 +24,7 @@ const ImageCellCrop = tui.canvas.ImageCellCrop;
 const InfobarPosition = tui.canvas.InfobarPosition;
 const InputAccumulator = tui.input.InputAccumulator;
 const KittyTransferMode = termgfx.KittyTransferMode;
+const KittyTransferResult = termgfx.KittyTransferResult;
 const LogicalDims = geom.LogicalDims;
 const MappedReadback = gpu.graphics.MappedReadback;
 const PacketBuildContext = gpu.pass.PacketBuildContext;
@@ -804,7 +804,7 @@ const CachedPostRenderPayload = struct {
     bytes: std.ArrayList(u8) = .empty,
     dirty: bool = false,
     is_one_shot: bool = false,
-    pending_transfer: ?core.preview.KittyTransferResult = null,
+    pending_transfer: ?KittyTransferResult = null,
 
     fn deinit(
         self: *CachedPostRenderPayload,
@@ -1516,33 +1516,28 @@ fn encodeReadbackPng(
         .full => .level_1,
         .interactive => .huffman,
     };
-    switch (readback.format) {
-        .png_filtered => |opaque_rgb24| return termgfx
-            .encodeFilteredPngParallelAlloc(
-            gpa,
-            io,
-            readback.pixels,
-            readback.dims,
-            opaque_rgb24,
-            mode,
-            libdeflate_png_backend,
-        ),
-        .rgba => {},
+    const source: termgfx.PngSource = switch (readback.format) {
+        .png_filtered => |opaque_rgb24| .{
+            .pre_filtered = .{
+                .scanlines = readback.pixels,
+                .dims = readback.dims,
+                .opaque_rgb24 = opaque_rgb24,
+            },
+        },
+        .rgba => .{
+            .rgba = .{
+                .pixels = readback.pixels,
+                .pitch = readback.pitch,
+                .dims = readback.dims,
+            },
+        },
         .sixel_keys => unreachable,
-    }
-    const is_opaque = termgfx.isRgbaOpaque(
-        readback.pixels,
-        readback.pitch,
-        readback.dims,
-    );
+    };
     const filter: termgfx.PngFilter = if (compressed) .paeth else .sub;
-    return termgfx.encodeFastPngParallelAlloc(
+    return termgfx.encodePngParallelAlloc(
         gpa,
         io,
-        readback.pixels,
-        readback.pitch,
-        readback.dims,
-        is_opaque,
+        source,
         mode,
         filter,
         libdeflate_png_backend,
@@ -1557,7 +1552,7 @@ fn wantsGpuPngFilter(
     // On the GPU, Paeth is virtually the same speed as Sub while producing
     // 5-12% smaller PNGs, so use Paeth for all GPU-filtered PNGs.
     return switch (target.protocol) {
-        .kitty => switch (resolveKittyTransfer(target, compress)) {
+        .kitty => switch (termgfx.resolveKittyTransfer(target, compress)) {
             .direct => .paeth,
             .auto => if (target.is_remote) .paeth else null,
             .direct_rgba, .shm, .temp_file => null,
@@ -1566,25 +1561,6 @@ fn wantsGpuPngFilter(
         // prefers JPEG for opaque photos and falls back to PNG only on alpha.
         .iterm2 => if (!compressed) .paeth else null,
         .sixel, .halfblocks => null,
-    };
-}
-
-fn resolveKittyTransfer(
-    target: ResolvedTarget,
-    compress: CompressionMode,
-) KittyTransferMode {
-    return switch (target.kitty_transfer) {
-        .shm, .temp_file => target.kitty_transfer,
-        .auto => switch (compress) {
-            .auto => .auto,
-            .always => .direct,
-            .never => if (target.is_remote) .direct_rgba else .auto,
-        },
-        .direct, .direct_rgba => switch (compress) {
-            .auto => target.kitty_transfer,
-            .always => .direct,
-            .never => .direct_rgba,
-        },
     };
 }
 
@@ -1704,7 +1680,7 @@ fn transmitVaxisKittyTransfer(
     io: std.Io,
     vx: *vaxis.Vaxis,
     tty_writer: *std.Io.Writer,
-    transfer: core.preview.KittyTransferResult,
+    transfer: KittyTransferResult,
     w_u16: u16,
     h_u16: u16,
 ) !vaxis.Image {
@@ -1869,7 +1845,7 @@ const EncodedPayload = union(enum) {
         format: vaxis.Image.TransmitFormat,
     },
     vaxis_kitty_transfer: struct {
-        transfer: ?core.preview.KittyTransferResult,
+        transfer: ?KittyTransferResult,
         w: u16,
         h: u16,
     },
@@ -1877,7 +1853,7 @@ const EncodedPayload = union(enum) {
         bytes: std.ArrayList(u8),
         display_dims: PositiveDimsU32,
         kitty_fallback: ?termgfx.TransportMode,
-        pending_transfer: ?core.preview.KittyTransferResult = null,
+        pending_transfer: ?KittyTransferResult = null,
         is_one_shot: bool = false,
     },
 
@@ -1935,7 +1911,7 @@ fn encodeJobOffThread(
     const payload: EncodedPayload = switch (job.target.protocol) {
         .halfblocks => unreachable,
         .kitty => blk: {
-            const eff_transfer = resolveKittyTransfer(
+            const eff_transfer = termgfx.resolveKittyTransfer(
                 job.target,
                 job.compress,
             );
@@ -1965,11 +1941,10 @@ fn encodeJobOffThread(
                         h_u16,
                     ),
                     .shm => shm_blk: {
-                        const surf = try wrapReadbackSurface(readback);
-                        defer surf.destroy();
-                        const transfer = try core.preview.writeSurfaceKittyShm(
+                        const transfer = try termgfx.writeRgbaKittyShm(
                             io,
-                            surf,
+                            readback.pixels,
+                            readback.pitch,
                             readback.dims,
                         );
                         break :shm_blk .{
@@ -1981,14 +1956,12 @@ fn encodeJobOffThread(
                         };
                     },
                     .temp_file => tmp_blk: {
-                        const surf = try wrapReadbackSurface(readback);
-                        defer surf.destroy();
-                        const transfer =
-                            try core.preview.writeSurfaceKittyTempFile(
-                                io,
-                                surf,
-                                readback.dims,
-                            );
+                        const transfer = try termgfx.writeRgbaKittyTempFile(
+                            io,
+                            readback.pixels,
+                            readback.pitch,
+                            readback.dims,
+                        );
                         break :tmp_blk .{
                             .vaxis_kitty_transfer = .{
                                 .transfer = transfer,
@@ -2010,11 +1983,10 @@ fn encodeJobOffThread(
                                 h_u16,
                             );
                         }
-                        const surf = try wrapReadbackSurface(readback);
-                        defer surf.destroy();
-                        if (core.preview.writeSurfaceKittyLocal(
+                        if (termgfx.writeRgbaKittyLocal(
                             io,
-                            surf,
+                            readback.pixels,
+                            readback.pitch,
                             readback.dims,
                         )) |transfer| {
                             break :auto_blk .{
@@ -2059,7 +2031,7 @@ fn encodeJobOffThread(
                 readback.dims;
             var aw = std.Io.Writer.Allocating.init(gpa);
             errdefer aw.deinit();
-            var pending_transfer: ?core.preview.KittyTransferResult = null;
+            var pending_transfer: ?KittyTransferResult = null;
             errdefer if (pending_transfer) |tr| tr.cleanup(io);
             var is_one_shot = false;
 
@@ -2096,11 +2068,10 @@ fn encodeJobOffThread(
                     opts,
                 ),
                 .shm => {
-                    const surf = try wrapReadbackSurface(readback);
-                    defer surf.destroy();
-                    const transfer = try core.preview.writeSurfaceKittyShm(
+                    const transfer = try termgfx.writeRgbaKittyShm(
                         io,
-                        surf,
+                        readback.pixels,
+                        readback.pitch,
                         readback.dims,
                     );
                     pending_transfer = transfer;
@@ -2114,14 +2085,12 @@ fn encodeJobOffThread(
                     }, opts);
                 },
                 .temp_file => {
-                    const surf = try wrapReadbackSurface(readback);
-                    defer surf.destroy();
-                    const transfer =
-                        try core.preview.writeSurfaceKittyTempFile(
-                            io,
-                            surf,
-                            readback.dims,
-                        );
+                    const transfer = try termgfx.writeRgbaKittyTempFile(
+                        io,
+                        readback.pixels,
+                        readback.pitch,
+                        readback.dims,
+                    );
                     pending_transfer = transfer;
                     is_one_shot = true;
                     try termgfx.writePreview(&aw.writer, .{
@@ -2177,14 +2146,19 @@ fn encodeJobOffThread(
                         .allocator = encode_alloc,
                         .io = io,
                         .dims = readback.dims,
-                        .pre_quantized_keys = readback.pixels,
+                        .source = .{ .pre_quantized_keys = readback.pixels },
                     },
                     .rgba => .{
                         .allocator = encode_alloc,
                         .io = io,
-                        .rgba_pixels = readback.pixels,
-                        .pitch = readback.pitch,
                         .dims = readback.dims,
+                        .source = .{
+                            .rgba = .{
+                                .pixels = readback.pixels,
+                                .pitch = readback.pitch,
+                                .dims = readback.dims,
+                            },
+                        },
                     },
                     .png_filtered => unreachable,
                 };
@@ -2669,39 +2643,6 @@ fn buildDetailsModel(app_state: *const AppState) tui.overlays.DetailsModel {
     };
 }
 
-fn protocolDisplayLabel(
-    target: ResolvedTarget,
-    compress: CompressionMode,
-) []const u8 {
-    const compressed = compress.isCompressed(target.is_remote);
-    return switch (target.protocol) {
-        .kitty => switch (resolveKittyTransfer(target, compress)) {
-            .shm => "Kitty (shm)",
-            .temp_file => "Kitty (temp)",
-            .direct => "Kitty (PNG Paeth)",
-            .direct_rgba => "Kitty (direct raw)",
-            .auto => switch (target.transport) {
-                .direct => if (target.is_remote)
-                    "Kitty (SSH PNG Paeth)"
-                else
-                    "Kitty (local)",
-                .tmux_passthrough,
-                .tmux_unicode_placeholders,
-                => if (target.is_remote)
-                    "Kitty (tmux PNG Paeth)"
-                else
-                    "Kitty (tmux)",
-            },
-        },
-        .sixel => "Sixel",
-        .iterm2 => if (compressed)
-            "iTerm2 (JPEG)"
-        else
-            "iTerm2 (PNG Paeth)",
-        .halfblocks => "Halfblocks (SIMD)",
-    };
-}
-
 fn buildStatsModel(
     app_state: *const AppState,
     target: ResolvedTarget,
@@ -2729,7 +2670,7 @@ fn buildStatsModel(
     }
 
     return .{
-        .protocol_label = protocolDisplayLabel(target, compress),
+        .protocol_label = termgfx.protocolDisplayLabel(target, compress),
         .viewport_cols = layout.image_cols,
         .viewport_rows = layout.image_rows,
         .viewport_px_w = layout.image_px.w,

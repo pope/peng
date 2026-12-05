@@ -32,6 +32,82 @@ pub const PngFilter = enum {
     paeth,
 };
 
+/// Strided CPU RGBA32 pixel view borrowed by pure-CPU `termgfx` encoders.
+pub const RgbaView = struct {
+    pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+};
+
+/// Pre-filtered PNG scanlines (`(1 + dims.w * bpp) * dims.h` bytes, e.g.
+/// produced by `png_filter.comp.glsl`) ready for parallel DEFLATE + PNG
+/// framing without CPU row filtering or opacity scanning.
+pub const PreFilteredScanlines = struct {
+    scanlines: []const u8,
+    dims: PositiveDimsU32,
+    opaque_rgb24: bool,
+};
+
+/// Input pixel source for `encodePngParallelAlloc`: either raw CPU RGBA32
+/// pixels (filtered on CPU) or GPU pre-filtered PNG scanlines.
+pub const PngSource = union(enum) {
+    rgba: RgbaView,
+    pre_filtered: PreFilteredScanlines,
+};
+
+/// Optional C-accelerated JPEG encoder hook injected by callers (e.g.
+/// `libturbojpeg` via `sdl.Surface`) so `termgfx` and `tui` stay zero-SDL.
+/// Returns `null` when JPEG encoding is unavailable on the current platform.
+pub const JpegEncodeFn = *const fn (
+    allocator: std.mem.Allocator,
+    rgba: RgbaView,
+    quality: u8,
+) anyerror!?[]u8;
+
+/// Optional native C-accelerated codec hooks (e.g. `libdeflate` for PNG
+/// zlib/CRC32 and `libturbojpeg` for iTerm2 JPEG) injected at composition
+/// roots without introducing C/SDL dependencies into pure packages.
+pub const NativeCodecs = struct {
+    png_zlib: ?PngZlibBackend = null,
+    encode_jpeg: ?JpegEncodeFn = null,
+};
+
+/// Encodes `source` (either raw CPU RGBA32 pixels or GPU pre-filtered PNG
+/// scanlines) into a complete PNG file using parallel `std.compress.flate`
+/// strips (or `backend.compress_zlib` when `num_w <= 2` in `.level_1` mode).
+/// Caller owns the returned slice.
+pub fn encodePngParallelAlloc(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    source: PngSource,
+    mode: FastPngMode,
+    filter: PngFilter,
+    backend: ?PngZlibBackend,
+) ![]u8 {
+    return switch (source) {
+        .rgba => |v| encodeFastPngParallelAlloc(
+            allocator,
+            io,
+            v.pixels,
+            v.pitch,
+            v.dims,
+            isRgbaOpaque(v.pixels, v.pitch, v.dims),
+            mode,
+            filter,
+            backend,
+        ),
+        .pre_filtered => |pf| encodeFilteredPngParallelAlloc(
+            allocator,
+            io,
+            pf.scanlines,
+            pf.dims,
+            pf.opaque_rgb24,
+            mode,
+            backend,
+        ),
+    };
+}
+
 /// Returns `true` when every pixel in the `dims.w x dims.h` RGBA32 image
 /// (with byte stride `pitch`) has alpha `== 255`. Uses 8-pixel SIMD loads.
 pub fn isRgbaOpaque(

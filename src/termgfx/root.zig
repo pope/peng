@@ -15,6 +15,7 @@ const kitty = @import("kitty.zig");
 const parallel_mod = @import("parallel.zig");
 const sixel = @import("sixel.zig");
 const std = @import("std");
+const transfer = @import("transfer.zig");
 
 const PositiveDimsU32 = geom.PositiveDimsU32;
 
@@ -23,6 +24,7 @@ pub const CellDims = detect.CellDims;
 pub const CellPixelSize = detect.CellPixelSize;
 pub const cellsToPixels = detect.cellsToPixels;
 pub const CompressionMode = detect.CompressionMode;
+pub const createTempPreviewFile = transfer.createTempPreviewFile;
 pub const default_cell_px = detect.default_cell_px;
 pub const encodeFastPngAlloc = fast_png.encodeFastPngAlloc;
 pub const encodeFastPngParallelAlloc = fast_png.encodeFastPngParallelAlloc;
@@ -30,23 +32,39 @@ pub const encodeFastPngWithBackendAlloc =
     fast_png.encodeFastPngWithBackendAlloc;
 pub const encodeFilteredPngParallelAlloc =
     fast_png.encodeFilteredPngParallelAlloc;
+pub const encodePngParallelAlloc = fast_png.encodePngParallelAlloc;
 pub const FastPngMode = fast_png.FastPngMode;
 pub const HalfblockColor = halfblocks.ColorState;
 pub const HalfblockRgb = halfblocks.Rgb;
 pub const isRgbaOpaque = fast_png.isRgbaOpaque;
+pub const JpegEncodeFn = fast_png.JpegEncodeFn;
 pub const KittyMedium = kitty.KittyMedium;
+pub const KittyTransferKind = transfer.KittyTransferKind;
 pub const KittyTransferMode = detect.KittyTransferMode;
+pub const KittyTransferResult = transfer.KittyTransferResult;
+pub const max_kitty_path_len = transfer.max_kitty_path_len;
+pub const NativeCodecs = fast_png.NativeCodecs;
 pub const packRgbaToRgb24 = fast_png.packRgbaToRgb24;
 pub const parallel = parallel_mod;
 pub const PngFilter = fast_png.PngFilter;
+pub const PngSource = fast_png.PngSource;
 pub const PngZlibBackend = fast_png.PngZlibBackend;
+pub const PreFilteredScanlines = fast_png.PreFilteredScanlines;
+pub const PreviewRenderResult = transfer.PreviewRenderResult;
 pub const PreviewSize = detect.PreviewSize;
 pub const Protocol = detect.Protocol;
+pub const protocolDisplayLabel = detect.protocolDisplayLabel;
 pub const ProtocolMode = detect.ProtocolMode;
 pub const queryCellPixelSize = detect.queryCellPixelSize;
 pub const ResolvedTarget = detect.ResolvedTarget;
+pub const resolveKittyTransfer = detect.resolveKittyTransfer;
+pub const RgbaView = fast_png.RgbaView;
 pub const sampleHalfblockBox = halfblocks.sampleBox;
+pub const TempPreviewFile = transfer.TempPreviewFile;
 pub const TransportMode = detect.TransportMode;
+pub const writeRgbaKittyLocal = transfer.writeRgbaKittyLocal;
+pub const writeRgbaKittyShm = transfer.writeRgbaKittyShm;
+pub const writeRgbaKittyTempFile = transfer.writeRgbaKittyTempFile;
 pub const protocol_modes_string = detect.protocol_modes_string;
 pub const protocolModesString = detect.protocolModesString;
 
@@ -68,17 +86,22 @@ pub const KittyPayload = struct {
     image_id: ?u24 = null,
 };
 
-/// Payload for VT340 Sixel emission directly from in-memory RGBA32 pixels (or
-/// pre-quantized little-endian 15-bit RGB555 Bayer-dithered keys when
-/// `pre_quantized_keys` is non-null). Fans dithering/mapping and 6-row band
-/// encoding across CPU cores via `io` (`allocator` **MUST** be thread-safe).
+/// Input pixel source for VT340 Sixel encoding: either raw CPU RGBA32 pixels
+/// (histogrammed and Bayer-dithered on CPU) or GPU pre-quantized little-endian
+/// 15-bit RGB555 keys (`dims.w * dims.h * 2` bytes).
+pub const SixelSource = union(enum) {
+    rgba: RgbaView,
+    pre_quantized_keys: []const u8,
+};
+
+/// Payload for VT340 Sixel emission from either CPU RGBA32 pixels or GPU
+/// pre-quantized RGB555 keys. Fans dithering/mapping and 6-row band encoding
+/// across CPU cores via `io` (`allocator` **MUST** be thread-safe).
 pub const SixelPixelsPayload = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    rgba_pixels: []const u8 = &.{},
-    pitch: usize = 0,
     dims: PositiveDimsU32,
-    pre_quantized_keys: ?[]const u8 = null,
+    source: SixelSource,
 };
 
 /// Payload for iTerm2 Inline Images (OSC 1337) emission from encoded PNG or
@@ -170,23 +193,23 @@ fn writePayloadRaw(
             k.clear_first,
             k.image_id,
         ),
-        .sixel => |s| if (s.pre_quantized_keys) |keys|
-            sixel.writeSixelPreviewFromKeys(
+        .sixel => |s| switch (s.source) {
+            .pre_quantized_keys => |keys| sixel.writeSixelPreviewFromKeys(
                 s.allocator,
                 s.io,
                 writer,
                 keys,
                 s.dims,
-            )
-        else
-            sixel.writeSixelPreview(
+            ),
+            .rgba => |v| sixel.writeSixelPreview(
                 s.allocator,
                 s.io,
                 writer,
-                s.rgba_pixels,
-                s.pitch,
+                v.pixels,
+                v.pitch,
                 s.dims,
             ),
+        },
         .iterm2 => |it| iterm2.writeIterm2Preview(
             writer,
             it.image_bytes,
@@ -216,17 +239,23 @@ fn validatePayload(payload: PreviewPayload) !void {
             if (s.dims.w > 4096 or s.dims.h > 4096) {
                 return error.DimensionsTooLarge;
             }
-            if (s.pre_quantized_keys) |keys| {
-                const req = @as(u64, s.dims.w) * @as(u64, s.dims.h) * 2;
-                if (req > keys.len) return error.BufferTooSmall;
-            } else {
-                const row_bytes = @as(u64, s.dims.w) * 4;
-                if (s.pitch < row_bytes) return error.InvalidPitch;
-                if (@as(u64, s.dims.h - 1) *| @as(u64, s.pitch) +| row_bytes >
-                    s.rgba_pixels.len)
-                {
-                    return error.BufferTooSmall;
-                }
+            switch (s.source) {
+                .pre_quantized_keys => |keys| {
+                    const req = @as(u64, s.dims.w) * @as(u64, s.dims.h) * 2;
+                    if (req > keys.len) return error.BufferTooSmall;
+                },
+                .rgba => |v| {
+                    if (v.dims.w != s.dims.w or v.dims.h != s.dims.h) {
+                        return error.InvalidDimensions;
+                    }
+                    const row_bytes = @as(u64, s.dims.w) * 4;
+                    if (v.pitch < row_bytes) return error.InvalidPitch;
+                    if (@as(u64, s.dims.h - 1) *| @as(u64, v.pitch) +|
+                        row_bytes > v.pixels.len)
+                    {
+                        return error.BufferTooSmall;
+                    }
+                },
             }
         },
         .halfblocks => |hb| {
@@ -405,9 +434,14 @@ test "writePreview formats Kitty t=t, Sixel, iTerm2, and tmux passthrough" {
         .sixel = .{
             .allocator = std.testing.allocator,
             .io = std.testing.io,
-            .rgba_pixels = &px,
-            .pitch = 4,
             .dims = .{ .w = 1, .h = 1 },
+            .source = .{
+                .rgba = .{
+                    .pixels = &px,
+                    .pitch = 4,
+                    .dims = .{ .w = 1, .h = 1 },
+                },
+            },
         },
     }, .{});
     try std.testing.expect(
@@ -465,4 +499,5 @@ test {
     _ = kitty;
     _ = parallel_mod;
     _ = sixel;
+    _ = transfer;
 }

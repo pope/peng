@@ -266,24 +266,22 @@ pub fn main(init: std.process.Init) !void {
             }
 
             const rgba = surfaceRgbaView(preview);
-            const is_opaque = termgfx.isRgbaOpaque(
-                rgba.pixels,
-                rgba.pitch,
-                preview.dims,
-            );
             const png_backend: ?termgfx.PngZlibBackend =
                 if (deflate.available) .{
                     .compress_zlib = deflate.zlibCompressAlloc,
                     .crc32_chunk = deflate.crc32Chunk,
                     .level = 1,
                 } else null;
-            const png_bytes = termgfx.encodeFastPngParallelAlloc(
+            const png_bytes = termgfx.encodePngParallelAlloc(
                 gpa,
                 io,
-                rgba.pixels,
-                rgba.pitch,
-                preview.dims,
-                is_opaque,
+                .{
+                    .rgba = .{
+                        .pixels = rgba.pixels,
+                        .pitch = rgba.pitch,
+                        .dims = preview.dims,
+                    },
+                },
                 .level_1,
                 if (target.is_remote) .paeth else .sub,
                 png_backend,
@@ -320,9 +318,14 @@ pub fn main(init: std.process.Init) !void {
                 .sixel = .{
                     .allocator = gpa,
                     .io = io,
-                    .rgba_pixels = rgba.pixels,
-                    .pitch = rgba.pitch,
                     .dims = preview.dims,
+                    .source = .{
+                        .rgba = .{
+                            .pixels = rgba.pixels,
+                            .pitch = rgba.pitch,
+                            .dims = preview.dims,
+                        },
+                    },
                 },
             }, preview_opts)) {
                 std.process.exit(1);

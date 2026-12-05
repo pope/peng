@@ -984,3 +984,95 @@ test "CompressionMode parses case-insensitively and resolves remote flag" {
     try std.testing.expect(!CompressionMode.never.isCompressed(false));
     try std.testing.expect(!CompressionMode.never.isCompressed(true));
 }
+
+/// Resolves the effective `KittyTransferMode` from `target` and `compress`
+/// overrides (mapping `.always` -> `.direct` PNG and remote `.never` ->
+/// `.direct_rgba` raw pixels).
+pub fn resolveKittyTransfer(
+    target: ResolvedTarget,
+    compress: CompressionMode,
+) KittyTransferMode {
+    return switch (target.kitty_transfer) {
+        .shm, .temp_file => target.kitty_transfer,
+        .auto => switch (compress) {
+            .auto => .auto,
+            .always => .direct,
+            .never => if (target.is_remote) .direct_rgba else .auto,
+        },
+        .direct, .direct_rgba => switch (compress) {
+            .auto => target.kitty_transfer,
+            .always => .direct,
+            .never => .direct_rgba,
+        },
+    };
+}
+
+/// Returns a concise human-readable protocol/transport label for HUD stats
+/// overlays matching the active `target` and `compress` policy.
+pub fn protocolDisplayLabel(
+    target: ResolvedTarget,
+    compress: CompressionMode,
+) []const u8 {
+    const compressed = compress.isCompressed(target.is_remote);
+    return switch (target.protocol) {
+        .kitty => switch (resolveKittyTransfer(target, compress)) {
+            .shm => "Kitty (shm)",
+            .temp_file => "Kitty (temp)",
+            .direct => "Kitty (PNG Paeth)",
+            .direct_rgba => "Kitty (direct raw)",
+            .auto => switch (target.transport) {
+                .direct => if (target.is_remote)
+                    "Kitty (SSH PNG Paeth)"
+                else
+                    "Kitty (local)",
+                .tmux_passthrough,
+                .tmux_unicode_placeholders,
+                => if (target.is_remote)
+                    "Kitty (tmux PNG Paeth)"
+                else
+                    "Kitty (tmux)",
+            },
+        },
+        .sixel => "Sixel",
+        .iterm2 => if (compressed)
+            "iTerm2 (JPEG)"
+        else
+            "iTerm2 (PNG Paeth)",
+        .halfblocks => "Halfblocks (SIMD)",
+    };
+}
+
+test "resolveKittyTransfer and protocolDisplayLabel reflect remote & compress" {
+    const local_kitty: ResolvedTarget = .{ .protocol = .kitty };
+    const ssh_kitty: ResolvedTarget = .{
+        .protocol = .kitty,
+        .is_remote = true,
+    };
+    try std.testing.expectEqual(
+        KittyTransferMode.auto,
+        resolveKittyTransfer(local_kitty, .auto),
+    );
+    try std.testing.expectEqual(
+        KittyTransferMode.direct,
+        resolveKittyTransfer(local_kitty, .always),
+    );
+    try std.testing.expectEqual(
+        KittyTransferMode.direct_rgba,
+        resolveKittyTransfer(ssh_kitty, .never),
+    );
+    try std.testing.expectEqualStrings(
+        "Kitty (SSH PNG Paeth)",
+        protocolDisplayLabel(ssh_kitty, .auto),
+    );
+    try std.testing.expectEqualStrings(
+        "iTerm2 (PNG Paeth)",
+        protocolDisplayLabel(.{ .protocol = .iterm2 }, .auto),
+    );
+    try std.testing.expectEqualStrings(
+        "iTerm2 (JPEG)",
+        protocolDisplayLabel(
+            .{ .protocol = .iterm2, .is_remote = true },
+            .auto,
+        ),
+    );
+}
