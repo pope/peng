@@ -116,14 +116,13 @@ direnv allow
 zig build
 ```
 
-This compiles six executables to `./zig-out/bin/`:
+This compiles five executables to `./zig-out/bin/`:
 
 1. `peng`: The primary GUI image viewer and resident `--server`.
 2. `peng-tui`: The interactive GPU-accelerated terminal image viewer and triage tool.
 3. `peng-msg`: A lightweight CLI client for sending IPC control messages.
 4. `peng-preview`: Standalone Kitty Graphics Protocol (`t=t`) terminal image previewer.
 5. `peng-precache`: Standalone parallel Freedesktop thumbnail pre-cacher.
-6. `peng-test-runner`: The automated visual regression test runner.
 
 ______________________________________________________________________
 
@@ -499,7 +498,7 @@ We have a native visual regression testing suite that runs the app in headless m
 zig build test
 
 # Overwrite golden baseline screenshots with the current run's outputs
-./zig-out/bin/peng-test-runner --update-baselines
+zig build test-integration -- --update-baselines
 ```
 
 Mismatched pixels are highlighted in red and saved as a diff image under `testfiles/current-run/diff_*.png`.
