@@ -630,13 +630,16 @@ fn decodeRawFile(args: *DecodeArgs, path: []const u8, is_pair: bool) bool {
     }
 
     const start_dec = std.Io.Clock.awake.now(io);
-    const surface = sdl.Surface.loadConstMemOpt(prev_bytes);
+    const dec_opt = sdl.Surface.loadConstMemCappedWithDimsOpt(
+        prev_bytes,
+        8192,
+    );
     const decode_time_ms = @as(
         f64,
         @floatFromInt(@max(0, start_dec.untilNow(io, .awake).nanoseconds)),
     ) / 1_000_000.0;
 
-    if (surface == null) {
+    if (dec_opt == null) {
         if (is_pair) return false;
         failDecodeWorker(
             workers,
@@ -650,16 +653,17 @@ fn decodeRawFile(args: *DecodeArgs, path: []const u8, is_pair: bool) bool {
         return true;
     }
 
+    const dec = dec_opt.?;
     if (cancel.isCanceled()) {
-        surface.?.destroy();
+        dec.surface.destroy();
         return true;
     }
 
-    const unscaled_w: f32 = @floatFromInt(surface.?.w());
-    const unscaled_h: f32 = @floatFromInt(surface.?.h());
+    const unscaled_w: f32 = @floatFromInt(dec.source_w);
+    const unscaled_h: f32 = @floatFromInt(dec.source_h);
     const conv_res = convertAndScaleSurface(
         io,
-        surface,
+        dec.surface,
         args.pixel_format,
         args.has_gpu_device,
     );
@@ -1237,7 +1241,10 @@ pub fn decodeWorker(args: *DecodeArgs) void {
     const full_bytes = payload.readRemaining(args) orelse return;
     const bytes_to_decode = if (raw_preview_slice) |s| s else full_bytes;
     const start_decode = std.Io.Clock.awake.now(io);
-    const surface = sdl.Surface.loadConstMemOpt(bytes_to_decode);
+    const dec_opt = sdl.Surface.loadConstMemCappedWithDimsOpt(
+        bytes_to_decode,
+        8192,
+    );
     const decode_time_ms = @as(
         f64,
         @floatFromInt(
@@ -1245,7 +1252,7 @@ pub fn decodeWorker(args: *DecodeArgs) void {
         ),
     ) / 1_000_000.0;
 
-    if (surface == null) {
+    if (dec_opt == null) {
         failDecodeWorker(
             workers,
             alloc,
@@ -1258,16 +1265,17 @@ pub fn decodeWorker(args: *DecodeArgs) void {
         return;
     }
 
+    const dec = dec_opt.?;
     if (cancel.isCanceled()) {
-        if (surface) |surf| surf.destroy();
+        dec.surface.destroy();
         return;
     }
 
-    const unscaled_w: f32 = @floatFromInt(surface.?.w());
-    const unscaled_h: f32 = @floatFromInt(surface.?.h());
+    const unscaled_w: f32 = @floatFromInt(dec.source_w);
+    const unscaled_h: f32 = @floatFromInt(dec.source_h);
     const conv_res = convertAndScaleSurface(
         io,
-        surface,
+        dec.surface,
         args.pixel_format,
         args.has_gpu_device,
     );

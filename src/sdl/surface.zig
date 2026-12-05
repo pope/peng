@@ -302,6 +302,28 @@ pub const Surface = struct {
         return if (raw) |r| .{ .ptr = r } else null;
     }
 
+    /// Decodes an image from an in-memory byte slice, using libturbojpeg DCT
+    /// downscaling into `RGB24` when a JPEG exceeds `max_dim` on either axis
+    /// (picking the largest DCT factor `<= max_dim` to avoid an expensive
+    /// full-resolution decode + `SDL_ScaleSurface` pass). Always returns the
+    /// original unscaled source dimensions alongside the decoded surface.
+    pub fn loadConstMemCappedWithDimsOpt(
+        bytes: []const u8,
+        max_dim: u32,
+    ) ?DecodedSurface {
+        if (has_turbojpeg and max_dim > 0) {
+            if (loadJpegCappedTurbo(bytes, max_dim)) |dec| {
+                return dec;
+            }
+        }
+        const surf = loadConstMemOpt(bytes) orelse return null;
+        return .{
+            .surface = surf,
+            .source_w = @intCast(@max(0, surf.w())),
+            .source_h = @intCast(@max(0, surf.h())),
+        };
+    }
+
     /// Decodes an image from an in-memory byte slice, using libturbojpeg fast
     /// DCT decoding (with native DCT downscaling when the source exceeds
     /// `(max_w, max_h)`) for JPEG inputs when available, and returning the
@@ -1273,6 +1295,105 @@ fn resampleUvToRgba32(
     return dst;
 }
 
+fn loadJpegCappedTurbo(
+    bytes: []const u8,
+    max_dim: u32,
+) ?DecodedSurface {
+    if (!has_turbojpeg) return null;
+    if (bytes.len < 3 or
+        bytes[0] != 0xFF or
+        bytes[1] != 0xD8 or
+        bytes[2] != 0xFF)
+    {
+        return null;
+    }
+    const jpeg_len = std.math.cast(c_ulong, bytes.len) orelse return null;
+
+    const handle = c.tjInitDecompress() orelse return null;
+    defer _ = c.tjDestroy(handle);
+
+    var src_w_c: c_int = 0;
+    var src_h_c: c_int = 0;
+    var subsamp: c_int = 0;
+    var colorspace: c_int = 0;
+    if (c.tjDecompressHeader3(
+        handle,
+        bytes.ptr,
+        jpeg_len,
+        &src_w_c,
+        &src_h_c,
+        &subsamp,
+        &colorspace,
+    ) != 0) {
+        return null;
+    }
+    if (src_w_c <= 0 or src_h_c <= 0) return null;
+
+    const src_w: u64 = @intCast(src_w_c);
+    const src_h: u64 = @intCast(src_h_c);
+    const cap: u64 = max_dim;
+    // Only engage DCT downscaling when the JPEG actually exceeds `max_dim`.
+    if (src_w <= cap and src_h <= cap) return null;
+
+    var best_fit_w: u64 = 0;
+    var best_fit_h: u64 = 0;
+    var smallest_w: u64 = src_w;
+    var smallest_h: u64 = src_h;
+    var num_factors: c_int = 0;
+    if (c.tjGetScalingFactors(&num_factors)) |factors| {
+        if (num_factors > 0) {
+            for (factors[0..@intCast(num_factors)]) |sf| {
+                if (sf.num <= 0 or sf.denom <= 0 or sf.num > sf.denom) {
+                    continue;
+                }
+                const num: u64 = @intCast(sf.num);
+                const denom: u64 = @intCast(sf.denom);
+                const sw = @divCeil(src_w * num, denom);
+                const sh = @divCeil(src_h * num, denom);
+                if (sw <= cap and sh <= cap and
+                    (sw > best_fit_w or (sw == best_fit_w and sh > best_fit_h)))
+                {
+                    best_fit_w = sw;
+                    best_fit_h = sh;
+                }
+                if (sw < smallest_w or
+                    (sw == smallest_w and sh < smallest_h))
+                {
+                    smallest_w = sw;
+                    smallest_h = sh;
+                }
+            }
+        }
+    }
+
+    const chosen_w = if (best_fit_w > 0) best_fit_w else smallest_w;
+    const chosen_h = if (best_fit_h > 0) best_fit_h else smallest_h;
+    const out_w = std.math.cast(i32, chosen_w) orelse return null;
+    const out_h = std.math.cast(i32, chosen_h) orelse return null;
+    const dst = Surface.create(out_w, out_h, PixelFormat.rgb24) orelse
+        return null;
+    const rc = c.tjDecompress2(
+        handle,
+        bytes.ptr,
+        jpeg_len,
+        dst.pixels(),
+        out_w,
+        dst.pitch(),
+        out_h,
+        c.TJPF_RGB,
+        c.TJFLAG_FASTDCT | c.TJFLAG_FASTUPSAMPLE,
+    );
+    if (rc != 0 and c.tjGetErrorCode(handle) != c.TJERR_WARNING) {
+        dst.destroy();
+        return null;
+    }
+    return .{
+        .surface = dst,
+        .source_w = std.math.cast(u32, src_w) orelse @intCast(out_w),
+        .source_h = std.math.cast(u32, src_h) orelse @intCast(out_h),
+    };
+}
+
 fn loadJpegScaledTurbo(
     bytes: []const u8,
     max_w: u32,
@@ -1449,6 +1570,29 @@ test "Surface.loadConstMemScaledOpt falls back on PNG and corrupt JPEG" {
     try std.testing.expect(
         Surface.loadConstMemScaledOpt(corrupt_jpg, 128, 128) == null,
     );
+}
+
+test "Surface.loadConstMemCappedWithDimsOpt caps JPEG <= max_dim in RGB24" {
+    const allocator = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(
+        io,
+        "testfiles/images/000_0_1024x682.jpg",
+        allocator,
+        .limited(4 * 1024 * 1024),
+    );
+    defer allocator.free(bytes);
+
+    const dec = Surface.loadConstMemCappedWithDimsOpt(bytes, 512) orelse
+        return error.DecodeFailed;
+    defer dec.surface.destroy();
+    try std.testing.expectEqual(@as(u32, 1024), dec.source_w);
+    try std.testing.expectEqual(@as(u32, 682), dec.source_h);
+    if (has_turbojpeg) {
+        try std.testing.expect(dec.surface.w() <= 512);
+        try std.testing.expect(dec.surface.h() <= 512);
+        try std.testing.expectEqual(PixelFormat.rgb24, dec.surface.format());
+    }
 }
 
 test "Surface.encodePreviewImageAlloc uses JPEG opaque, PNG alpha" {

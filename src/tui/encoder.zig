@@ -189,7 +189,9 @@ pub fn FrameEncoder(comptime Key: type) type {
         pending: ?Job = null,
         completed: ?Frame = null,
         in_flight_key: ?Key = null,
-        recycle_buf: ?[]u8 = null,
+        // Two-slot pool allows the main thread to stage frame N+1 while the
+        // worker still holds frame N's buffer without alloc/memset churn.
+        recycle_bufs: [2]?[]u8 = .{ null, null },
         generation: u64 = 0,
         stopping: bool = false,
         worker: ?std.Io.Future(void) = null,
@@ -227,9 +229,11 @@ pub fn FrameEncoder(comptime Key: type) type {
                 c.deinit(self.gpa, self.io);
                 self.completed = null;
             }
-            if (self.recycle_buf) |buf| {
-                self.gpa.free(buf);
-                self.recycle_buf = null;
+            for (&self.recycle_bufs) |*slot| {
+                if (slot.*) |buf| {
+                    self.gpa.free(buf);
+                    slot.* = null;
+                }
             }
         }
 
@@ -284,11 +288,32 @@ pub fn FrameEncoder(comptime Key: type) type {
         }
 
         /// Acquires a staging pixel buffer of at least `min_len` bytes,
-        /// reusing the recycled buffer when large enough.
+        /// reusing a recycled buffer when large enough.
         pub fn acquireStagingBuf(self: *Self, min_len: usize) ![]u8 {
             self.mutex.lockUncancelable(self.io);
-            const reused = self.recycle_buf;
-            self.recycle_buf = null;
+            var best_idx: ?usize = null;
+            var fallback_idx: ?usize = null;
+            for (self.recycle_bufs, 0..) |slot, i| {
+                const buf = slot orelse continue;
+                if (buf.len >= min_len) {
+                    if (best_idx == null or
+                        buf.len < self.recycle_bufs[best_idx.?].?.len)
+                    {
+                        best_idx = i;
+                    }
+                } else if (fallback_idx == null) {
+                    fallback_idx = i;
+                }
+            }
+            const reused: ?[]u8 = if (best_idx) |idx| blk: {
+                const buf = self.recycle_bufs[idx].?;
+                self.recycle_bufs[idx] = null;
+                break :blk buf;
+            } else if (fallback_idx) |idx| blk: {
+                const buf = self.recycle_bufs[idx].?;
+                self.recycle_bufs[idx] = null;
+                break :blk buf;
+            } else null;
             self.mutex.unlock(self.io);
 
             if (reused) |buf| {
@@ -313,15 +338,24 @@ pub fn FrameEncoder(comptime Key: type) type {
         }
 
         fn recyclePixelsLocked(self: *Self, buf: []u8) void {
-            if (self.recycle_buf) |existing| {
-                if (buf.len > existing.len) {
-                    self.gpa.free(existing);
-                    self.recycle_buf = buf;
-                } else {
-                    self.gpa.free(buf);
+            for (&self.recycle_bufs) |*slot| {
+                if (slot.* == null) {
+                    slot.* = buf;
+                    return;
                 }
+            }
+            // Both slots occupied: replace the smallest slot if `buf` is
+            // larger, otherwise free `buf`.
+            var min_idx: usize = 0;
+            if (self.recycle_bufs[1].?.len < self.recycle_bufs[0].?.len) {
+                min_idx = 1;
+            }
+            const existing = self.recycle_bufs[min_idx].?;
+            if (buf.len > existing.len) {
+                self.gpa.free(existing);
+                self.recycle_bufs[min_idx] = buf;
             } else {
-                self.recycle_buf = buf;
+                self.gpa.free(buf);
             }
         }
 
@@ -1207,6 +1241,20 @@ test "FrameEncoder encodes Kitty direct PNG, notifies, and recycles staging" {
     // Staging buffer was recycled and can be reacquired without reallocating.
     const buf2 = try enc.acquireStagingBuf(@as(usize, pitch) * h);
     gpa.free(buf2);
+
+    // Two-slot pool retains two distinct buffers across back-to-back recycles.
+    const a = try gpa.alloc(u8, 64);
+    const b = try gpa.alloc(u8, 128);
+    enc.mutex.lockUncancelable(io);
+    enc.recyclePixelsLocked(a);
+    enc.recyclePixelsLocked(b);
+    enc.mutex.unlock(io);
+    const r1 = try enc.acquireStagingBuf(64);
+    const r2 = try enc.acquireStagingBuf(64);
+    try std.testing.expectEqual(@as(usize, 64), r1.len);
+    try std.testing.expectEqual(@as(usize, 128), r2.len);
+    gpa.free(r1);
+    gpa.free(r2);
 }
 
 test "encodeJobOffThread handles RGB24 direct_rgba and temp_file transfers" {
