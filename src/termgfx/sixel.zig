@@ -641,23 +641,77 @@ fn ditherBayerSimdRows(
     }
 }
 
-inline fn mergeColumnBit(
-    col_colors: *[6]u8,
-    col_masks: *[6]u8,
-    col_len: *usize,
-    ci: u8,
-    comptime bit_mask: u8,
+inline fn emitColumn6(
+    x: usize,
+    c0: u8,
+    c1: u8,
+    c2: u8,
+    c3: u8,
+    c4: u8,
+    c5: u8,
+    raw_entries: []BandEntry,
+    raw_len: *usize,
+    color_counts: *[max_colors]u32,
 ) void {
-    const n = col_len.*;
-    for (0..n) |j| {
-        if (col_colors[j] == ci) {
-            col_masks[j] |= bit_mask;
-            return;
-        }
+    const x16: u16 = @intCast(x);
+    const m0: u8 = 1 |
+        (@as(u8, @intFromBool(c1 == c0)) << 1) |
+        (@as(u8, @intFromBool(c2 == c0)) << 2) |
+        (@as(u8, @intFromBool(c3 == c0)) << 3) |
+        (@as(u8, @intFromBool(c4 == c0)) << 4) |
+        (@as(u8, @intFromBool(c5 == c0)) << 5);
+    raw_entries[raw_len.*] = .{ .x = x16, .color = c0, .mask = m0 };
+    raw_len.* += 1;
+    color_counts[c0] += 1;
+    var seen: u8 = m0;
+    if (seen == 0x3F) return;
+
+    if ((seen & 2) == 0) {
+        const m1: u8 = 2 |
+            (@as(u8, @intFromBool(c2 == c1)) << 2) |
+            (@as(u8, @intFromBool(c3 == c1)) << 3) |
+            (@as(u8, @intFromBool(c4 == c1)) << 4) |
+            (@as(u8, @intFromBool(c5 == c1)) << 5);
+        raw_entries[raw_len.*] = .{ .x = x16, .color = c1, .mask = m1 };
+        raw_len.* += 1;
+        color_counts[c1] += 1;
+        seen |= m1;
+        if (seen == 0x3F) return;
     }
-    col_colors[n] = ci;
-    col_masks[n] = bit_mask;
-    col_len.* = n + 1;
+    if ((seen & 4) == 0) {
+        const m2: u8 = 4 |
+            (@as(u8, @intFromBool(c3 == c2)) << 3) |
+            (@as(u8, @intFromBool(c4 == c2)) << 4) |
+            (@as(u8, @intFromBool(c5 == c2)) << 5);
+        raw_entries[raw_len.*] = .{ .x = x16, .color = c2, .mask = m2 };
+        raw_len.* += 1;
+        color_counts[c2] += 1;
+        seen |= m2;
+        if (seen == 0x3F) return;
+    }
+    if ((seen & 8) == 0) {
+        const m3: u8 = 8 |
+            (@as(u8, @intFromBool(c4 == c3)) << 4) |
+            (@as(u8, @intFromBool(c5 == c3)) << 5);
+        raw_entries[raw_len.*] = .{ .x = x16, .color = c3, .mask = m3 };
+        raw_len.* += 1;
+        color_counts[c3] += 1;
+        seen |= m3;
+        if (seen == 0x3F) return;
+    }
+    if ((seen & 16) == 0) {
+        const m4: u8 = 16 | (@as(u8, @intFromBool(c5 == c4)) << 5);
+        raw_entries[raw_len.*] = .{ .x = x16, .color = c4, .mask = m4 };
+        raw_len.* += 1;
+        color_counts[c4] += 1;
+        seen |= m4;
+        if (seen == 0x3F) return;
+    }
+    if ((seen & 32) == 0) {
+        raw_entries[raw_len.*] = .{ .x = x16, .color = c5, .mask = 32 };
+        raw_len.* += 1;
+        color_counts[c5] += 1;
+    }
 }
 
 /// Emits one 6-row Sixel band using a single-pass sparse column scan and
@@ -688,44 +742,71 @@ fn writeSixelBandSparse(
         const r3 = row_slices[3];
         const r4 = row_slices[4];
         const r5 = row_slices[5];
-        for (0..w) |x| {
-            const c0 = r0[x];
-            const c1 = r1[x];
-            const c2 = r2[x];
-            const c3 = r3[x];
-            const c4 = r4[x];
-            const c5 = r5[x];
-            if (c0 == c1 and c0 == c2 and c0 == c3 and c0 == c4 and c0 == c5) {
-                raw_entries[raw_len] = .{
-                    .x = @intCast(x),
-                    .color = c0,
-                    .mask = 0x3F,
-                };
-                raw_len += 1;
-                color_counts[c0] += 1;
-                continue;
+        const Vec16 = @Vector(16, u8);
+        var x: usize = 0;
+        while (x + 16 <= w) : (x += 16) {
+            const v0: Vec16 = r0[x..][0..16].*;
+            const v1: Vec16 = r1[x..][0..16].*;
+            const v2: Vec16 = r2[x..][0..16].*;
+            const v3: Vec16 = r3[x..][0..16].*;
+            const v4: Vec16 = r4[x..][0..16].*;
+            const v5: Vec16 = r5[x..][0..16].*;
+            const all_eq = (v0 == v1) & (v0 == v2) & (v0 == v3) &
+                (v0 == v4) & (v0 == v5);
+            const uniform_mask: u16 = @bitCast(all_eq);
+            if (uniform_mask == 0xFFFF) {
+                inline for (0..16) |i| {
+                    const ci = r0[x + i];
+                    raw_entries[raw_len] = .{
+                        .x = @intCast(x + i),
+                        .color = ci,
+                        .mask = 0x3F,
+                    };
+                    raw_len += 1;
+                    color_counts[ci] += 1;
+                }
+            } else {
+                for (0..16) |i| {
+                    const col_x = x + i;
+                    if (((uniform_mask >> @intCast(i)) & 1) != 0) {
+                        const ci = r0[col_x];
+                        raw_entries[raw_len] = .{
+                            .x = @intCast(col_x),
+                            .color = ci,
+                            .mask = 0x3F,
+                        };
+                        raw_len += 1;
+                        color_counts[ci] += 1;
+                    } else {
+                        emitColumn6(
+                            col_x,
+                            r0[col_x],
+                            r1[col_x],
+                            r2[col_x],
+                            r3[col_x],
+                            r4[col_x],
+                            r5[col_x],
+                            raw_entries,
+                            &raw_len,
+                            &color_counts,
+                        );
+                    }
+                }
             }
-            var col_colors: [6]u8 = undefined;
-            var col_masks: [6]u8 = undefined;
-            col_colors[0] = c0;
-            col_masks[0] = 1;
-            var col_len: usize = 1;
-            mergeColumnBit(&col_colors, &col_masks, &col_len, c1, 2);
-            mergeColumnBit(&col_colors, &col_masks, &col_len, c2, 4);
-            mergeColumnBit(&col_colors, &col_masks, &col_len, c3, 8);
-            mergeColumnBit(&col_colors, &col_masks, &col_len, c4, 16);
-            mergeColumnBit(&col_colors, &col_masks, &col_len, c5, 32);
-
-            for (0..col_len) |j| {
-                const ci = col_colors[j];
-                raw_entries[raw_len] = .{
-                    .x = @intCast(x),
-                    .color = ci,
-                    .mask = col_masks[j],
-                };
-                raw_len += 1;
-                color_counts[ci] += 1;
-            }
+        }
+        while (x < w) : (x += 1) {
+            emitColumn6(
+                x,
+                r0[x],
+                r1[x],
+                r2[x],
+                r3[x],
+                r4[x],
+                r5[x],
+                raw_entries,
+                &raw_len,
+                &color_counts,
+            );
         }
     } else {
         for (0..w) |x| {
