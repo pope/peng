@@ -404,6 +404,11 @@ fn verifyServerModeAndAutoSpawn(
         }
     }
     try env.put("XDG_RUNTIME_DIR", xdg_dir);
+    // Isolate terminal/remote env so Kitty preview assertions are
+    // deterministic regardless of the host terminal (e.g. Foot, tmux, SSH).
+    _ = env.swapRemove("TMUX");
+    _ = env.swapRemove("SSH_CONNECTION");
+    _ = env.swapRemove("SSH_TTY");
 
     const msg_bin = "./zig-out/bin/peng-msg";
     errdefer {
@@ -487,6 +492,8 @@ fn verifyServerModeAndAutoSpawn(
         const out_prev = try runPengMsg(gpa, io, &env, &.{
             msg_bin,
             "preview",
+            "--protocol",
+            "kitty",
             "--clear",
             "160",
             "120",
