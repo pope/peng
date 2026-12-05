@@ -248,46 +248,132 @@ pub const Surface = struct {
         const src_base = src.pixels();
         const dst_base = dst.pixels();
 
+        const Vec4u32 = @Vector(4, u32);
+        const rev4_mask = [4]i32{ 3, 2, 1, 0 };
         switch (quarter_turns_cw) {
             0 => unreachable,
             1 => {
-                // 90° CW: dst(x, y) = src(y, src_h - 1 - x),
-                // dst_w = src_h, dst_h = src_w
-                for (0..src_w) |dy| {
-                    const dst_row = dst_base + dy * dst_pitch;
-                    for (0..src_h) |dx| {
-                        const sy = src_h - 1 - dx;
-                        const sx = dy;
-                        const src_px = src_base + sy * src_pitch + sx * 4;
-                        const dst_px = dst_row + dx * 4;
-                        @memcpy(dst_px[0..4], src_px[0..4]);
+                // 90° CW: dst(dx, dy) = src(dy, src_h - 1 - dx),
+                // dst_w = src_h, dst_h = src_w. Tiled 4x4 SIMD transpose
+                // keeps both source reads and destination writes contiguous.
+                var sy_tile: usize = 0;
+                while (sy_tile + 4 <= src_h) : (sy_tile += 4) {
+                    const dx_base = src_h - 4 - sy_tile;
+                    var sx_tile: usize = 0;
+                    while (sx_tile + 4 <= src_w) : (sx_tile += 4) {
+                        const r0 = loadU32x4(
+                            src_base + (sy_tile + 3) * src_pitch + sx_tile * 4,
+                        );
+                        const r1 = loadU32x4(
+                            src_base + (sy_tile + 2) * src_pitch + sx_tile * 4,
+                        );
+                        const r2 = loadU32x4(
+                            src_base + (sy_tile + 1) * src_pitch + sx_tile * 4,
+                        );
+                        const r3 = loadU32x4(
+                            src_base + (sy_tile + 0) * src_pitch + sx_tile * 4,
+                        );
+                        const t = transpose4x4U32(r0, r1, r2, r3);
+                        inline for (0..4) |row| {
+                            const d = dst_base + (sx_tile + row) * dst_pitch +
+                                dx_base * 4;
+                            storeU32x4(d, t[row]);
+                        }
+                    }
+                    // Remaining columns (< 4) for this 4-row strip
+                    var dy = sx_tile;
+                    while (dy < src_w) : (dy += 1) {
+                        const dst_row = dst_base + dy * dst_pitch;
+                        for (0..4) |k| {
+                            const dx = dx_base + k;
+                            const sy = src_h - 1 - dx;
+                            const sp = src_base + sy * src_pitch + dy * 4;
+                            @memcpy((dst_row + dx * 4)[0..4], sp[0..4]);
+                        }
+                    }
+                }
+                // Remaining rows (< 4)
+                var sy = sy_tile;
+                while (sy < src_h) : (sy += 1) {
+                    const dx = src_h - 1 - sy;
+                    const src_row = src_base + sy * src_pitch;
+                    for (0..src_w) |dy| {
+                        const dst_px = dst_base + dy * dst_pitch + dx * 4;
+                        @memcpy(dst_px[0..4], (src_row + dy * 4)[0..4]);
                     }
                 }
             },
             2 => {
-                // 180°: dst(x, y) = src(src_w - 1 - x, src_h - 1 - y)
+                // 180°: dst(dx, dy) = src(src_w - 1 - dx, src_h - 1 - dy)
                 for (0..src_h) |dy| {
                     const sy = src_h - 1 - dy;
                     const src_row = src_base + sy * src_pitch;
                     const dst_row = dst_base + dy * dst_pitch;
-                    for (0..src_w) |dx| {
+                    var dx: usize = 0;
+                    while (dx + 4 <= src_w) : (dx += 4) {
+                        const sx = src_w - 4 - dx;
+                        const v = loadU32x4(src_row + sx * 4);
+                        const rev: Vec4u32 =
+                            @shuffle(u32, v, undefined, rev4_mask);
+                        storeU32x4(dst_row + dx * 4, rev);
+                    }
+                    while (dx < src_w) : (dx += 1) {
                         const sx = src_w - 1 - dx;
-                        const src_px = src_row + sx * 4;
-                        const dst_px = dst_row + dx * 4;
-                        @memcpy(dst_px[0..4], src_px[0..4]);
+                        @memcpy(
+                            (dst_row + dx * 4)[0..4],
+                            (src_row + sx * 4)[0..4],
+                        );
                     }
                 }
             },
             3 => {
-                // 270° clockwise (90° CCW): dst(x, y) = src(src_w - 1 - y, x)
-                for (0..src_w) |dy| {
-                    const sx = src_w - 1 - dy;
-                    const dst_row = dst_base + dy * dst_pitch;
-                    for (0..src_h) |dx| {
-                        const sy = dx;
-                        const src_px = src_base + sy * src_pitch + sx * 4;
-                        const dst_px = dst_row + dx * 4;
-                        @memcpy(dst_px[0..4], src_px[0..4]);
+                // 270° CW (90° CCW): dst(dx, dy) = src(src_w - 1 - dy, dx),
+                // dst_w = src_h, dst_h = src_w. Tiled 4x4 SIMD transpose.
+                var sy_tile: usize = 0;
+                while (sy_tile + 4 <= src_h) : (sy_tile += 4) {
+                    var sx_tile: usize = 0;
+                    while (sx_tile + 4 <= src_w) : (sx_tile += 4) {
+                        const dy_base = src_w - 4 - sx_tile;
+                        const r0 = loadU32x4(
+                            src_base + (sy_tile + 0) * src_pitch + sx_tile * 4,
+                        );
+                        const r1 = loadU32x4(
+                            src_base + (sy_tile + 1) * src_pitch + sx_tile * 4,
+                        );
+                        const r2 = loadU32x4(
+                            src_base + (sy_tile + 2) * src_pitch + sx_tile * 4,
+                        );
+                        const r3 = loadU32x4(
+                            src_base + (sy_tile + 3) * src_pitch + sx_tile * 4,
+                        );
+                        const t = transpose4x4U32(r0, r1, r2, r3);
+                        inline for (0..4) |row| {
+                            const d = dst_base +
+                                (dy_base + (3 - row)) * dst_pitch +
+                                sy_tile * 4;
+                            storeU32x4(d, t[row]);
+                        }
+                    }
+                    // Remaining columns (< 4) for this 4-row strip
+                    var sx = sx_tile;
+                    while (sx < src_w) : (sx += 1) {
+                        const dy = src_w - 1 - sx;
+                        const dst_row = dst_base + dy * dst_pitch;
+                        for (0..4) |k| {
+                            const dx = sy_tile + k;
+                            const sp = src_base + dx * src_pitch + sx * 4;
+                            @memcpy((dst_row + dx * 4)[0..4], sp[0..4]);
+                        }
+                    }
+                }
+                // Remaining rows (< 4)
+                var sy = sy_tile;
+                while (sy < src_h) : (sy += 1) {
+                    const src_row = src_base + sy * src_pitch;
+                    for (0..src_w) |sx| {
+                        const dy = src_w - 1 - sx;
+                        const dst_px = dst_base + dy * dst_pitch + sy * 4;
+                        @memcpy(dst_px[0..4], (src_row + sx * 4)[0..4]);
                     }
                 }
             },
@@ -721,6 +807,32 @@ pub const Surface = struct {
         return false;
     }
 };
+
+inline fn loadU32x4(ptr: [*]const u8) @Vector(4, u32) {
+    return @bitCast(ptr[0..16].*);
+}
+
+inline fn storeU32x4(ptr: [*]u8, v: @Vector(4, u32)) void {
+    ptr[0..16].* = @bitCast(v);
+}
+
+inline fn transpose4x4U32(
+    r0: @Vector(4, u32),
+    r1: @Vector(4, u32),
+    r2: @Vector(4, u32),
+    r3: @Vector(4, u32),
+) [4]@Vector(4, u32) {
+    const t0 = @shuffle(u32, r0, r1, [4]i32{ 0, 1, -1, -2 });
+    const t1 = @shuffle(u32, r0, r1, [4]i32{ 2, 3, -3, -4 });
+    const t2 = @shuffle(u32, r2, r3, [4]i32{ 0, 1, -1, -2 });
+    const t3 = @shuffle(u32, r2, r3, [4]i32{ 2, 3, -3, -4 });
+    return .{
+        @shuffle(u32, t0, t2, [4]i32{ 0, 2, -1, -3 }),
+        @shuffle(u32, t0, t2, [4]i32{ 1, 3, -2, -4 }),
+        @shuffle(u32, t1, t3, [4]i32{ 0, 2, -1, -3 }),
+        @shuffle(u32, t1, t3, [4]i32{ 1, 3, -2, -4 }),
+    };
+}
 
 /// High-performance SIMD-accelerated 24-bit RGB to 32-bit RGBA pixel conversion
 /// using Zig @Vector and @shuffle.
@@ -1634,4 +1746,62 @@ test "Surface.encodePreviewImageAlloc uses JPEG opaque, PNG alpha" {
     const alpha_bytes = try surf.encodePreviewImageAlloc(allocator, 85);
     defer allocator.free(alpha_bytes);
     try std.testing.expect(std.mem.startsWith(u8, alpha_bytes, "\x89PNG"));
+}
+
+test "Surface.rotateOrthogonal SIMD tiles and tails match exact coordinates" {
+    const w: usize = 11;
+    const h: usize = 7;
+    const src = Surface.create(w, h, PixelFormat.rgba32) orelse
+        return error.CreateFailed;
+    defer src.destroy();
+
+    const sp: usize = @intCast(src.pitch());
+    const spx = src.pixels();
+    for (0..h) |y| {
+        for (0..w) |x| {
+            const off = y * sp + x * 4;
+            spx[off + 0] = @intCast(x * 17 + 3);
+            spx[off + 1] = @intCast(y * 31 + 5);
+            spx[off + 2] = @intCast((x ^ y) * 13);
+            spx[off + 3] = 255;
+        }
+    }
+
+    for ([_]u2{ 1, 2, 3 }) |turns| {
+        const rot = src.rotateOrthogonal(turns) orelse
+            return error.RotateFailed;
+        defer rot.destroy();
+        const rw: usize = @intCast(rot.w());
+        const rh: usize = @intCast(rot.h());
+        const rp: usize = @intCast(rot.pitch());
+        const rpx = rot.pixels();
+        if (turns == 2) {
+            try std.testing.expectEqual(w, rw);
+            try std.testing.expectEqual(h, rh);
+        } else {
+            try std.testing.expectEqual(h, rw);
+            try std.testing.expectEqual(w, rh);
+        }
+        for (0..rh) |dy| {
+            for (0..rw) |dx| {
+                const sx: usize = switch (turns) {
+                    1 => dy,
+                    2 => w - 1 - dx,
+                    3 => w - 1 - dy,
+                    0 => unreachable,
+                };
+                const sy: usize = switch (turns) {
+                    1 => h - 1 - dx,
+                    2 => h - 1 - dy,
+                    3 => dx,
+                    0 => unreachable,
+                };
+                try std.testing.expectEqualSlices(
+                    u8,
+                    (spx + sy * sp + sx * 4)[0..4],
+                    (rpx + dy * rp + dx * 4)[0..4],
+                );
+            }
+        }
+    }
 }

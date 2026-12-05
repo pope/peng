@@ -123,25 +123,24 @@ pub fn isRgbaOpaque(
     const req = @as(u64, h - 1) *| @as(u64, pitch) +| @as(u64, row_bytes);
     if (req > pixels.len) return false;
 
-    const Vec8u8 = @Vector(8, u8);
-    const opaque_vec: Vec8u8 = @splat(255);
+    const alpha_mask: Vec16u8 = .{
+        0, 0, 0, 255, 0, 0, 0, 255,
+        0, 0, 0, 255, 0, 0, 0, 255,
+    };
 
     for (0..h) |y| {
         const row = pixels[y * pitch .. y * pitch + row_bytes];
         var x: usize = 0;
         while (x + 8 <= w) : (x += 8) {
             const off = x * 4;
-            const alphas: Vec8u8 = .{
-                row[off + 3],
-                row[off + 7],
-                row[off + 11],
-                row[off + 15],
-                row[off + 19],
-                row[off + 23],
-                row[off + 27],
-                row[off + 31],
-            };
-            if (!@reduce(.And, alphas == opaque_vec)) return false;
+            const v0: Vec16u8 = row[off..][0..16].*;
+            const v1: Vec16u8 = row[off + 16 ..][0..16].*;
+            const combined = (v0 & v1) & alpha_mask;
+            if (!@reduce(.And, combined == alpha_mask)) return false;
+        }
+        while (x + 4 <= w) : (x += 4) {
+            const v: Vec16u8 = row[x * 4 ..][0..16].*;
+            if (!@reduce(.And, (v & alpha_mask) == alpha_mask)) return false;
         }
         while (x < w) : (x += 1) {
             if (row[x * 4 + 3] < 255) return false;
@@ -149,6 +148,10 @@ pub fn isRgbaOpaque(
     }
     return true;
 }
+
+const Vec16u8 = @Vector(16, u8);
+const Vec16i16 = @Vector(16, i16);
+const rgb24_pack_mask = [12]i32{ 0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14 };
 
 /// Packs a strided RGBA32 image (`dims.w x dims.h`, byte stride `pitch`) into
 /// tightly-packed RGB24 bytes in `dest`, dropping the alpha channel. Asserts
@@ -169,6 +172,12 @@ pub fn packRgbaToRgb24(
     for (0..h) |y| {
         const row = pixels[y * pitch .. y * pitch + w * 4];
         var x: usize = 0;
+        while (x + 4 <= w) : (x += 4) {
+            const v: Vec16u8 = row[x * 4 ..][0..16].*;
+            dest[dst_off..][0..12].* =
+                @shuffle(u8, v, undefined, rgb24_pack_mask);
+            dst_off += 12;
+        }
         while (x < w) : (x += 1) {
             const src_off = x * 4;
             dest[dst_off + 0] = row[src_off + 0];
@@ -231,6 +240,11 @@ fn filterRowSubRgba(dst: []u8, src: []const u8, w: usize) void {
     @memcpy(dst[1..5], src[0..4]);
     var i: usize = 4;
     const row_bytes = w * 4;
+    while (i + 16 <= row_bytes) : (i += 16) {
+        const cur: Vec16u8 = src[i..][0..16].*;
+        const left: Vec16u8 = src[i - 4 ..][0..16].*;
+        dst[1 + i ..][0..16].* = cur -% left;
+    }
     while (i < row_bytes) : (i += 1) {
         dst[1 + i] = src[i] -% src[i - 4];
     }
@@ -239,26 +253,26 @@ fn filterRowSubRgba(dst: []u8, src: []const u8, w: usize) void {
 fn filterRowSubRgb24FromRgba(dst: []u8, src: []const u8, w: usize) void {
     dst[0] = 1; // PNG Sub filter
     if (w == 0) return;
-    var prev_r = src[0];
-    var prev_g = src[1];
-    var prev_b = src[2];
-    dst[1] = prev_r;
-    dst[2] = prev_g;
-    dst[3] = prev_b;
+    dst[1] = src[0];
+    dst[2] = src[1];
+    dst[3] = src[2];
 
     var x: usize = 1;
     var dst_off: usize = 4;
+    while (x + 4 <= w) : (x += 4) {
+        const cur: Vec16u8 = src[x * 4 ..][0..16].*;
+        const left: Vec16u8 = src[(x - 1) * 4 ..][0..16].*;
+        const diff = cur -% left;
+        dst[dst_off..][0..12].* =
+            @shuffle(u8, diff, undefined, rgb24_pack_mask);
+        dst_off += 12;
+    }
     while (x < w) : (x += 1) {
         const s = x * 4;
-        const r = src[s + 0];
-        const g = src[s + 1];
-        const b = src[s + 2];
-        dst[dst_off + 0] = r -% prev_r;
-        dst[dst_off + 1] = g -% prev_g;
-        dst[dst_off + 2] = b -% prev_b;
-        prev_r = r;
-        prev_g = g;
-        prev_b = b;
+        const p = (x - 1) * 4;
+        dst[dst_off + 0] = src[s + 0] -% src[p + 0];
+        dst[dst_off + 1] = src[s + 1] -% src[p + 1];
+        dst[dst_off + 2] = src[s + 2] -% src[p + 2];
         dst_off += 3;
     }
 }
@@ -276,30 +290,47 @@ inline fn paethPredictor(a: u8, b: u8, c: u8) u8 {
     return c;
 }
 
+inline fn paethPredictorVec16(a: Vec16u8, b: Vec16u8, c: Vec16u8) Vec16u8 {
+    const ai: Vec16i16 = a;
+    const bi: Vec16i16 = b;
+    const ci: Vec16i16 = c;
+    const da = bi - ci;
+    const db = ai - ci;
+    const pa = @abs(da);
+    const pb = @abs(db);
+    const pc = @abs(da + db);
+    const bc = @select(u8, pb <= pc, b, c);
+    return @select(u8, (pa <= pb) & (pa <= pc), a, bc);
+}
+
 fn filterRowPaethRgba(
     dst: []u8,
     src: []const u8,
     prev_opt: ?[]const u8,
     w: usize,
 ) void {
-    dst[0] = 4; // PNG Paeth filter
-    if (w == 0) return;
-    const row_bytes = w * 4;
     if (prev_opt) |prev| {
+        dst[0] = 4; // PNG Paeth filter
+        if (w == 0) return;
+        const row_bytes = w * 4;
         for (0..4) |i| {
             dst[1 + i] = src[i] -% prev[i];
         }
         var i: usize = 4;
+        while (i + 16 <= row_bytes) : (i += 16) {
+            const cur: Vec16u8 = src[i..][0..16].*;
+            const left: Vec16u8 = src[i - 4 ..][0..16].*;
+            const up: Vec16u8 = prev[i..][0..16].*;
+            const ul: Vec16u8 = prev[i - 4 ..][0..16].*;
+            dst[1 + i ..][0..16].* = cur -% paethPredictorVec16(left, up, ul);
+        }
         while (i < row_bytes) : (i += 1) {
             dst[1 + i] = src[i] -%
                 paethPredictor(src[i - 4], prev[i], prev[i - 4]);
         }
     } else {
-        @memcpy(dst[1..5], src[0..4]);
-        var i: usize = 4;
-        while (i < row_bytes) : (i += 1) {
-            dst[1 + i] = src[i] -% src[i - 4];
-        }
+        filterRowSubRgba(dst, src, w);
+        dst[0] = 4;
     }
 }
 
@@ -309,14 +340,26 @@ fn filterRowPaethRgb24FromRgba(
     prev_opt: ?[]const u8,
     w: usize,
 ) void {
-    dst[0] = 4; // PNG Paeth filter
-    if (w == 0) return;
     if (prev_opt) |prev| {
+        dst[0] = 4; // PNG Paeth filter
+        if (w == 0) return;
         dst[1] = src[0] -% prev[0];
         dst[2] = src[1] -% prev[1];
         dst[3] = src[2] -% prev[2];
         var x: usize = 1;
         var dst_off: usize = 4;
+        while (x + 4 <= w) : (x += 4) {
+            const s = x * 4;
+            const p = (x - 1) * 4;
+            const cur: Vec16u8 = src[s..][0..16].*;
+            const left: Vec16u8 = src[p..][0..16].*;
+            const up: Vec16u8 = prev[s..][0..16].*;
+            const ul: Vec16u8 = prev[p..][0..16].*;
+            const diff = cur -% paethPredictorVec16(left, up, ul);
+            dst[dst_off..][0..12].* =
+                @shuffle(u8, diff, undefined, rgb24_pack_mask);
+            dst_off += 12;
+        }
         while (x < w) : (x += 1) {
             const s = x * 4;
             const p = (x - 1) * 4;
@@ -329,27 +372,8 @@ fn filterRowPaethRgb24FromRgba(
             dst_off += 3;
         }
     } else {
-        var prev_r = src[0];
-        var prev_g = src[1];
-        var prev_b = src[2];
-        dst[1] = prev_r;
-        dst[2] = prev_g;
-        dst[3] = prev_b;
-        var x: usize = 1;
-        var dst_off: usize = 4;
-        while (x < w) : (x += 1) {
-            const s = x * 4;
-            const r = src[s + 0];
-            const g = src[s + 1];
-            const b = src[s + 2];
-            dst[dst_off + 0] = r -% prev_r;
-            dst[dst_off + 1] = g -% prev_g;
-            dst[dst_off + 2] = b -% prev_b;
-            prev_r = r;
-            prev_g = g;
-            prev_b = b;
-            dst_off += 3;
-        }
+        filterRowSubRgb24FromRgba(dst, src, w);
+        dst[0] = 4;
     }
 }
 
@@ -1248,6 +1272,94 @@ test "encodeFastPngParallelAlloc Paeth filter reconstructs RGB24 and RGBA32" {
                 }
             }
             @memcpy(prev_recon[0..row_len], cur_recon[0..row_len]);
+        }
+    }
+}
+
+test "SIMD isRgbaOpaque, packRgbaToRgb24, and Sub/Paeth filters match scalar" {
+    const w: usize = 19;
+    const h: usize = 3;
+    const pitch: usize = w * 4 + 8;
+    var px: [pitch * h]u8 = @splat(0xAA);
+    for (0..h) |y| {
+        for (0..w) |x| {
+            const off = y * pitch + x * 4;
+            px[off + 0] = @intCast((x * 37 + y * 19) & 0xFF);
+            px[off + 1] = @intCast((x * 53 + y * 29 + 7) & 0xFF);
+            px[off + 2] = @intCast((x * 11 + y * 43 + 13) & 0xFF);
+            px[off + 3] = 255;
+        }
+    }
+    try std.testing.expect(isRgbaOpaque(&px, pitch, .{ .w = w, .h = h }));
+    px[2 * pitch + 18 * 4 + 3] = 254;
+    try std.testing.expect(!isRgbaOpaque(&px, pitch, .{ .w = w, .h = h }));
+    px[2 * pitch + 18 * 4 + 3] = 255;
+
+    var packed_rgb: [w * h * 3]u8 = undefined;
+    const out_rgb = packRgbaToRgb24(
+        &packed_rgb,
+        &px,
+        pitch,
+        .{ .w = w, .h = h },
+    );
+    for (0..h) |y| {
+        for (0..w) |x| {
+            const s = y * pitch + x * 4;
+            const d = (y * w + x) * 3;
+            try std.testing.expectEqualSlices(
+                u8,
+                px[s .. s + 3],
+                out_rgb[d .. d + 3],
+            );
+        }
+    }
+
+    // Verify SIMD + scalar tail on w = 19 for Sub and Paeth (RGBA & RGB24).
+    const row0 = px[0 .. w * 4];
+    const row1 = px[pitch .. pitch + w * 4];
+    var dst_rgba: [1 + w * 4]u8 = undefined;
+    var dst_rgb: [1 + w * 3]u8 = undefined;
+
+    filterRowSubRgba(&dst_rgba, row1, w);
+    try std.testing.expectEqual(@as(u8, 1), dst_rgba[0]);
+    for (0..w * 4) |i| {
+        const exp = if (i < 4) row1[i] else row1[i] -% row1[i - 4];
+        try std.testing.expectEqual(exp, dst_rgba[1 + i]);
+    }
+
+    filterRowSubRgb24FromRgba(&dst_rgb, row1, w);
+    try std.testing.expectEqual(@as(u8, 1), dst_rgb[0]);
+    for (0..w) |x| {
+        for (0..3) |c| {
+            const cur = row1[x * 4 + c];
+            const left = if (x == 0) 0 else row1[(x - 1) * 4 + c];
+            try std.testing.expectEqual(cur -% left, dst_rgb[1 + x * 3 + c]);
+        }
+    }
+
+    filterRowPaethRgba(&dst_rgba, row1, row0, w);
+    try std.testing.expectEqual(@as(u8, 4), dst_rgba[0]);
+    for (0..w * 4) |i| {
+        const a: u8 = if (i < 4) 0 else row1[i - 4];
+        const b: u8 = row0[i];
+        const c_val: u8 = if (i < 4) 0 else row0[i - 4];
+        try std.testing.expectEqual(
+            row1[i] -% paethPredictor(a, b, c_val),
+            dst_rgba[1 + i],
+        );
+    }
+
+    filterRowPaethRgb24FromRgba(&dst_rgb, row1, row0, w);
+    try std.testing.expectEqual(@as(u8, 4), dst_rgb[0]);
+    for (0..w) |x| {
+        for (0..3) |c| {
+            const a: u8 = if (x == 0) 0 else row1[(x - 1) * 4 + c];
+            const b: u8 = row0[x * 4 + c];
+            const c_val: u8 = if (x == 0) 0 else row0[(x - 1) * 4 + c];
+            try std.testing.expectEqual(
+                row1[x * 4 + c] -% paethPredictor(a, b, c_val),
+                dst_rgb[1 + x * 3 + c],
+            );
         }
     }
 }
