@@ -1,0 +1,1108 @@
+//! Off-Thread Terminal Frame Encoder (`peng-tui`)
+//!
+//! Pure, zero-SDL, zero-GPU background encoder pipeline (`FrameEncoder`) that
+//! decouples CPU-heavy terminal protocol encoding (PNG, JPEG via injected
+//! `NativeCodecs`, Sixel, Base64, Kitty `t=s`/`t=t`) from the main event/GPU
+//! loop with 1-deep latest-wins coalescing and staging buffer reuse.
+
+const canvas = @import("canvas.zig");
+const geom = @import("geom");
+const quality_mod = @import("quality.zig");
+const state = @import("state");
+const std = @import("std");
+const termgfx = @import("termgfx");
+const vaxis = @import("vaxis");
+
+const CompressionMode = termgfx.CompressionMode;
+const ImageCellCrop = canvas.ImageCellCrop;
+const KittyTransferResult = termgfx.KittyTransferResult;
+const NativeCodecs = termgfx.NativeCodecs;
+const PositiveDimsU32 = geom.PositiveDimsU32;
+const Quality = quality_mod.Quality;
+const ResolvedTarget = termgfx.ResolvedTarget;
+const ViewportLayout = canvas.ViewportLayout;
+
+/// Sub-cell pixel offset (`X=` / `Y=` in Kitty placement) applied when a
+/// sub-rect GPU readback trims leading transparent letterbox padding inside
+/// the first cell.
+pub const KittyPixelOffset = struct {
+    x: u16,
+    y: u16,
+};
+
+/// Pixel buffer representation stored inside a `CpuReadback` / `EncodeJob`.
+pub const ReadbackPayloadFormat = union(enum) {
+    rgba,
+    png_filtered: bool,
+    sixel_keys,
+};
+
+/// Pure CPU pixel view passed to off-thread terminal protocol encoders (zero
+/// GPU handle fields). `format` distinguishes raw RGBA32 pixels, GPU-filtered
+/// PNG scanlines (`png_filtered`), and GPU-quantized Sixel 15-bit RGB555 keys
+/// (`sixel_keys`).
+pub const CpuReadback = struct {
+    pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+    format: ReadbackPayloadFormat = .rgba,
+};
+
+/// Owned off-thread encoded terminal graphics payload ready for main-thread
+/// transmission or post-render emission.
+pub const EncodedPayload = union(enum) {
+    vaxis_kitty_pre_encoded: struct {
+        b64: []u8,
+        w: u16,
+        h: u16,
+        format: vaxis.Image.TransmitFormat,
+    },
+    vaxis_kitty_transfer: struct {
+        transfer: ?KittyTransferResult,
+        w: u16,
+        h: u16,
+    },
+    post_render: struct {
+        bytes: std.ArrayList(u8),
+        display_dims: PositiveDimsU32,
+        kitty_fallback: ?termgfx.TransportMode,
+        pending_transfer: ?KittyTransferResult = null,
+        is_one_shot: bool = false,
+    },
+
+    /// Releases heap buffers and cleans up any untransferred SHM/temp files.
+    pub fn deinit(
+        self: *EncodedPayload,
+        gpa: std.mem.Allocator,
+        io: std.Io,
+    ) void {
+        switch (self.*) {
+            .vaxis_kitty_pre_encoded => |*k| {
+                gpa.free(k.b64);
+                k.b64 = &.{};
+            },
+            .vaxis_kitty_transfer => |*t| {
+                if (t.transfer) |tr| {
+                    tr.cleanup(io);
+                    t.transfer = null;
+                }
+            },
+            .post_render => |*pr| {
+                if (pr.pending_transfer) |tr| {
+                    tr.cleanup(io);
+                    pr.pending_transfer = null;
+                }
+                pr.bytes.deinit(gpa);
+            },
+        }
+    }
+};
+
+/// Parameterized off-thread encoding job owning a staging pixel buffer from
+/// `FrameEncoder.acquireStagingBuf`.
+pub fn EncodeJob(comptime Key: type) type {
+    return struct {
+        const Self = @This();
+
+        pixels_buf: []u8,
+        pixels_len: usize,
+        pitch: u32,
+        dims: PositiveDimsU32,
+        format: ReadbackPayloadFormat = .rgba,
+        crop: ImageCellCrop,
+        pixel_offset: ?KittyPixelOffset = null,
+        layout: ViewportLayout,
+        key: Key,
+        quality: Quality,
+        half_res: bool,
+        target: ResolvedTarget,
+        compress: CompressionMode,
+        vaxis_kitty_direct: bool,
+        generation: u64 = 0,
+        gpu_pass_ms: f64,
+
+        /// Borrows the job's populated pixel slice as a `CpuReadback`.
+        pub fn readback(self: *const Self) CpuReadback {
+            return .{
+                .pixels = self.pixels_buf[0..self.pixels_len],
+                .pitch = self.pitch,
+                .dims = self.dims,
+                .format = self.format,
+            };
+        }
+
+        /// Frees the owned staging pixel buffer using `gpa`.
+        pub fn deinit(self: *Self, gpa: std.mem.Allocator) void {
+            gpa.free(self.pixels_buf);
+            self.pixels_buf = &.{};
+            self.pixels_len = 0;
+        }
+    };
+}
+
+/// Completed off-thread encoded frame produced by `FrameEncoder(Key)`.
+pub fn EncodedFrame(comptime Key: type) type {
+    return struct {
+        const Self = @This();
+
+        payload: EncodedPayload,
+        crop: ImageCellCrop,
+        key: Key,
+        quality: Quality,
+        half_res: bool,
+        pixel_offset: ?KittyPixelOffset = null,
+        generation: u64,
+        encode_ms: f64,
+        gpu_pass_ms: f64,
+        local_kitty_fallback_err: ?anyerror = null,
+
+        /// Releases the encoded payload and any associated transfer resources.
+        pub fn deinit(self: *Self, gpa: std.mem.Allocator, io: std.Io) void {
+            self.payload.deinit(gpa, io);
+        }
+    };
+}
+
+/// Callback invoked from the encoder worker thread when a completed frame is
+/// published, waking the main event loop without coupling to `TuiEvent`.
+pub const NotifyFn = *const fn (ctx: *anyopaque) void;
+
+/// Dedicated 1-deep latest-wins background encoder pipeline for `peng-tui`.
+///
+/// Decouples CPU-heavy terminal protocol encoding (PNG, JPEG, Sixel, Base64)
+/// from the main event/GPU loop and pipelines encoding of frame `N+1` while
+/// `PresentFence` waits for frame `N`'s terminal acknowledgement.
+pub fn FrameEncoder(comptime Key: type) type {
+    return struct {
+        const Self = @This();
+        pub const Job = EncodeJob(Key);
+        pub const Frame = EncodedFrame(Key);
+
+        gpa: std.mem.Allocator,
+        io: std.Io,
+        codecs: NativeCodecs = .{},
+        on_complete: NotifyFn,
+        on_complete_ctx: *anyopaque,
+        mutex: std.Io.Mutex = .init,
+        cond: std.Io.Condition = .init,
+        pending: ?Job = null,
+        completed: ?Frame = null,
+        in_flight_key: ?Key = null,
+        recycle_buf: ?[]u8 = null,
+        generation: u64 = 0,
+        stopping: bool = false,
+        worker: ?std.Io.Future(void) = null,
+
+        /// Spawns the background encoder task on `self.io`.
+        pub fn start(self: *Self) !void {
+            self.worker = try self.io.concurrent(workerMain, .{self});
+        }
+
+        /// Stops the background encoder, joins the worker, and frees all
+        /// pending, completed, and recycled buffers.
+        pub fn deinit(self: *Self) void {
+            self.mutex.lockUncancelable(self.io);
+            self.stopping = true;
+            if (self.pending) |*p| {
+                p.deinit(self.gpa);
+                self.pending = null;
+            }
+            if (self.completed) |*c| {
+                c.deinit(self.gpa, self.io);
+                self.completed = null;
+            }
+            self.in_flight_key = null;
+            self.cond.signal(self.io);
+            self.mutex.unlock(self.io);
+
+            if (self.worker) |*w| {
+                w.await(self.io);
+                self.worker = null;
+            }
+
+            // Safe after worker join: release any remaining recycled/completed
+            // buffers.
+            if (self.completed) |*c| {
+                c.deinit(self.gpa, self.io);
+                self.completed = null;
+            }
+            if (self.recycle_buf) |buf| {
+                self.gpa.free(buf);
+                self.recycle_buf = null;
+            }
+        }
+
+        /// Advances the epoch and drops any queued or completed frames so
+        /// stale in-flight results are discarded upon completion.
+        pub fn invalidate(self: *Self) void {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            self.generation +%= 1;
+            if (self.pending) |*p| {
+                self.recyclePixelsLocked(p.pixels_buf);
+                self.pending = null;
+            }
+            if (self.completed) |*c| {
+                c.deinit(self.gpa, self.io);
+                self.completed = null;
+            }
+            self.in_flight_key = null;
+        }
+
+        /// Returns `true` if `key` matches the pending, in-flight, or
+        /// completed frame.
+        pub fn hasKey(self: *Self, key: Key) bool {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.pending) |p| {
+                if (keysEqual(Key, p.key, key)) return true;
+            }
+            if (self.in_flight_key) |k| {
+                if (keysEqual(Key, k, key)) return true;
+            }
+            if (self.completed) |c| {
+                if (keysEqual(Key, c.key, key)) return true;
+            }
+            return false;
+        }
+
+        /// Returns `true` if a completed frame is ready for `takeCompleted`.
+        pub fn hasCompleted(self: *Self) bool {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            return self.completed != null;
+        }
+
+        /// Moves and returns the latest completed frame, if any.
+        pub fn takeCompleted(self: *Self) ?Frame {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            const frame = self.completed;
+            self.completed = null;
+            return frame;
+        }
+
+        /// Acquires a staging pixel buffer of at least `min_len` bytes,
+        /// reusing the recycled buffer when large enough.
+        pub fn acquireStagingBuf(self: *Self, min_len: usize) ![]u8 {
+            self.mutex.lockUncancelable(self.io);
+            const reused = self.recycle_buf;
+            self.recycle_buf = null;
+            self.mutex.unlock(self.io);
+
+            if (reused) |buf| {
+                if (buf.len >= min_len) return buf;
+                self.gpa.free(buf);
+            }
+            return self.gpa.alloc(u8, min_len);
+        }
+
+        /// Enqueues `job_in` as the latest pending job, replacing and
+        /// recycling any superseded unstarted job.
+        pub fn submit(self: *Self, job_in: Job) void {
+            var job = job_in;
+            self.mutex.lockUncancelable(self.io);
+            job.generation = self.generation;
+            if (self.pending) |*old| {
+                self.recyclePixelsLocked(old.pixels_buf);
+            }
+            self.pending = job;
+            self.cond.signal(self.io);
+            self.mutex.unlock(self.io);
+        }
+
+        fn recyclePixelsLocked(self: *Self, buf: []u8) void {
+            if (self.recycle_buf) |existing| {
+                if (buf.len > existing.len) {
+                    self.gpa.free(existing);
+                    self.recycle_buf = buf;
+                } else {
+                    self.gpa.free(buf);
+                }
+            } else {
+                self.recycle_buf = buf;
+            }
+        }
+
+        fn workerMain(self: *Self) void {
+            var encode_arena = std.heap.ArenaAllocator.init(self.gpa);
+            defer encode_arena.deinit();
+
+            while (true) {
+                self.mutex.lockUncancelable(self.io);
+                while (self.pending == null and !self.stopping) {
+                    self.cond.waitUncancelable(self.io, &self.mutex);
+                }
+                if (self.stopping) {
+                    self.mutex.unlock(self.io);
+                    return;
+                }
+                const job = self.pending.?;
+                self.pending = null;
+                self.in_flight_key = job.key;
+                self.mutex.unlock(self.io);
+
+                _ = encode_arena.reset(.{
+                    .retain_with_limit = 8 * 1024 * 1024,
+                });
+                const encoded_opt: ?Frame = encodeJobOffThread(
+                    Key,
+                    self.gpa,
+                    encode_arena.allocator(),
+                    self.io,
+                    self.codecs,
+                    &job,
+                ) catch |err| blk: {
+                    std.log.warn("Off-thread frame encode failed: {s}", .{
+                        @errorName(err),
+                    });
+                    break :blk null;
+                };
+
+                var should_notify = false;
+                self.mutex.lockUncancelable(self.io);
+                self.recyclePixelsLocked(job.pixels_buf);
+                if (self.in_flight_key) |k| {
+                    if (keysEqual(Key, k, job.key)) self.in_flight_key = null;
+                }
+                if (encoded_opt) |enc_val| {
+                    var enc = enc_val;
+                    if (!self.stopping and enc.generation == self.generation) {
+                        if (self.completed) |*old| {
+                            old.deinit(self.gpa, self.io);
+                        }
+                        self.completed = enc;
+                        should_notify = true;
+                    } else {
+                        enc.deinit(self.gpa, self.io);
+                    }
+                }
+                self.mutex.unlock(self.io);
+
+                if (should_notify) {
+                    self.on_complete(self.on_complete_ctx);
+                }
+            }
+        }
+    };
+}
+
+/// Encodes one `EncodeJob(Key)` into an `EncodedFrame(Key)` on a worker
+/// thread using `codecs` (`libdeflate` PNG backend and optional JPEG encoder).
+pub fn encodeJobOffThread(
+    comptime Key: type,
+    gpa: std.mem.Allocator,
+    encode_alloc: std.mem.Allocator,
+    io: std.Io,
+    codecs: NativeCodecs,
+    job: *const EncodeJob(Key),
+) !EncodedFrame(Key) {
+    const enc_start = std.Io.Clock.awake.now(io);
+    const readback = job.readback();
+    const compressed = job.compress.isCompressed(job.target.is_remote);
+    var fallback_err: ?anyerror = null;
+
+    const payload: EncodedPayload = switch (job.target.protocol) {
+        .halfblocks => unreachable,
+        .kitty => blk: {
+            const eff_transfer = termgfx.resolveKittyTransfer(
+                job.target,
+                job.compress,
+            );
+            if (job.vaxis_kitty_direct and
+                readback.dims.w <= std.math.maxInt(u16) and
+                readback.dims.h <= std.math.maxInt(u16))
+            {
+                const w_u16: u16 = @intCast(readback.dims.w);
+                const h_u16: u16 = @intCast(readback.dims.h);
+                break :blk switch (eff_transfer) {
+                    .direct_rgba => try encodeVaxisKittyRawPayload(
+                        encode_alloc,
+                        gpa,
+                        io,
+                        readback,
+                        w_u16,
+                        h_u16,
+                    ),
+                    .direct => try encodeVaxisKittyPngPayload(
+                        encode_alloc,
+                        gpa,
+                        io,
+                        codecs,
+                        readback,
+                        job.quality,
+                        compressed,
+                        w_u16,
+                        h_u16,
+                    ),
+                    .shm => shm_blk: {
+                        const transfer = try termgfx.writeRgbaKittyShm(
+                            io,
+                            readback.pixels,
+                            readback.pitch,
+                            readback.dims,
+                        );
+                        break :shm_blk .{
+                            .vaxis_kitty_transfer = .{
+                                .transfer = transfer,
+                                .w = w_u16,
+                                .h = h_u16,
+                            },
+                        };
+                    },
+                    .temp_file => tmp_blk: {
+                        const transfer = try termgfx.writeRgbaKittyTempFile(
+                            io,
+                            readback.pixels,
+                            readback.pitch,
+                            readback.dims,
+                        );
+                        break :tmp_blk .{
+                            .vaxis_kitty_transfer = .{
+                                .transfer = transfer,
+                                .w = w_u16,
+                                .h = h_u16,
+                            },
+                        };
+                    },
+                    .auto => auto_blk: {
+                        if (job.target.is_remote) {
+                            break :auto_blk try encodeVaxisKittyPngPayload(
+                                encode_alloc,
+                                gpa,
+                                io,
+                                codecs,
+                                readback,
+                                job.quality,
+                                compressed,
+                                w_u16,
+                                h_u16,
+                            );
+                        }
+                        if (termgfx.writeRgbaKittyLocal(
+                            io,
+                            readback.pixels,
+                            readback.pitch,
+                            readback.dims,
+                        )) |transfer| {
+                            break :auto_blk .{
+                                .vaxis_kitty_transfer = .{
+                                    .transfer = transfer,
+                                    .w = w_u16,
+                                    .h = h_u16,
+                                },
+                            };
+                        } else |err| {
+                            fallback_err = err;
+                            break :auto_blk switch (job.compress) {
+                                .never => try encodeVaxisKittyRawPayload(
+                                    encode_alloc,
+                                    gpa,
+                                    io,
+                                    readback,
+                                    w_u16,
+                                    h_u16,
+                                ),
+                                .auto,
+                                .always,
+                                => try encodeVaxisKittyPngPayload(
+                                    encode_alloc,
+                                    gpa,
+                                    io,
+                                    codecs,
+                                    readback,
+                                    job.quality,
+                                    compressed,
+                                    w_u16,
+                                    h_u16,
+                                ),
+                            };
+                        }
+                    },
+                };
+            }
+
+            const display_dims = if (job.half_res)
+                job.crop.px
+            else
+                readback.dims;
+            var aw = std.Io.Writer.Allocating.init(gpa);
+            errdefer aw.deinit();
+            var pending_transfer: ?KittyTransferResult = null;
+            errdefer if (pending_transfer) |tr| tr.cleanup(io);
+            var is_one_shot = false;
+
+            const opts: termgfx.PreviewOptions = .{
+                .transport = job.target.transport,
+                .cell_dims = .{
+                    .cols = job.crop.cols,
+                    .rows = job.crop.rows,
+                },
+                .cell_px = job.layout.cell_px,
+            };
+            switch (eff_transfer) {
+                .direct => {
+                    const png = try encodeReadbackPng(
+                        encode_alloc,
+                        io,
+                        codecs,
+                        readback,
+                        job.quality,
+                        compressed,
+                    );
+                    defer encode_alloc.free(png);
+                    try termgfx.writePreview(&aw.writer, .{
+                        .kitty = .{
+                            .medium = .{ .direct_png = png },
+                            .dims = readback.dims,
+                            .image_id = 1,
+                        },
+                    }, opts);
+                },
+                .direct_rgba => try writePostRenderKittyRaw(
+                    encode_alloc,
+                    &aw.writer,
+                    readback,
+                    opts,
+                ),
+                .shm => {
+                    const transfer = try termgfx.writeRgbaKittyShm(
+                        io,
+                        readback.pixels,
+                        readback.pitch,
+                        readback.dims,
+                    );
+                    pending_transfer = transfer;
+                    is_one_shot = true;
+                    try termgfx.writePreview(&aw.writer, .{
+                        .kitty = .{
+                            .medium = .{ .shared_memory = transfer.name() },
+                            .dims = readback.dims,
+                            .image_id = 1,
+                        },
+                    }, opts);
+                },
+                .temp_file => {
+                    const transfer = try termgfx.writeRgbaKittyTempFile(
+                        io,
+                        readback.pixels,
+                        readback.pitch,
+                        readback.dims,
+                    );
+                    pending_transfer = transfer;
+                    is_one_shot = true;
+                    try termgfx.writePreview(&aw.writer, .{
+                        .kitty = .{
+                            .medium = .{ .temp_file = transfer.name() },
+                            .dims = readback.dims,
+                            .image_id = 1,
+                        },
+                    }, opts);
+                },
+                .auto => if (job.target.is_remote) {
+                    const png = try encodeReadbackPng(
+                        encode_alloc,
+                        io,
+                        codecs,
+                        readback,
+                        job.quality,
+                        compressed,
+                    );
+                    defer encode_alloc.free(png);
+                    try termgfx.writePreview(&aw.writer, .{
+                        .kitty = .{
+                            .medium = .{ .direct_png = png },
+                            .dims = readback.dims,
+                            .image_id = 1,
+                        },
+                    }, opts);
+                } else {
+                    try writePostRenderKittyRaw(
+                        encode_alloc,
+                        &aw.writer,
+                        readback,
+                        opts,
+                    );
+                },
+            }
+            try aw.writer.flush();
+            break :blk .{
+                .post_render = .{
+                    .bytes = aw.toArrayList(),
+                    .display_dims = display_dims,
+                    .kitty_fallback = job.target.transport,
+                    .pending_transfer = pending_transfer,
+                    .is_one_shot = is_one_shot,
+                },
+            };
+        },
+        .sixel => blk: {
+            var aw = std.Io.Writer.Allocating.init(gpa);
+            errdefer aw.deinit();
+            const sixel_payload: termgfx.SixelPixelsPayload =
+                switch (readback.format) {
+                    .sixel_keys => .{
+                        .allocator = encode_alloc,
+                        .io = io,
+                        .dims = readback.dims,
+                        .source = .{ .pre_quantized_keys = readback.pixels },
+                    },
+                    .rgba => .{
+                        .allocator = encode_alloc,
+                        .io = io,
+                        .dims = readback.dims,
+                        .source = .{
+                            .rgba = .{
+                                .pixels = readback.pixels,
+                                .pitch = readback.pitch,
+                                .dims = readback.dims,
+                            },
+                        },
+                    },
+                    .png_filtered => unreachable,
+                };
+            try termgfx.writePreview(
+                &aw.writer,
+                .{ .sixel = sixel_payload },
+                .{ .transport = job.target.transport },
+            );
+            try aw.writer.flush();
+            break :blk .{
+                .post_render = .{
+                    .bytes = aw.toArrayList(),
+                    .display_dims = readback.dims,
+                    .kitty_fallback = null,
+                },
+            };
+        },
+        .iterm2 => blk: {
+            const display_dims = if (job.half_res)
+                job.crop.px
+            else
+                readback.dims;
+            const use_jpeg = job.compress.isCompressed(job.target.is_remote);
+            const img_bytes = try encodeReadbackIterm2(
+                encode_alloc,
+                io,
+                codecs,
+                readback,
+                job.quality,
+                use_jpeg,
+            );
+            defer encode_alloc.free(img_bytes);
+            var aw = std.Io.Writer.Allocating.init(gpa);
+            errdefer aw.deinit();
+            try termgfx.writePreview(
+                &aw.writer,
+                .{
+                    .iterm2 = .{
+                        .image_bytes = img_bytes,
+                        .dims = display_dims,
+                    },
+                },
+                .{ .transport = job.target.transport },
+            );
+            try aw.writer.flush();
+            break :blk .{
+                .post_render = .{
+                    .bytes = aw.toArrayList(),
+                    .display_dims = display_dims,
+                    .kitty_fallback = null,
+                },
+            };
+        },
+    };
+
+    const enc_end = std.Io.Clock.awake.now(io);
+    return .{
+        .payload = payload,
+        .crop = job.crop,
+        .key = job.key,
+        .quality = job.quality,
+        .half_res = job.half_res,
+        .pixel_offset = job.pixel_offset,
+        .generation = job.generation,
+        .encode_ms = state.durationToMs(enc_start.durationTo(enc_end)),
+        .gpu_pass_ms = job.gpu_pass_ms,
+        .local_kitty_fallback_err = fallback_err,
+    };
+}
+
+fn keysEqual(comptime Key: type, a: Key, b: Key) bool {
+    if (@typeInfo(Key) == .@"struct" and @hasDecl(Key, "eql")) {
+        return a.eql(b);
+    }
+    return std.meta.eql(a, b);
+}
+
+fn encodeReadbackPng(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    codecs: NativeCodecs,
+    readback: CpuReadback,
+    quality: Quality,
+    compressed: bool,
+) ![]u8 {
+    const mode: termgfx.FastPngMode = if (compressed)
+        .level_1
+    else switch (quality) {
+        .full => .level_1,
+        .interactive => .huffman,
+    };
+    const source: termgfx.PngSource = switch (readback.format) {
+        .png_filtered => |opaque_rgb24| .{
+            .pre_filtered = .{
+                .scanlines = readback.pixels,
+                .dims = readback.dims,
+                .opaque_rgb24 = opaque_rgb24,
+            },
+        },
+        .rgba => .{
+            .rgba = .{
+                .pixels = readback.pixels,
+                .pitch = readback.pitch,
+                .dims = readback.dims,
+            },
+        },
+        .sixel_keys => unreachable,
+    };
+    const filter: termgfx.PngFilter = if (compressed) .paeth else .sub;
+    return termgfx.encodePngParallelAlloc(
+        gpa,
+        io,
+        source,
+        mode,
+        filter,
+        codecs.png_zlib,
+    );
+}
+
+fn encodeVaxisKittyPngPayload(
+    encode_alloc: std.mem.Allocator,
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    codecs: NativeCodecs,
+    readback: CpuReadback,
+    quality: Quality,
+    compressed: bool,
+    w_u16: u16,
+    h_u16: u16,
+) !EncodedPayload {
+    const png = try encodeReadbackPng(
+        encode_alloc,
+        io,
+        codecs,
+        readback,
+        quality,
+        compressed,
+    );
+    defer encode_alloc.free(png);
+    const b64 = try gpa.alloc(u8, termgfx.base64.calcSize(png.len));
+    errdefer gpa.free(b64);
+    _ = termgfx.base64.encodeParallel(io, b64, png);
+    return .{
+        .vaxis_kitty_pre_encoded = .{
+            .b64 = b64,
+            .w = w_u16,
+            .h = h_u16,
+            .format = .png,
+        },
+    };
+}
+
+fn encodeVaxisKittyRawPayload(
+    encode_alloc: std.mem.Allocator,
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    readback: CpuReadback,
+    w_u16: u16,
+    h_u16: u16,
+) !EncodedPayload {
+    if (w_u16 == 0 or h_u16 == 0) return error.InvalidDimensions;
+    const row_bytes: usize = @as(usize, w_u16) * 4;
+    if (readback.pitch < row_bytes) return error.InvalidPitch;
+    const h_usize: usize = @as(usize, h_u16);
+    const required_bytes: u64 =
+        @as(u64, h_usize - 1) *| @as(u64, readback.pitch) +|
+        @as(u64, row_bytes);
+    if (required_bytes > readback.pixels.len) return error.BufferTooSmall;
+
+    const is_opaque = termgfx.isRgbaOpaque(
+        readback.pixels,
+        readback.pitch,
+        readback.dims,
+    );
+    if (is_opaque) {
+        const rgb_row_bytes: usize = @as(usize, w_u16) * 3;
+        const rgb_bytes = std.math.mul(usize, rgb_row_bytes, h_usize) catch
+            return error.DimensionsTooLarge;
+        const packed_rgb = try encode_alloc.alloc(u8, rgb_bytes);
+        defer encode_alloc.free(packed_rgb);
+        const rgb = termgfx.packRgbaToRgb24(
+            packed_rgb,
+            readback.pixels,
+            readback.pitch,
+            readback.dims,
+        );
+        const b64 = try gpa.alloc(u8, termgfx.base64.calcSize(rgb.len));
+        errdefer gpa.free(b64);
+        _ = termgfx.base64.encodeParallel(io, b64, rgb);
+        return .{
+            .vaxis_kitty_pre_encoded = .{
+                .b64 = b64,
+                .w = w_u16,
+                .h = h_u16,
+                .format = .rgb,
+            },
+        };
+    }
+
+    const total_bytes = std.math.mul(usize, row_bytes, h_usize) catch
+        return error.DimensionsTooLarge;
+    const b64 = try gpa.alloc(u8, termgfx.base64.calcSize(total_bytes));
+    errdefer gpa.free(b64);
+    if (readback.pitch == row_bytes) {
+        _ = termgfx.base64.encodeParallel(
+            io,
+            b64,
+            readback.pixels[0..total_bytes],
+        );
+    } else {
+        const packed_rgba = try encode_alloc.alloc(u8, total_bytes);
+        defer encode_alloc.free(packed_rgba);
+        for (0..h_usize) |row| {
+            const src_start = row * readback.pitch;
+            const dst_start = row * row_bytes;
+            @memcpy(
+                packed_rgba[dst_start .. dst_start + row_bytes],
+                readback.pixels[src_start .. src_start + row_bytes],
+            );
+        }
+        _ = termgfx.base64.encodeParallel(io, b64, packed_rgba);
+    }
+    return .{
+        .vaxis_kitty_pre_encoded = .{
+            .b64 = b64,
+            .w = w_u16,
+            .h = h_u16,
+            .format = .rgba,
+        },
+    };
+}
+
+fn encodeReadbackIterm2(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    codecs: NativeCodecs,
+    readback: CpuReadback,
+    quality: Quality,
+    use_jpeg: bool,
+) ![]u8 {
+    const mode: termgfx.FastPngMode = if (use_jpeg)
+        .level_1
+    else switch (quality) {
+        .full => .level_1,
+        .interactive => .huffman,
+    };
+    switch (readback.format) {
+        .png_filtered => |opaque_rgb24| return termgfx
+            .encodeFilteredPngParallelAlloc(
+            gpa,
+            io,
+            readback.pixels,
+            readback.dims,
+            opaque_rgb24,
+            mode,
+            codecs.png_zlib,
+        ),
+        .rgba => {},
+        .sixel_keys => unreachable,
+    }
+    const is_opaque = termgfx.isRgbaOpaque(
+        readback.pixels,
+        readback.pitch,
+        readback.dims,
+    );
+    if (use_jpeg and is_opaque) {
+        if (codecs.encode_jpeg) |encode_jpeg| {
+            const jpeg_quality: u8 = switch (quality) {
+                .full => 85,
+                .interactive => 70,
+            };
+            if (try encode_jpeg(gpa, .{
+                .pixels = readback.pixels,
+                .pitch = readback.pitch,
+                .dims = readback.dims,
+            }, jpeg_quality)) |jpeg| {
+                return jpeg;
+            }
+        }
+    }
+    const filter: termgfx.PngFilter = if (use_jpeg) .paeth else .sub;
+    return termgfx.encodeFastPngParallelAlloc(
+        gpa,
+        io,
+        readback.pixels,
+        readback.pitch,
+        readback.dims,
+        is_opaque,
+        mode,
+        filter,
+        codecs.png_zlib,
+    );
+}
+
+fn writePostRenderKittyRaw(
+    frame_allocator: std.mem.Allocator,
+    writer: *std.Io.Writer,
+    readback: CpuReadback,
+    opts: termgfx.PreviewOptions,
+) !void {
+    if (termgfx.isRgbaOpaque(readback.pixels, readback.pitch, readback.dims)) {
+        const w: usize = @intCast(readback.dims.w);
+        const h: usize = @intCast(readback.dims.h);
+        const rgb_row = w * 3;
+        const rgb_buf = try frame_allocator.alloc(u8, rgb_row * h);
+        defer frame_allocator.free(rgb_buf);
+        const rgb = termgfx.packRgbaToRgb24(
+            rgb_buf,
+            readback.pixels,
+            readback.pitch,
+            readback.dims,
+        );
+        try termgfx.writePreview(writer, .{
+            .kitty = .{
+                .medium = .{
+                    .direct_rgb = .{
+                        .rgb_pixels = rgb,
+                        .pitch = rgb_row,
+                    },
+                },
+                .dims = readback.dims,
+                .image_id = 1,
+            },
+        }, opts);
+    } else {
+        try termgfx.writePreview(writer, .{
+            .kitty = .{
+                .medium = .{
+                    .direct_rgba = .{
+                        .rgba_pixels = readback.pixels,
+                        .pitch = readback.pitch,
+                    },
+                },
+                .dims = readback.dims,
+                .image_id = 1,
+            },
+        }, opts);
+    }
+}
+
+test "FrameEncoder encodes Kitty direct PNG, notifies, and recycles staging" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    const NotifyState = struct {
+        io: std.Io,
+        mutex: std.Io.Mutex = .init,
+        cond: std.Io.Condition = .init,
+        count: usize = 0,
+
+        fn onComplete(ctx: *anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.mutex.lockUncancelable(self.io);
+            self.count += 1;
+            self.cond.signal(self.io);
+            self.mutex.unlock(self.io);
+        }
+
+        fn waitForCount(self: *@This(), target: usize) void {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            while (self.count < target) {
+                self.cond.waitUncancelable(self.io, &self.mutex);
+            }
+        }
+    };
+
+    var notify: NotifyState = .{ .io = io };
+    const TestEncoder = FrameEncoder(u64);
+    var enc: TestEncoder = .{
+        .gpa = gpa,
+        .io = io,
+        .on_complete = NotifyState.onComplete,
+        .on_complete_ctx = @ptrCast(&notify),
+    };
+    try enc.start();
+    defer enc.deinit();
+
+    const w: u32 = 4;
+    const h: u32 = 4;
+    const pitch: u32 = w * 4;
+    const buf = try enc.acquireStagingBuf(@as(usize, pitch) * h);
+    @memset(buf, 0xFF);
+
+    const crop: ImageCellCrop = .{
+        .col_off = 0,
+        .row_off = 0,
+        .cols = 1,
+        .rows = 1,
+        .px = .{ .w = w, .h = h },
+    };
+    const layout: ViewportLayout = .{
+        .cols = 10,
+        .rows = 10,
+        .image_row = 0,
+        .image_cols = 10,
+        .image_rows = 9,
+        .infobar_row = 9,
+        .cell_px = .{ .w = 8, .h = 16 },
+        .image_px = .{ .w = 80, .h = 144 },
+    };
+    enc.submit(.{
+        .pixels_buf = buf,
+        .pixels_len = @as(usize, pitch) * h,
+        .pitch = pitch,
+        .dims = .{ .w = w, .h = h },
+        .crop = crop,
+        .layout = layout,
+        .key = 42,
+        .quality = .full,
+        .half_res = false,
+        .target = .{
+            .protocol = .kitty,
+            .transport = .direct,
+            .is_remote = true,
+            .kitty_transfer = .direct,
+        },
+        .compress = .auto,
+        .vaxis_kitty_direct = true,
+        .gpu_pass_ms = 0.5,
+    });
+
+    notify.waitForCount(1);
+    try std.testing.expect(enc.hasCompleted());
+    try std.testing.expect(enc.hasKey(42));
+
+    var frame = enc.takeCompleted().?;
+    defer frame.deinit(gpa, io);
+    try std.testing.expectEqual(@as(u64, 42), frame.key);
+    switch (frame.payload) {
+        .vaxis_kitty_pre_encoded => |k| {
+            try std.testing.expectEqual(@as(u16, 4), k.w);
+            try std.testing.expectEqual(@as(u16, 4), k.h);
+            try std.testing.expectEqual(
+                vaxis.Image.TransmitFormat.png,
+                k.format,
+            );
+            try std.testing.expect(k.b64.len > 0);
+        },
+        .vaxis_kitty_transfer, .post_render => {
+            return error.UnexpectedPayload;
+        },
+    }
+
+    // Staging buffer was recycled and can be reacquired without reallocating.
+    const buf2 = try enc.acquireStagingBuf(@as(usize, pitch) * h);
+    gpa.free(buf2);
+}

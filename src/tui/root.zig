@@ -5,18 +5,22 @@
 
 pub const canvas = @import("canvas.zig");
 pub const cli = @import("cli.zig");
+pub const encoder = @import("encoder.zig");
 pub const fence = @import("fence.zig");
 pub const infobar = @import("infobar.zig");
 pub const input = @import("input.zig");
 pub const overlays = @import("overlays.zig");
+pub const present = @import("present.zig");
 pub const quality = @import("quality.zig");
 
 test {
     _ = canvas;
     _ = cli;
+    _ = encoder;
     _ = fence;
     _ = infobar;
     _ = input;
     _ = overlays;
+    _ = present;
     _ = quality;
 }

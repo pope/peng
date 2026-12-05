@@ -78,9 +78,11 @@ ______________________________________________________________________
     (imports `cache`, `geom`, `gpu`, `intents`, `palette`, `state`, `triage`,
     `vfs`).
   - `tui`: `libvaxis`-backed terminal input adapter, `ViewportLayout` /
-    `ImageCellCrop`, infobar, overlays, and CLI. **Zero `@import("sdl")`, zero
-    `@import("app")`** (imports `geom`, `intents`, `palette`, `state`,
-    `termgfx`, `thumbcache`, `triage`, `vaxis`, `vfs`).
+    `ImageCellCrop`, infobar, overlays, `encoder.zig` (`FrameEncoder`),
+    `present.zig` (`PresentationState`, `writePostRenderSync`), and CLI.
+    **Zero `@import("sdl")`, zero `@import("app")`, zero `@import("gpu")`**
+    (imports `geom`, `intents`, `palette`, `state`, `termgfx`, `thumbcache`,
+    `triage`, `vaxis`, `vfs`).
 - **Engine & Hardware Packages**:
   - `sdl` (SDL3/TTF/Image C wrapper via private `src/sdl/c.zig`, plus
     `libturbojpeg` on non-Windows), `deflate` (`libdeflate` C wrapper via

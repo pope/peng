@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: '**/src/app/**, **/src/cache/**, **/src/intents/**, **/src/input/**, **/src/ipc/**, **/src/state/**, **/src/viewer.zig, **/src/main.zig, **/src/tui_main.zig, **/src/tui/input.zig'
+globs: '**/src/app/**, **/src/cache/**, **/src/intents/**, **/src/input/**, **/src/ipc/**, **/src/state/**, **/src/viewer.zig, **/src/main.zig, **/src/tui_main.zig, **/src/tui/input.zig, **/src/tui/encoder.zig'
 description: AppState/ViewerState/UiViewModel split, 3-phase frame pipeline, AppIntent queue, std.Io.Group workers, cancellation, and cache/upload priority gating.
 ---
 
