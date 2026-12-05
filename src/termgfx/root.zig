@@ -36,6 +36,7 @@ pub const KittyMedium = kitty.KittyMedium;
 pub const KittyTransferMode = detect.KittyTransferMode;
 pub const packRgbaToRgb24 = fast_png.packRgbaToRgb24;
 pub const parallel = parallel_mod;
+pub const PngFilter = fast_png.PngFilter;
 pub const PngZlibBackend = fast_png.PngZlibBackend;
 pub const PreviewSize = detect.PreviewSize;
 pub const Protocol = detect.Protocol;

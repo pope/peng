@@ -1071,9 +1071,16 @@ const UiRenderKey = struct {
     }
 };
 
+const KittyPixelOffset = struct {
+    x: u16,
+    y: u16,
+};
+
 const KittyVaxisState = struct {
     image: vaxis.Image,
     crop: ImageCellCrop,
+    half_res: bool = false,
+    pixel_offset: ?KittyPixelOffset = null,
     pending_free_id: ?u32 = null,
 };
 
@@ -1267,6 +1274,8 @@ const PresentationState = struct {
         tty_writer: *std.Io.Writer,
         new_img: vaxis.Image,
         crop: ImageCellCrop,
+        half_res: bool,
+        pixel_offset: ?KittyPixelOffset,
     ) void {
         switch (self.content) {
             .kitty_vaxis => |*kv| {
@@ -1279,11 +1288,18 @@ const PresentationState = struct {
                 kv.pending_free_id = kv.image.id;
                 kv.image = new_img;
                 kv.crop = crop;
+                kv.half_res = half_res;
+                kv.pixel_offset = pixel_offset;
             },
             .none, .halfblocks, .post_render => {
                 self.clearContent(gpa, io, vx, tty_writer);
                 self.content = .{
-                    .kitty_vaxis = .{ .image = new_img, .crop = crop },
+                    .kitty_vaxis = .{
+                        .image = new_img,
+                        .crop = crop,
+                        .half_res = half_res,
+                        .pixel_offset = pixel_offset,
+                    },
                 };
             },
         }
@@ -1358,16 +1374,20 @@ fn encodeReadbackPng(
     io: std.Io,
     readback: CpuReadback,
     quality: Quality,
+    compressed: bool,
 ) ![]u8 {
     const is_opaque = termgfx.isRgbaOpaque(
         readback.pixels,
         readback.pitch,
         readback.dims,
     );
-    const mode: termgfx.FastPngMode = switch (quality) {
+    const mode: termgfx.FastPngMode = if (compressed)
+        .level_1
+    else switch (quality) {
         .full => .level_1,
         .interactive => .huffman,
     };
+    const filter: termgfx.PngFilter = if (compressed) .paeth else .sub;
     return termgfx.encodeFastPngParallelAlloc(
         gpa,
         io,
@@ -1376,6 +1396,7 @@ fn encodeReadbackPng(
         readback.dims,
         is_opaque,
         mode,
+        filter,
         libdeflate_png_backend,
     );
 }
@@ -1405,10 +1426,17 @@ fn encodeVaxisKittyPngPayload(
     io: std.Io,
     readback: CpuReadback,
     quality: Quality,
+    compressed: bool,
     w_u16: u16,
     h_u16: u16,
 ) !EncodedPayload {
-    const png = try encodeReadbackPng(encode_alloc, io, readback, quality);
+    const png = try encodeReadbackPng(
+        encode_alloc,
+        io,
+        readback,
+        quality,
+        compressed,
+    );
     defer encode_alloc.free(png);
     const b64 = try gpa.alloc(u8, termgfx.base64.calcSize(png.len));
     errdefer gpa.free(b64);
@@ -1551,10 +1579,13 @@ fn encodeReadbackIterm2(
             return jpeg;
         }
     }
-    const mode: termgfx.FastPngMode = switch (quality) {
+    const mode: termgfx.FastPngMode = if (use_jpeg)
+        .level_1
+    else switch (quality) {
         .full => .level_1,
         .interactive => .huffman,
     };
+    const filter: termgfx.PngFilter = if (use_jpeg) .paeth else .sub;
     return termgfx.encodeFastPngParallelAlloc(
         gpa,
         io,
@@ -1563,16 +1594,23 @@ fn encodeReadbackIterm2(
         readback.dims,
         is_opaque,
         mode,
+        filter,
         libdeflate_png_backend,
     );
 }
+
+const TrimmedReadback = struct {
+    readback: CpuReadback,
+    crop: ImageCellCrop,
+    pixel_offset: ?KittyPixelOffset = null,
+};
 
 fn trimReadbackToVisiblePixels(
     readback: CpuReadback,
     crop: ImageCellCrop,
     visible_rect: FRect,
     cell_px: termgfx.CellPixelSize,
-) CpuReadback {
+) TrimmedReadback {
     const trimmed = ImageCellCrop.pixelTrimByteRange(
         crop,
         visible_rect,
@@ -1580,11 +1618,40 @@ fn trimReadbackToVisiblePixels(
         readback.dims,
         readback.pitch,
         readback.pixels.len,
-    ) orelse return readback;
+    ) orelse return .{ .readback = readback, .crop = crop };
     var sub = readback;
     sub.pixels = readback.pixels[trimmed.start..trimmed.end];
     sub.dims = trimmed.dims;
-    return sub;
+    var adj_crop = crop;
+    var rem_x: u32 = 0;
+    var rem_y: u32 = 0;
+    if (cell_px.w > 0 and cell_px.h > 0) {
+        const dx_cells = trimmed.x_off / cell_px.w;
+        const dy_cells = trimmed.y_off / cell_px.h;
+        if (dx_cells < crop.cols and dy_cells < crop.rows) {
+            const dx_u16: u16 = @intCast(dx_cells);
+            const dy_u16: u16 = @intCast(dy_cells);
+            adj_crop.col_off +|= dx_u16;
+            adj_crop.row_off +|= dy_u16;
+            adj_crop.cols -= dx_u16;
+            adj_crop.rows -= dy_u16;
+            adj_crop.px = .{
+                .w = @as(u32, adj_crop.cols) * cell_px.w,
+                .h = @as(u32, adj_crop.rows) * cell_px.h,
+            };
+            rem_x = trimmed.x_off % cell_px.w;
+            rem_y = trimmed.y_off % cell_px.h;
+        }
+    }
+    const px_off: ?KittyPixelOffset = if (rem_x > 0 or rem_y > 0) .{
+        .x = std.math.lossyCast(u16, rem_x),
+        .y = std.math.lossyCast(u16, rem_y),
+    } else null;
+    return .{
+        .readback = sub,
+        .crop = adj_crop,
+        .pixel_offset = px_off,
+    };
 }
 
 fn writePostRenderKittyRaw(
@@ -1713,6 +1780,8 @@ const EncodedFrame = struct {
     crop: ImageCellCrop,
     key: RenderKey,
     quality: Quality,
+    half_res: bool,
+    pixel_offset: ?KittyPixelOffset = null,
     generation: u64,
     encode_ms: f64,
     gpu_pass_ms: f64,
@@ -1731,27 +1800,45 @@ fn encodeJobOffThread(
 ) !EncodedFrame {
     const enc_start = std.Io.Clock.awake.now(io);
     const readback = job.readback();
+    const compressed = job.compress.isCompressed(job.target.is_remote);
     var fallback_err: ?anyerror = null;
+    var frame_crop = job.crop;
+    var pixel_offset: ?KittyPixelOffset = null;
 
     const payload: EncodedPayload = switch (job.target.protocol) {
         .halfblocks => unreachable,
         .kitty => blk: {
+            // Trim sub-cell transparent readback padding on full-res frames so
+            // opaque photos take the 3-byte RGB24 path (`f=24` / PNG color
+            // type 2) instead of falling back to RGBA32 due to edge alpha=0.
+            const trimmed = if (job.half_res)
+                TrimmedReadback{ .readback = readback, .crop = job.crop }
+            else
+                trimReadbackToVisiblePixels(
+                    readback,
+                    job.crop,
+                    job.visible_rect,
+                    job.layout.cell_px,
+                );
+            const kitty_rb = trimmed.readback;
+            frame_crop = trimmed.crop;
+            pixel_offset = trimmed.pixel_offset;
             const eff_transfer = resolveKittyTransfer(
                 job.target,
                 job.compress,
             );
             if (job.vaxis_kitty_direct and
-                readback.dims.w <= std.math.maxInt(u16) and
-                readback.dims.h <= std.math.maxInt(u16))
+                kitty_rb.dims.w <= std.math.maxInt(u16) and
+                kitty_rb.dims.h <= std.math.maxInt(u16))
             {
-                const w_u16: u16 = @intCast(readback.dims.w);
-                const h_u16: u16 = @intCast(readback.dims.h);
+                const w_u16: u16 = @intCast(kitty_rb.dims.w);
+                const h_u16: u16 = @intCast(kitty_rb.dims.h);
                 break :blk switch (eff_transfer) {
                     .direct_rgba => try encodeVaxisKittyRawPayload(
                         encode_alloc,
                         gpa,
                         io,
-                        readback,
+                        kitty_rb,
                         w_u16,
                         h_u16,
                     ),
@@ -1759,18 +1846,19 @@ fn encodeJobOffThread(
                         encode_alloc,
                         gpa,
                         io,
-                        readback,
+                        kitty_rb,
                         job.quality,
+                        compressed,
                         w_u16,
                         h_u16,
                     ),
                     .shm => shm_blk: {
-                        const surf = try wrapReadbackSurface(readback);
+                        const surf = try wrapReadbackSurface(kitty_rb);
                         defer surf.destroy();
                         const transfer = try core.preview.writeSurfaceKittyShm(
                             io,
                             surf,
-                            readback.dims,
+                            kitty_rb.dims,
                         );
                         break :shm_blk .{
                             .vaxis_kitty_transfer = .{
@@ -1781,13 +1869,13 @@ fn encodeJobOffThread(
                         };
                     },
                     .temp_file => tmp_blk: {
-                        const surf = try wrapReadbackSurface(readback);
+                        const surf = try wrapReadbackSurface(kitty_rb);
                         defer surf.destroy();
                         const transfer =
                             try core.preview.writeSurfaceKittyTempFile(
                                 io,
                                 surf,
-                                readback.dims,
+                                kitty_rb.dims,
                             );
                         break :tmp_blk .{
                             .vaxis_kitty_transfer = .{
@@ -1803,18 +1891,19 @@ fn encodeJobOffThread(
                                 encode_alloc,
                                 gpa,
                                 io,
-                                readback,
+                                kitty_rb,
                                 job.quality,
+                                compressed,
                                 w_u16,
                                 h_u16,
                             );
                         }
-                        const surf = try wrapReadbackSurface(readback);
+                        const surf = try wrapReadbackSurface(kitty_rb);
                         defer surf.destroy();
                         if (core.preview.writeSurfaceKittyLocal(
                             io,
                             surf,
-                            readback.dims,
+                            kitty_rb.dims,
                         )) |transfer| {
                             break :auto_blk .{
                                 .vaxis_kitty_transfer = .{
@@ -1830,7 +1919,7 @@ fn encodeJobOffThread(
                                     encode_alloc,
                                     gpa,
                                     io,
-                                    readback,
+                                    kitty_rb,
                                     w_u16,
                                     h_u16,
                                 ),
@@ -1840,8 +1929,9 @@ fn encodeJobOffThread(
                                     encode_alloc,
                                     gpa,
                                     io,
-                                    readback,
+                                    kitty_rb,
                                     job.quality,
+                                    compressed,
                                     w_u16,
                                     h_u16,
                                 ),
@@ -1854,7 +1944,7 @@ fn encodeJobOffThread(
             const display_dims = if (job.half_res)
                 job.crop.px
             else
-                readback.dims;
+                kitty_rb.dims;
             var aw = std.Io.Writer.Allocating.init(gpa);
             errdefer aw.deinit();
             var pending_transfer: ?core.preview.KittyTransferResult = null;
@@ -1864,8 +1954,8 @@ fn encodeJobOffThread(
             const opts: termgfx.PreviewOptions = .{
                 .transport = job.target.transport,
                 .cell_dims = .{
-                    .cols = job.crop.cols,
-                    .rows = job.crop.rows,
+                    .cols = frame_crop.cols,
+                    .rows = frame_crop.rows,
                 },
                 .cell_px = job.layout.cell_px,
             };
@@ -1874,14 +1964,15 @@ fn encodeJobOffThread(
                     const png = try encodeReadbackPng(
                         encode_alloc,
                         io,
-                        readback,
+                        kitty_rb,
                         job.quality,
+                        compressed,
                     );
                     defer encode_alloc.free(png);
                     try termgfx.writePreview(&aw.writer, .{
                         .kitty = .{
                             .medium = .{ .direct_png = png },
-                            .dims = readback.dims,
+                            .dims = kitty_rb.dims,
                             .image_id = 1,
                         },
                     }, opts);
@@ -1889,42 +1980,42 @@ fn encodeJobOffThread(
                 .direct_rgba => try writePostRenderKittyRaw(
                     encode_alloc,
                     &aw.writer,
-                    readback,
+                    kitty_rb,
                     opts,
                 ),
                 .shm => {
-                    const surf = try wrapReadbackSurface(readback);
+                    const surf = try wrapReadbackSurface(kitty_rb);
                     defer surf.destroy();
                     const transfer = try core.preview.writeSurfaceKittyShm(
                         io,
                         surf,
-                        readback.dims,
+                        kitty_rb.dims,
                     );
                     pending_transfer = transfer;
                     is_one_shot = true;
                     try termgfx.writePreview(&aw.writer, .{
                         .kitty = .{
                             .medium = .{ .shared_memory = transfer.name() },
-                            .dims = readback.dims,
+                            .dims = kitty_rb.dims,
                             .image_id = 1,
                         },
                     }, opts);
                 },
                 .temp_file => {
-                    const surf = try wrapReadbackSurface(readback);
+                    const surf = try wrapReadbackSurface(kitty_rb);
                     defer surf.destroy();
                     const transfer =
                         try core.preview.writeSurfaceKittyTempFile(
                             io,
                             surf,
-                            readback.dims,
+                            kitty_rb.dims,
                         );
                     pending_transfer = transfer;
                     is_one_shot = true;
                     try termgfx.writePreview(&aw.writer, .{
                         .kitty = .{
                             .medium = .{ .temp_file = transfer.name() },
-                            .dims = readback.dims,
+                            .dims = kitty_rb.dims,
                             .image_id = 1,
                         },
                     }, opts);
@@ -1933,14 +2024,15 @@ fn encodeJobOffThread(
                     const png = try encodeReadbackPng(
                         encode_alloc,
                         io,
-                        readback,
+                        kitty_rb,
                         job.quality,
+                        compressed,
                     );
                     defer encode_alloc.free(png);
                     try termgfx.writePreview(&aw.writer, .{
                         .kitty = .{
                             .medium = .{ .direct_png = png },
-                            .dims = readback.dims,
+                            .dims = kitty_rb.dims,
                             .image_id = 1,
                         },
                     }, opts);
@@ -1948,7 +2040,7 @@ fn encodeJobOffThread(
                     try writePostRenderKittyRaw(
                         encode_alloc,
                         &aw.writer,
-                        readback,
+                        kitty_rb,
                         opts,
                     );
                 },
@@ -1990,8 +2082,8 @@ fn encodeJobOffThread(
             };
         },
         .iterm2 => blk: {
-            const trimmed_rb = if (job.half_res)
-                readback
+            const trimmed = if (job.half_res)
+                TrimmedReadback{ .readback = readback, .crop = job.crop }
             else
                 trimReadbackToVisiblePixels(
                     readback,
@@ -1999,6 +2091,8 @@ fn encodeJobOffThread(
                     job.visible_rect,
                     job.layout.cell_px,
                 );
+            const trimmed_rb = trimmed.readback;
+            frame_crop = trimmed.crop;
             const display_dims = if (job.half_res)
                 job.crop.px
             else
@@ -2038,9 +2132,11 @@ fn encodeJobOffThread(
     const enc_end = std.Io.Clock.awake.now(io);
     return .{
         .payload = payload,
-        .crop = job.crop,
+        .crop = frame_crop,
         .key = job.key,
         .quality = job.quality,
+        .half_res = job.half_res,
+        .pixel_offset = pixel_offset,
         .generation = job.generation,
         .encode_ms = state_pkg.durationToMs(enc_start.durationTo(enc_end)),
         .gpu_pass_ms = job.gpu_pass_ms,
@@ -2076,7 +2172,16 @@ fn commitEncodedFrame(
                 k.h,
                 k.format,
             );
-            pres.setKittyImage(gpa, io, vx, tty_writer, img, frame.crop);
+            pres.setKittyImage(
+                gpa,
+                io,
+                vx,
+                tty_writer,
+                img,
+                frame.crop,
+                frame.half_res,
+                frame.pixel_offset,
+            );
         },
         .vaxis_kitty_transfer => |*t| {
             const transfer = t.transfer orelse return;
@@ -2093,7 +2198,16 @@ fn commitEncodedFrame(
                 t.w,
                 t.h,
             );
-            pres.setKittyImage(gpa, io, vx, tty_writer, img, frame.crop);
+            pres.setKittyImage(
+                gpa,
+                io,
+                vx,
+                tty_writer,
+                img,
+                frame.crop,
+                frame.half_res,
+                frame.pixel_offset,
+            );
         },
         .post_render => |*pr| {
             const payload = pres.ensurePostRender(
@@ -2449,27 +2563,34 @@ fn protocolDisplayLabel(
     target: ResolvedTarget,
     compress: CompressionMode,
 ) []const u8 {
+    const compressed = compress.isCompressed(target.is_remote);
     return switch (target.protocol) {
         .kitty => switch (resolveKittyTransfer(target, compress)) {
             .shm => "Kitty (shm)",
             .temp_file => "Kitty (temp)",
-            .direct => "Kitty (direct PNG)",
+            .direct => if (compressed)
+                "Kitty (PNG Paeth)"
+            else
+                "Kitty (PNG Sub)",
             .direct_rgba => "Kitty (direct raw)",
             .auto => switch (target.transport) {
                 .direct => if (target.is_remote)
-                    "Kitty (SSH PNG)"
+                    "Kitty (SSH PNG Paeth)"
                 else
                     "Kitty (local)",
                 .tmux_passthrough,
                 .tmux_unicode_placeholders,
-                => "Kitty (tmux)",
+                => if (target.is_remote)
+                    "Kitty (tmux PNG Paeth)"
+                else
+                    "Kitty (tmux)",
             },
         },
         .sixel => "Sixel",
-        .iterm2 => if (compress.isCompressed(target.is_remote))
+        .iterm2 => if (compressed)
             "iTerm2 (JPEG)"
         else
-            "iTerm2 (PNG)",
+            "iTerm2 (PNG Sub)",
         .halfblocks => "Halfblocks (SIMD)",
     };
 }
@@ -3289,11 +3410,15 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                     // with explicit RGB backgrounds render opaque while
                     // `.default` viewport cells let the image show through.
                     try kv.image.draw(kv.crop.subWindow(image_win), .{
+                        .pixel_offset = if (kv.pixel_offset) |off| .{
+                            .x = off.x,
+                            .y = off.y,
+                        } else null,
                         .z_index = -1_073_741_825,
-                        .size = .{
+                        .size = if (kv.half_res) .{
                             .cols = kv.crop.cols,
                             .rows = kv.crop.rows,
-                        },
+                        } else null,
                     });
                 },
                 .halfblocks => |hb| {

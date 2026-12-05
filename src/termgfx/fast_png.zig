@@ -15,12 +15,21 @@ const png_signature = [_]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
 
 /// Compression mode for `encodeFastPngParallelAlloc`:
 /// - `.huffman`: Huffman-only deflate (~2-3 ms on 1600x900, ideal for
-///   interactive pan/zoom frames).
+///   local interactive pan/zoom frames).
 /// - `.level_1`: LZ77 + Huffman deflate (~5-8 ms on 1600x900, collapses
-///   flat/UI regions to ~25 KB, ideal for settled `.full` frames).
+///   flat/UI regions to ~25 KB, ideal for settled `.full` or SSH frames).
 pub const FastPngMode = enum {
     huffman,
     level_1,
+};
+
+/// PNG scanline row filter for `encodeFastPngParallelAlloc`:
+/// - `.sub`: horizontal left-neighbor delta (type 1, fastest locally).
+/// - `.paeth`: 2D Paeth predictor over left/top/top-left neighbors (type 4,
+///   ~6-16% smaller wire payloads on photos/illustrations over SSH).
+pub const PngFilter = enum {
+    sub,
+    paeth,
 };
 
 /// Returns `true` when every pixel in the `dims.w x dims.h` RGBA32 image
@@ -175,6 +184,96 @@ fn filterRowSubRgb24FromRgba(dst: []u8, src: []const u8, w: usize) void {
         prev_g = g;
         prev_b = b;
         dst_off += 3;
+    }
+}
+
+inline fn paethPredictor(a: u8, b: u8, c: u8) u8 {
+    const ai: i32 = a;
+    const bi: i32 = b;
+    const ci: i32 = c;
+    const p = ai + bi - ci;
+    const pa = @abs(p - ai);
+    const pb = @abs(p - bi);
+    const pc = @abs(p - ci);
+    if (pa <= pb and pa <= pc) return a;
+    if (pb <= pc) return b;
+    return c;
+}
+
+fn filterRowPaethRgba(
+    dst: []u8,
+    src: []const u8,
+    prev_opt: ?[]const u8,
+    w: usize,
+) void {
+    dst[0] = 4; // PNG Paeth filter
+    if (w == 0) return;
+    const row_bytes = w * 4;
+    if (prev_opt) |prev| {
+        for (0..4) |i| {
+            dst[1 + i] = src[i] -% prev[i];
+        }
+        var i: usize = 4;
+        while (i < row_bytes) : (i += 1) {
+            dst[1 + i] = src[i] -%
+                paethPredictor(src[i - 4], prev[i], prev[i - 4]);
+        }
+    } else {
+        @memcpy(dst[1..5], src[0..4]);
+        var i: usize = 4;
+        while (i < row_bytes) : (i += 1) {
+            dst[1 + i] = src[i] -% src[i - 4];
+        }
+    }
+}
+
+fn filterRowPaethRgb24FromRgba(
+    dst: []u8,
+    src: []const u8,
+    prev_opt: ?[]const u8,
+    w: usize,
+) void {
+    dst[0] = 4; // PNG Paeth filter
+    if (w == 0) return;
+    if (prev_opt) |prev| {
+        dst[1] = src[0] -% prev[0];
+        dst[2] = src[1] -% prev[1];
+        dst[3] = src[2] -% prev[2];
+        var x: usize = 1;
+        var dst_off: usize = 4;
+        while (x < w) : (x += 1) {
+            const s = x * 4;
+            const p = (x - 1) * 4;
+            dst[dst_off + 0] = src[s + 0] -%
+                paethPredictor(src[p + 0], prev[s + 0], prev[p + 0]);
+            dst[dst_off + 1] = src[s + 1] -%
+                paethPredictor(src[p + 1], prev[s + 1], prev[p + 1]);
+            dst[dst_off + 2] = src[s + 2] -%
+                paethPredictor(src[p + 2], prev[s + 2], prev[p + 2]);
+            dst_off += 3;
+        }
+    } else {
+        var prev_r = src[0];
+        var prev_g = src[1];
+        var prev_b = src[2];
+        dst[1] = prev_r;
+        dst[2] = prev_g;
+        dst[3] = prev_b;
+        var x: usize = 1;
+        var dst_off: usize = 4;
+        while (x < w) : (x += 1) {
+            const s = x * 4;
+            const r = src[s + 0];
+            const g = src[s + 1];
+            const b = src[s + 2];
+            dst[dst_off + 0] = r -% prev_r;
+            dst[dst_off + 1] = g -% prev_g;
+            dst[dst_off + 2] = b -% prev_b;
+            prev_r = r;
+            prev_g = g;
+            prev_b = b;
+            dst_off += 3;
+        }
     }
 }
 
@@ -389,12 +488,12 @@ fn compressFlateStrip(
 }
 
 /// Encodes a strided RGBA32 image into a valid in-memory PNG using parallel
-/// PNG `Sub` row filtering and parallel `std.compress.flate` strips stitched
-/// into a single RFC 1950 zlib stream via byte-aligned `flush()` and
-/// `adler32Combine`.
+/// PNG row filtering (`filter`: `.sub` or `.paeth`) and parallel
+/// `std.compress.flate` strips stitched into a single RFC 1950 zlib stream via
+/// byte-aligned `flush()` and `adler32Combine`.
 ///
-/// `allocator` **MUST** be thread-safe (e.g. `init.gpa`, never an
-/// unsynchronized `ArenaAllocator`) because worker strips allocate
+/// `allocator` **MUST** be thread-safe (e.g. `init.gpa` or an `ArenaAllocator`
+/// backed by a thread-safe child allocator) because worker strips allocate
 /// concurrently.
 ///
 /// When `backend` is non-null:
@@ -411,6 +510,7 @@ pub fn encodeFastPngParallelAlloc(
     dims: PositiveDimsU32,
     opaque_rgb24: bool,
     mode: FastPngMode,
+    filter: PngFilter,
     backend: ?PngZlibBackend,
 ) ![]u8 {
     if (dims.w == 0 or dims.h == 0) return error.InvalidDimensions;
@@ -440,6 +540,7 @@ pub fn encodeFastPngParallelAlloc(
         dst_row_len: usize,
         width: usize,
         rgb24: bool,
+        row_filter: PngFilter,
 
         fn work(self: @This(), _: usize, start_y: usize, end_y: usize) void {
             for (start_y..end_y) |y| {
@@ -447,10 +548,33 @@ pub fn encodeFastPngParallelAlloc(
                 const dst_off = y * self.dst_row_len;
                 const src_row = self.src[src_off..][0..self.src_row_len];
                 const dst_row = self.dst[dst_off..][0..self.dst_row_len];
-                if (self.rgb24) {
-                    filterRowSubRgb24FromRgba(dst_row, src_row, self.width);
-                } else {
-                    filterRowSubRgba(dst_row, src_row, self.width);
+                switch (self.row_filter) {
+                    .sub => if (self.rgb24) {
+                        filterRowSubRgb24FromRgba(dst_row, src_row, self.width);
+                    } else {
+                        filterRowSubRgba(dst_row, src_row, self.width);
+                    },
+                    .paeth => {
+                        const prev_row: ?[]const u8 = if (y > 0) blk: {
+                            const po = (y - 1) * self.src_pitch;
+                            break :blk self.src[po..][0..self.src_row_len];
+                        } else null;
+                        if (self.rgb24) {
+                            filterRowPaethRgb24FromRgba(
+                                dst_row,
+                                src_row,
+                                prev_row,
+                                self.width,
+                            );
+                        } else {
+                            filterRowPaethRgba(
+                                dst_row,
+                                src_row,
+                                prev_row,
+                                self.width,
+                            );
+                        }
+                    },
                 }
             }
         }
@@ -468,6 +592,7 @@ pub fn encodeFastPngParallelAlloc(
             .dst_row_len = filtered_row_len,
             .width = w,
             .rgb24 = opaque_rgb24,
+            .row_filter = filter,
         },
         FilterCtx.work,
     );
@@ -873,6 +998,7 @@ test "encodeFastPngParallelAlloc roundtrips multi-worker huffman and level_1" {
             .{ .w = w, .h = h },
             true,
             mode,
+            .sub,
             null,
         );
         defer allocator.free(png);
@@ -903,6 +1029,7 @@ test "encodeFastPngParallelAlloc roundtrips multi-worker huffman and level_1" {
         .{ .w = 2, .h = 2 },
         false,
         .level_1,
+        .sub,
         null,
     );
     defer allocator.free(small_png);
@@ -935,4 +1062,81 @@ test "encodeFastPngParallelAlloc roundtrips multi-worker huffman and level_1" {
         part2.len,
     );
     try std.testing.expectEqual(full_adler.adler, combined);
+}
+
+test "encodeFastPngParallelAlloc Paeth filter reconstructs RGB24 and RGBA32" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const w: usize = 5;
+    const h: usize = 4;
+    const pitch: usize = w * 4 + 8;
+    var pixels: [pitch * h]u8 = @splat(0xEE);
+    for (0..h) |y| {
+        for (0..w) |x| {
+            const off = y * pitch + x * 4;
+            pixels[off + 0] = @truncate(x *% 37 +% y *% 19 +% 5);
+            pixels[off + 1] = @truncate(y *% 53 +% x *% 11 +% 90);
+            pixels[off + 2] = @truncate((x ^ y) *% 29 +% 140);
+            pixels[off + 3] = if ((x + y) % 2 == 0) 255 else 120;
+        }
+    }
+
+    inline for (.{ true, false }) |opaque_rgb| {
+        const png = try encodeFastPngParallelAlloc(
+            allocator,
+            io,
+            &pixels,
+            pitch,
+            .{ .w = w, .h = h },
+            opaque_rgb,
+            .level_1,
+            .paeth,
+            null,
+        );
+        defer allocator.free(png);
+
+        const idat_len = std.mem.readInt(u32, png[33..37], .big);
+        var r = std.Io.Reader.fixed(png[41 .. 41 + idat_len]);
+        var fb: [std.compress.flate.max_window_len]u8 = undefined;
+        var decomp: std.compress.flate.Decompress = .init(&r, .zlib, &fb);
+        var raw_aw = std.Io.Writer.Allocating.init(allocator);
+        defer raw_aw.deinit();
+        _ = try decomp.reader.streamRemaining(&raw_aw.writer);
+        const raw = raw_aw.written();
+
+        const bpp: usize = if (opaque_rgb) 3 else 4;
+        const row_len = w * bpp;
+        const row_stride = 1 + row_len;
+        try std.testing.expectEqual(row_stride * h, raw.len);
+
+        var prev_recon: [w * 4]u8 = @splat(0);
+        var cur_recon: [w * 4]u8 = @splat(0);
+        for (0..h) |y| {
+            const row = raw[y * row_stride .. (y + 1) * row_stride];
+            try std.testing.expectEqual(@as(u8, 4), row[0]);
+            for (0..row_len) |i| {
+                const a: u8 = if (i >= bpp) cur_recon[i - bpp] else 0;
+                const b: u8 = if (y > 0) prev_recon[i] else 0;
+                const c_val: u8 = if (y > 0 and i >= bpp)
+                    prev_recon[i - bpp]
+                else
+                    0;
+                cur_recon[i] = row[1 + i] +% paethPredictor(a, b, c_val);
+            }
+            for (0..w) |x| {
+                const s = y * pitch + x * 4;
+                const d = x * bpp;
+                try std.testing.expectEqual(pixels[s + 0], cur_recon[d + 0]);
+                try std.testing.expectEqual(pixels[s + 1], cur_recon[d + 1]);
+                try std.testing.expectEqual(pixels[s + 2], cur_recon[d + 2]);
+                if (!opaque_rgb) {
+                    try std.testing.expectEqual(
+                        pixels[s + 3],
+                        cur_recon[d + 3],
+                    );
+                }
+            }
+            @memcpy(prev_recon[0..row_len], cur_recon[0..row_len]);
+        }
+    }
 }

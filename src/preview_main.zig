@@ -285,6 +285,7 @@ pub fn main(init: std.process.Init) !void {
                 preview.dims,
                 is_opaque,
                 .level_1,
+                if (target.is_remote) .paeth else .sub,
                 png_backend,
             ) catch |err| {
                 std.log.err(

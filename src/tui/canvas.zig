@@ -147,12 +147,15 @@ pub const ImageCellCrop = struct {
         return .{ .start = start, .end = end };
     }
 
-    /// Byte range (`start`, `end`) plus pixel dimensions for a zero-copy
-    /// strided RGBA8888 sub-view trimmed inward to exact pixel bounds.
+    /// Byte range (`start`, `end`), pixel dimensions, and top-left pixel
+    /// offset relative to `crop` for a zero-copy strided RGBA8888 sub-view
+    /// trimmed inward to exact pixel bounds.
     pub const TrimmedByteRange = struct {
         start: usize,
         end: usize,
         dims: PositiveDimsU32,
+        x_off: u32,
+        y_off: u32,
     };
 
     /// Trims sub-cell transparent padding inside a `crop`-aligned strided
@@ -231,6 +234,8 @@ pub const ImageCellCrop = struct {
             .start = start,
             .end = end,
             .dims = .{ .w = trim_w, .h = trim_h },
+            .x_off = x0,
+            .y_off = y0,
         };
     }
 
@@ -721,6 +726,8 @@ test "ViewportLayout.cropForRect snaps outward, clamps, handles edge cases" {
     ) orelse return error.TestUnexpectedNull;
     try std.testing.expectEqual(@as(u32, 490), trimmed.dims.w);
     try std.testing.expectEqual(@as(u32, 780), trimmed.dims.h);
+    try std.testing.expectEqual(@as(u32, 5), trimmed.x_off);
+    try std.testing.expectEqual(@as(u32, 0), trimmed.y_off);
     try std.testing.expectEqual(@as(usize, 5 * 4), trimmed.start);
     try std.testing.expectEqual(
         @as(usize, 5 * 4 + (780 - 1) * pitch + 490 * 4),
