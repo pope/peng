@@ -1903,6 +1903,7 @@ fn transmitFrame(
                 .{
                     .sixel = .{
                         .allocator = frame_allocator,
+                        .io = io,
                         .rgba_pixels = readback.pixels,
                         .pitch = readback.pitch,
                         .dims = readback.dims,

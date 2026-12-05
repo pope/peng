@@ -1,4 +1,5 @@
 const geom = @import("geom");
+const parallel = @import("parallel.zig");
 const std = @import("std");
 
 const PositiveDimsU32 = geom.PositiveDimsU32;
@@ -452,23 +453,20 @@ inline fn lutKeyCenter(key: u16) [3]i16 {
     };
 }
 
-/// Premultiplies `rgba_pixels` onto black and maps them to palette indices
-/// using 8-wide SIMD 4x4 Bayer ordered dithering backed by the 5-bit `lut`
-/// and 16-wide SIMD nearest-color lookup.
-fn ditherBayerSimd(
+/// Premultiplies rows `[start_y..end_y)` of `rgba_pixels` onto black and maps
+/// them to palette indices using 8-wide SIMD 4x4 Bayer ordered dithering
+/// backed by the 5-bit `lut` (monotonic atomic cache) and 16-wide SIMD
+/// nearest-color lookup.
+fn ditherBayerSimdRows(
     rgba_pixels: []const u8,
     pitch: usize,
     w: usize,
-    h: usize,
+    start_y: usize,
+    end_y: usize,
     pal: *const Palette,
     lut: []u16,
     indexed: []u8,
 ) void {
-    if (pal.len <= 1) {
-        @memset(indexed, 0);
-        return;
-    }
-
     const Vec8u8 = @Vector(8, u8);
     const Vec8i16 = @Vector(8, i16);
     const Vec8u16 = @Vector(8, u16);
@@ -478,7 +476,7 @@ fn ditherBayerSimd(
     const zero: Vec8i16 = @splat(0);
     const max_255: Vec8i16 = @splat(255);
 
-    for (0..h) |y| {
+    for (start_y..end_y) |y| {
         const bayer_vec = bayer_rows[y & 3];
         const bayer_arr: [8]i16 = bayer_vec;
         const row = rgba_pixels[y * pitch .. y * pitch + w * 4];
@@ -538,7 +536,7 @@ fn ditherBayerSimd(
 
             inline for (0..8) |i| {
                 const key = keys[i];
-                var ci = lut[key];
+                var ci = @atomicLoad(u16, &lut[key], .monotonic);
                 if (ci == lut_empty) {
                     const center = lutKeyCenter(key);
                     ci = findNearestPaletteSimd(
@@ -547,7 +545,7 @@ fn ditherBayerSimd(
                         center[1],
                         center[2],
                     );
-                    lut[key] = ci;
+                    @atomicStore(u16, &lut[key], ci, .monotonic);
                 }
                 indexed[row_base + x + i] = @intCast(ci);
             }
@@ -575,7 +573,7 @@ fn ditherBayerSimd(
             const b = std.math.clamp(@as(i16, b0) + d, 0, 255);
 
             const key = rgbToKey(@intCast(r), @intCast(g), @intCast(b));
-            var ci = lut[key];
+            var ci = @atomicLoad(u16, &lut[key], .monotonic);
             if (ci == lut_empty) {
                 const center = lutKeyCenter(key);
                 ci = findNearestPaletteSimd(
@@ -584,7 +582,7 @@ fn ditherBayerSimd(
                     center[1],
                     center[2],
                 );
-                lut[key] = ci;
+                @atomicStore(u16, &lut[key], ci, .monotonic);
             }
             indexed[row_base + x] = @intCast(ci);
         }
@@ -866,9 +864,73 @@ fn writeSixelBandSparse(
 /// Encodes `rgba_pixels` (with row stride `pitch` bytes and dimensions `dims`)
 /// into a VT340 Sixel DCS sequence (`\x1bP0;1;0q...\x1b\\`) with a 256-color
 /// median-cut palette, 8-wide SIMD 4x4 Bayer dithering, and single-pass
-/// sparse band packing.
+/// sparse band packing. Fans dithering and 6-row band encoding across CPU
+/// cores via `io` and `parallel.parallelRanges`.
+///
+/// `allocator` **MUST** be thread-safe (e.g. `init.gpa` or an `ArenaAllocator`
+/// backed by a thread-safe child allocator).
 pub fn writeSixelPreview(
     allocator: std.mem.Allocator,
+    io: std.Io,
+    writer: *std.Io.Writer,
+    rgba_pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+) !void {
+    return writeSixelPreviewImpl(
+        allocator,
+        io,
+        parallel.workerCount(),
+        writer,
+        rgba_pixels,
+        pitch,
+        dims,
+    );
+}
+
+fn encodeBandRangeAlloc(
+    allocator: std.mem.Allocator,
+    indexed: []const u8,
+    w: usize,
+    h: usize,
+    pal_len: usize,
+    start_band: usize,
+    end_band: usize,
+    raw_entries: []BandEntry,
+    sorted_entries: []BandEntry,
+) ![]u8 {
+    var aw = std.Io.Writer.Allocating.init(allocator);
+    errdefer aw.deinit();
+    try aw.ensureUnusedCapacity(
+        @max(@as(usize, 4096), (end_band - start_band) * w),
+    );
+    var out: BandBuf = .{ .writer = &aw.writer };
+
+    for (start_band..end_band) |band_idx| {
+        const y = band_idx * 6;
+        const band_h = @min(6, h - y);
+        try writeSixelBandSparse(
+            &out,
+            indexed,
+            w,
+            y,
+            band_h,
+            pal_len,
+            raw_entries,
+            sorted_entries,
+        );
+        if (band_idx + 1 < end_band) {
+            try out.appendByte('-');
+        }
+    }
+    try out.flush();
+    return aw.toOwnedSlice();
+}
+
+fn writeSixelPreviewImpl(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    max_workers: usize,
     writer: *std.Io.Writer,
     rgba_pixels: []const u8,
     pitch: usize,
@@ -903,15 +965,53 @@ pub fn writeSixelPreview(
             break :hist_blk try buildPaletteMedianCut(allocator, hist, lut);
         };
 
-        ditherBayerSimd(rgba_pixels, pitch, w, h, &pal, lut, indexed);
+        if (pal.len <= 1) {
+            @memset(indexed, 0);
+        } else {
+            const DitherCtx = struct {
+                px: []const u8,
+                src_pitch: usize,
+                width: usize,
+                palette: *const Palette,
+                cache: []u16,
+                out_idx: []u8,
+
+                fn work(
+                    self: @This(),
+                    _: usize,
+                    start_y: usize,
+                    end_y: usize,
+                ) void {
+                    ditherBayerSimdRows(
+                        self.px,
+                        self.src_pitch,
+                        self.width,
+                        start_y,
+                        end_y,
+                        self.palette,
+                        self.cache,
+                        self.out_idx,
+                    );
+                }
+            };
+            parallel.parallelRanges(
+                io,
+                h,
+                64,
+                max_workers,
+                DitherCtx{
+                    .px = rgba_pixels,
+                    .src_pitch = pitch,
+                    .width = w,
+                    .palette = &pal,
+                    .cache = lut,
+                    .out_idx = indexed,
+                },
+                DitherCtx.work,
+            );
+        }
         break :blk pal;
     };
-
-    const band_cap = w * 6;
-    const raw_entries = try allocator.alloc(BandEntry, band_cap);
-    defer allocator.free(raw_entries);
-    const sorted_entries = try allocator.alloc(BandEntry, band_cap);
-    defer allocator.free(sorted_entries);
 
     var out: BandBuf = .{ .writer = writer };
 
@@ -936,6 +1036,103 @@ pub fn writeSixelPreview(
         try out.appendByte(';');
         try out.appendUint(bp);
     }
+
+    const num_bands = @divCeil(h, 6);
+    const min_bands: usize = 16;
+    const band_cap = w * 6;
+    if (num_bands > min_bands and max_workers > 1) {
+        const num_w = @min(max_workers, @divCeil(num_bands, min_bands));
+        // Pre-allocate per-worker band scratch buffers on the calling thread
+        // so workers reuse disjoint slices without scratch-alloc contention.
+        const raw_all = try allocator.alloc(BandEntry, num_w * band_cap);
+        defer allocator.free(raw_all);
+        const sorted_all = try allocator.alloc(BandEntry, num_w * band_cap);
+        defer allocator.free(sorted_all);
+
+        var strip_outs: [parallel.default_max_workers]?[]u8 = @splat(null);
+        var strip_errs: [parallel.default_max_workers]?anyerror = @splat(null);
+        defer for (strip_outs) |opt| {
+            if (opt) |s| allocator.free(s);
+        };
+
+        const BandCtx = struct {
+            alloc: std.mem.Allocator,
+            idx: []const u8,
+            width: usize,
+            height: usize,
+            palette_len: usize,
+            per_worker_cap: usize,
+            raw_bufs: []BandEntry,
+            sorted_bufs: []BandEntry,
+            outs: *[parallel.default_max_workers]?[]u8,
+            errs: *[parallel.default_max_workers]?anyerror,
+
+            fn work(
+                self: @This(),
+                worker_idx: usize,
+                start_band: usize,
+                end_band: usize,
+            ) void {
+                const off = worker_idx * self.per_worker_cap;
+                const raw_slice = self.raw_bufs[off..][0..self.per_worker_cap];
+                const sorted_slice =
+                    self.sorted_bufs[off..][0..self.per_worker_cap];
+                self.outs[worker_idx] = encodeBandRangeAlloc(
+                    self.alloc,
+                    self.idx,
+                    self.width,
+                    self.height,
+                    self.palette_len,
+                    start_band,
+                    end_band,
+                    raw_slice,
+                    sorted_slice,
+                ) catch |err| {
+                    self.errs[worker_idx] = err;
+                    return;
+                };
+            }
+        };
+
+        parallel.parallelRanges(
+            io,
+            num_bands,
+            min_bands,
+            num_w,
+            BandCtx{
+                .alloc = allocator,
+                .idx = indexed,
+                .width = w,
+                .height = h,
+                .palette_len = pal.len,
+                .per_worker_cap = band_cap,
+                .raw_bufs = raw_all,
+                .sorted_bufs = sorted_all,
+                .outs = &strip_outs,
+                .errs = &strip_errs,
+            },
+            BandCtx.work,
+        );
+
+        for (strip_errs[0..num_w]) |err_opt| {
+            if (err_opt) |err| return err;
+        }
+
+        try out.flush();
+        for (0..num_w) |i| {
+            try writer.writeAll(strip_outs[i].?);
+            if (i + 1 < num_w) {
+                try writer.writeByte('-');
+            }
+        }
+        try writer.writeAll("\x1b\\");
+        return;
+    }
+
+    const raw_entries = try allocator.alloc(BandEntry, band_cap);
+    defer allocator.free(raw_entries);
+    const sorted_entries = try allocator.alloc(BandEntry, band_cap);
+    defer allocator.free(sorted_entries);
 
     var y: usize = 0;
     while (y < h) : (y += 6) {
@@ -975,10 +1172,17 @@ test "writeSixelPreview encodes solid 20x6 image with RLE" {
     var aw = std.Io.Writer.Allocating.init(allocator);
     defer aw.deinit();
 
-    try writeSixelPreview(allocator, &aw.writer, &pixels, w * 4, .{
-        .w = w,
-        .h = h,
-    });
+    try writeSixelPreview(
+        allocator,
+        std.testing.io,
+        &aw.writer,
+        &pixels,
+        w * 4,
+        .{
+            .w = w,
+            .h = h,
+        },
+    );
     const encoded = aw.written();
     try std.testing.expectEqualStrings(
         "\x1bP0;1;0q\"1;1;20;6#0;2;100;0;0#0!20~\x1b\\",
@@ -1004,10 +1208,17 @@ test "writeSixelPreview encodes 2-color horizontal split with gap RLE" {
 
     var aw = std.Io.Writer.Allocating.init(allocator);
     defer aw.deinit();
-    try writeSixelPreview(allocator, &aw.writer, &pixels, w * 4, .{
-        .w = w,
-        .h = h,
-    });
+    try writeSixelPreview(
+        allocator,
+        std.testing.io,
+        &aw.writer,
+        &pixels,
+        w * 4,
+        .{
+            .w = w,
+            .h = h,
+        },
+    );
     const encoded = aw.written();
     // Both colors have 5-wide runs; right half starts with a 5-wide '?' gap.
     try std.testing.expect(std.mem.find(u8, encoded, "!5~") != null);
@@ -1036,10 +1247,17 @@ test "writeSixelPreview handles multi-band gradient and strided pitch" {
     var aw = std.Io.Writer.Allocating.init(allocator);
     defer aw.deinit();
 
-    try writeSixelPreview(allocator, &aw.writer, pixels, pitch, .{
-        .w = @intCast(w),
-        .h = @intCast(h),
-    });
+    try writeSixelPreview(
+        allocator,
+        std.testing.io,
+        &aw.writer,
+        pixels,
+        pitch,
+        .{
+            .w = @intCast(w),
+            .h = @intCast(h),
+        },
+    );
     const encoded = aw.written();
     try std.testing.expect(
         std.mem.startsWith(u8, encoded, "\x1bP0;1;0q\"1;1;33;13"),
@@ -1059,22 +1277,33 @@ test "writeSixelPreview rejects invalid dims, pitch, and overflow" {
     var aw = std.Io.Writer.Allocating.init(allocator);
     defer aw.deinit();
 
+    const io = std.testing.io;
     try std.testing.expectError(
         error.InvalidDimensions,
-        writeSixelPreview(allocator, &aw.writer, &buf, 8, .{ .w = 0, .h = 2 }),
+        writeSixelPreview(allocator, io, &aw.writer, &buf, 8, .{
+            .w = 0,
+            .h = 2,
+        }),
     );
     try std.testing.expectError(
         error.InvalidDimensions,
-        writeSixelPreview(allocator, &aw.writer, &buf, 8, .{ .w = 2, .h = 0 }),
+        writeSixelPreview(allocator, io, &aw.writer, &buf, 8, .{
+            .w = 2,
+            .h = 0,
+        }),
     );
     try std.testing.expectError(
         error.InvalidPitch,
-        writeSixelPreview(allocator, &aw.writer, &buf, 4, .{ .w = 2, .h = 2 }),
+        writeSixelPreview(allocator, io, &aw.writer, &buf, 4, .{
+            .w = 2,
+            .h = 2,
+        }),
     );
     try std.testing.expectError(
         error.BufferTooSmall,
         writeSixelPreview(
             allocator,
+            io,
             &aw.writer,
             buf[0..8],
             8,
@@ -1085,6 +1314,7 @@ test "writeSixelPreview rejects invalid dims, pitch, and overflow" {
         error.BufferTooSmall,
         writeSixelPreview(
             allocator,
+            io,
             &aw.writer,
             &buf,
             std.math.maxInt(usize),
@@ -1115,10 +1345,17 @@ test "writeSixelPreview subsamples histogram above threshold with alpha" {
     var aw = std.Io.Writer.Allocating.init(allocator);
     defer aw.deinit();
 
-    try writeSixelPreview(allocator, &aw.writer, pixels, pitch, .{
-        .w = @intCast(w),
-        .h = @intCast(h),
-    });
+    try writeSixelPreview(
+        allocator,
+        std.testing.io,
+        &aw.writer,
+        pixels,
+        pitch,
+        .{
+            .w = @intCast(w),
+            .h = @intCast(h),
+        },
+    );
     const encoded = aw.written();
     try std.testing.expect(
         std.mem.startsWith(u8, encoded, "\x1bP0;1;0q\"1;1;260;260"),
@@ -1142,10 +1379,17 @@ test "writeSixelPreview premultiplies translucent alpha across SIMD and tail" {
     var aw = std.Io.Writer.Allocating.init(allocator);
     defer aw.deinit();
 
-    try writeSixelPreview(allocator, &aw.writer, &pixels, w * 4, .{
-        .w = w,
-        .h = h,
-    });
+    try writeSixelPreview(
+        allocator,
+        std.testing.io,
+        &aw.writer,
+        &pixels,
+        w * 4,
+        .{
+            .w = w,
+            .h = h,
+        },
+    );
     try std.testing.expectEqualStrings(
         "\x1bP0;1;0q\"1;1;9;1#0;2;50;0;0#0!9@\x1b\\",
         aw.written(),
@@ -1185,10 +1429,17 @@ test "writeSixelPreview overdraw RLE decodes bit-for-bit losslessly" {
 
     var aw = std.Io.Writer.Allocating.init(allocator);
     defer aw.deinit();
-    try writeSixelPreview(allocator, &aw.writer, pixels, pitch, .{
-        .w = @intCast(w),
-        .h = @intCast(h),
-    });
+    try writeSixelPreview(
+        allocator,
+        std.testing.io,
+        &aw.writer,
+        pixels,
+        pitch,
+        .{
+            .w = @intCast(w),
+            .h = @intCast(h),
+        },
+    );
     const encoded = aw.written();
 
     // Decode Sixel DCS back to RGB using its emitted palette.
@@ -1287,4 +1538,50 @@ test "writeSixelPreview overdraw RLE decodes bit-for-bit losslessly" {
             try std.testing.expectEqual(pixels[off + 2], got[2]);
         }
     }
+}
+
+test "writeSixelPreview parallel output matches single-worker byte-for-byte" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    // 256x195 (33 bands, non-multiple-of-6 height) with padded pitch & alpha.
+    const w: u32 = 256;
+    const h: u32 = 195;
+    const pitch: usize = w * 4 + 16;
+    const pixels = try allocator.alloc(u8, pitch * h);
+    defer allocator.free(pixels);
+    @memset(pixels, 0xCC);
+    for (0..h) |y| {
+        for (0..w) |x| {
+            const off = y * pitch + x * 4;
+            pixels[off + 0] = @truncate(x *% 3 +% y);
+            pixels[off + 1] = @truncate(y *% 5 +% (x >> 1));
+            pixels[off + 2] = @truncate((x ^ y) *% 7);
+            pixels[off + 3] = if ((x + y) % 17 == 0) 180 else 255;
+        }
+    }
+
+    var seq_aw = std.Io.Writer.Allocating.init(allocator);
+    defer seq_aw.deinit();
+    try writeSixelPreviewImpl(
+        allocator,
+        io,
+        1,
+        &seq_aw.writer,
+        pixels,
+        pitch,
+        .{ .w = w, .h = h },
+    );
+
+    var par_aw = std.Io.Writer.Allocating.init(allocator);
+    defer par_aw.deinit();
+    try writeSixelPreview(
+        allocator,
+        io,
+        &par_aw.writer,
+        pixels,
+        pitch,
+        .{ .w = w, .h = h },
+    );
+
+    try std.testing.expectEqualStrings(seq_aw.written(), par_aw.written());
 }

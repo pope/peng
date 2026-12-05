@@ -66,8 +66,11 @@ pub const KittyPayload = struct {
 };
 
 /// Payload for VT340 Sixel emission directly from in-memory RGBA32 pixels.
+/// Fans dithering and 6-row band encoding across CPU cores via `io`
+/// (`allocator` **MUST** be thread-safe).
 pub const SixelPixelsPayload = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     rgba_pixels: []const u8,
     pitch: usize,
     dims: PositiveDimsU32,
@@ -164,6 +167,7 @@ fn writePayloadRaw(
         ),
         .sixel => |s| sixel.writeSixelPreview(
             s.allocator,
+            s.io,
             writer,
             s.rgba_pixels,
             s.pitch,
@@ -381,6 +385,7 @@ test "writePreview formats Kitty t=t, Sixel, iTerm2, and tmux passthrough" {
     try writePreview(&aw.writer, .{
         .sixel = .{
             .allocator = std.testing.allocator,
+            .io = std.testing.io,
             .rgba_pixels = &px,
             .pitch = 4,
             .dims = .{ .w = 1, .h = 1 },

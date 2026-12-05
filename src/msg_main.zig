@@ -562,6 +562,7 @@ fn writeTerminalPreview(
             return termgfx.writePreviewToStdout(io, .{
                 .sixel = .{
                     .allocator = gpa,
+                    .io = io,
                     .rgba_pixels = rgba.pixels,
                     .pitch = rgba.pitch,
                     .dims = prev.dims,
