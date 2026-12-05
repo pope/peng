@@ -420,6 +420,30 @@ const GpuOffscreenRenderer = struct {
             buildSingleImagePacket,
         );
     }
+
+    fn renderImageSixelKeysReadback(
+        self: *GpuOffscreenRenderer,
+        gpa: std.mem.Allocator,
+        frame_allocator: std.mem.Allocator,
+        quad: ImageQuadContext,
+        dims: PositiveDimsU32,
+        readback_region: ?ReadbackRegion,
+    ) !gpu.pass.OffscreenSixelKeysResult {
+        return gpu.pass.executeOffscreenSixelKeysReadback(
+            &self.resources,
+            quad.view_params,
+            gpa,
+            frame_allocator,
+            .{
+                .w = @floatFromInt(dims.w),
+                .h = @floatFromInt(dims.h),
+            },
+            .{},
+            readback_region,
+            quad,
+            buildSingleImagePacket,
+        );
+    }
 };
 
 /// Closed tagged union abstracting offscreen image rendering so a future CPU
@@ -483,6 +507,25 @@ const FrameRenderer = union(enum) {
                 readback_region,
                 filter,
                 prefer_rgba,
+            ),
+        };
+    }
+
+    fn renderImageSixelKeysReadback(
+        self: *FrameRenderer,
+        gpa: std.mem.Allocator,
+        frame_allocator: std.mem.Allocator,
+        quad: ImageQuadContext,
+        dims: PositiveDimsU32,
+        readback_region: ?ReadbackRegion,
+    ) !gpu.pass.OffscreenSixelKeysResult {
+        return switch (self.*) {
+            .gpu => |*r| r.renderImageSixelKeysReadback(
+                gpa,
+                frame_allocator,
+                quad,
+                dims,
+                readback_region,
             ),
         };
     }
@@ -1420,14 +1463,21 @@ fn planGpuReadback(
     };
 }
 
+const ReadbackPayloadFormat = union(enum) {
+    rgba,
+    png_filtered: bool,
+    sixel_keys,
+};
+
 /// Pure CPU pixel view passed to off-thread terminal protocol encoders (zero
-/// GPU handle fields). When `pre_filtered_opaque` is non-null, `pixels` holds
-/// GPU-filtered PNG scanlines (`(1 + dims.w * bpp) * dims.h` bytes).
+/// GPU handle fields). `format` distinguishes raw RGBA32 pixels, GPU-filtered
+/// PNG scanlines (`png_filtered`), and GPU-quantized Sixel 15-bit RGB555 keys
+/// (`sixel_keys`).
 const CpuReadback = struct {
     pixels: []const u8,
     pitch: usize,
     dims: PositiveDimsU32,
-    pre_filtered_opaque: ?bool = null,
+    format: ReadbackPayloadFormat = .rgba,
 };
 
 fn wrapReadbackSurface(readback: CpuReadback) !sdl.Surface {
@@ -1466,8 +1516,9 @@ fn encodeReadbackPng(
         .full => .level_1,
         .interactive => .huffman,
     };
-    if (readback.pre_filtered_opaque) |opaque_rgb24| {
-        return termgfx.encodeFilteredPngParallelAlloc(
+    switch (readback.format) {
+        .png_filtered => |opaque_rgb24| return termgfx
+            .encodeFilteredPngParallelAlloc(
             gpa,
             io,
             readback.pixels,
@@ -1475,7 +1526,9 @@ fn encodeReadbackPng(
             opaque_rgb24,
             mode,
             libdeflate_png_backend,
-        );
+        ),
+        .rgba => {},
+        .sixel_keys => unreachable,
     }
     const is_opaque = termgfx.isRgbaOpaque(
         readback.pixels,
@@ -1684,8 +1737,9 @@ fn encodeReadbackIterm2(
         .full => .level_1,
         .interactive => .huffman,
     };
-    if (readback.pre_filtered_opaque) |opaque_rgb24| {
-        return termgfx.encodeFilteredPngParallelAlloc(
+    switch (readback.format) {
+        .png_filtered => |opaque_rgb24| return termgfx
+            .encodeFilteredPngParallelAlloc(
             gpa,
             io,
             readback.pixels,
@@ -1693,7 +1747,9 @@ fn encodeReadbackIterm2(
             opaque_rgb24,
             mode,
             libdeflate_png_backend,
-        );
+        ),
+        .rgba => {},
+        .sixel_keys => unreachable,
     }
     const is_opaque = termgfx.isRgbaOpaque(
         readback.pixels,
@@ -1776,7 +1832,7 @@ const EncodeJob = struct {
     pixels_len: usize,
     pitch: u32,
     dims: PositiveDimsU32,
-    pre_filtered_opaque: ?bool = null,
+    format: ReadbackPayloadFormat = .rgba,
     crop: ImageCellCrop,
     pixel_offset: ?KittyPixelOffset = null,
     layout: ViewportLayout,
@@ -1794,7 +1850,7 @@ const EncodeJob = struct {
             .pixels = self.pixels_buf[0..self.pixels_len],
             .pitch = self.pitch,
             .dims = self.dims,
-            .pre_filtered_opaque = self.pre_filtered_opaque,
+            .format = self.format,
         };
     }
 
@@ -2115,17 +2171,26 @@ fn encodeJobOffThread(
         .sixel => blk: {
             var aw = std.Io.Writer.Allocating.init(gpa);
             errdefer aw.deinit();
-            try termgfx.writePreview(
-                &aw.writer,
-                .{
-                    .sixel = .{
+            const sixel_payload: termgfx.SixelPixelsPayload =
+                switch (readback.format) {
+                    .sixel_keys => .{
+                        .allocator = encode_alloc,
+                        .io = io,
+                        .dims = readback.dims,
+                        .pre_quantized_keys = readback.pixels,
+                    },
+                    .rgba => .{
                         .allocator = encode_alloc,
                         .io = io,
                         .rgba_pixels = readback.pixels,
                         .pitch = readback.pitch,
                         .dims = readback.dims,
                     },
-                },
+                    .png_filtered => unreachable,
+                };
+            try termgfx.writePreview(
+                &aw.writer,
+                .{ .sixel = sixel_payload },
                 .{ .transport = job.target.transport },
             );
             try aw.writer.flush();
@@ -3289,7 +3354,13 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                 else
                     null;
 
-                var gpu_filtered_submitted = false;
+                const wants_gpu_sixel = use_async_encoder and
+                    switch (target.protocol) {
+                        .sixel => true,
+                        .kitty, .iterm2, .halfblocks => false,
+                    };
+
+                var gpu_compute_submitted = false;
                 if (gpu_png_filter) |pf| {
                     const rot = active.quad.view_params.rotation_angle;
                     const is_axis_aligned = @abs(@mod(rot, 90.0)) < 1e-3;
@@ -3312,7 +3383,9 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                             .pixels_len = flen,
                             .pitch = 0,
                             .dims = f_res.readback.dims,
-                            .pre_filtered_opaque = f_res.readback.opaque_rgb24,
+                            .format = .{
+                                .png_filtered = f_res.readback.opaque_rgb24,
+                            },
                             .crop = readback_plan.crop,
                             .pixel_offset = readback_plan.pixel_offset,
                             .layout = render_layout,
@@ -3328,14 +3401,55 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                         if (fence_busy) {
                             fence.markDeferred();
                         }
-                        gpu_filtered_submitted = true;
+                        gpu_compute_submitted = true;
+                    } else |err| switch (err) {
+                        error.ComputePipelineUnavailable => {},
+                        else => return err,
+                    }
+                } else if (wants_gpu_sixel) {
+                    if (renderer.renderImageSixelKeysReadback(
+                        gpa,
+                        frame_alloc,
+                        render_quad,
+                        render_dims,
+                        readback_plan.region,
+                    )) |s_res| {
+                        defer s_res.readback.deinit();
+                        last_gpu_pass_ms = s_res.timings.total_pass_ms;
+                        const klen = s_res.readback.keys_le_bytes.len;
+                        const staging = try encoder.acquireStagingBuf(klen);
+                        @memcpy(
+                            staging[0..klen],
+                            s_res.readback.keys_le_bytes,
+                        );
+                        encoder.submit(.{
+                            .pixels_buf = staging,
+                            .pixels_len = klen,
+                            .pitch = 0,
+                            .dims = s_res.readback.dims,
+                            .format = .sixel_keys,
+                            .crop = readback_plan.crop,
+                            .pixel_offset = readback_plan.pixel_offset,
+                            .layout = render_layout,
+                            .key = key,
+                            .quality = frame_quality,
+                            .half_res = half_res,
+                            .target = target,
+                            .compress = cli.compress,
+                            .vaxis_kitty_direct = false,
+                            .gpu_pass_ms = s_res.timings.total_pass_ms,
+                        });
+                        if (fence_busy) {
+                            fence.markDeferred();
+                        }
+                        gpu_compute_submitted = true;
                     } else |err| switch (err) {
                         error.ComputePipelineUnavailable => {},
                         else => return err,
                     }
                 }
 
-                if (!gpu_filtered_submitted) {
+                if (!gpu_compute_submitted) {
                     const frame_res = try renderer.renderImageReadback(
                         gpa,
                         frame_alloc,

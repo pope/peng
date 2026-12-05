@@ -810,6 +810,11 @@ fn setupShaderCompilation(b: *std.Build) *std.Build.Step {
             .src_name = "png_filter.comp.glsl",
             .out_name = "png_filter",
         },
+        .{
+            .stage = "comp",
+            .src_name = "sixel_quant.comp.glsl",
+            .out_name = "sixel_quant",
+        },
     };
 
     for (shader_defs) |def| {

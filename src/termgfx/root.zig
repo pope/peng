@@ -68,15 +68,17 @@ pub const KittyPayload = struct {
     image_id: ?u24 = null,
 };
 
-/// Payload for VT340 Sixel emission directly from in-memory RGBA32 pixels.
-/// Fans dithering and 6-row band encoding across CPU cores via `io`
-/// (`allocator` **MUST** be thread-safe).
+/// Payload for VT340 Sixel emission directly from in-memory RGBA32 pixels (or
+/// pre-quantized little-endian 15-bit RGB555 Bayer-dithered keys when
+/// `pre_quantized_keys` is non-null). Fans dithering/mapping and 6-row band
+/// encoding across CPU cores via `io` (`allocator` **MUST** be thread-safe).
 pub const SixelPixelsPayload = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    rgba_pixels: []const u8,
-    pitch: usize,
+    rgba_pixels: []const u8 = &.{},
+    pitch: usize = 0,
     dims: PositiveDimsU32,
+    pre_quantized_keys: ?[]const u8 = null,
 };
 
 /// Payload for iTerm2 Inline Images (OSC 1337) emission from encoded PNG or
@@ -168,14 +170,23 @@ fn writePayloadRaw(
             k.clear_first,
             k.image_id,
         ),
-        .sixel => |s| sixel.writeSixelPreview(
-            s.allocator,
-            s.io,
-            writer,
-            s.rgba_pixels,
-            s.pitch,
-            s.dims,
-        ),
+        .sixel => |s| if (s.pre_quantized_keys) |keys|
+            sixel.writeSixelPreviewFromKeys(
+                s.allocator,
+                s.io,
+                writer,
+                keys,
+                s.dims,
+            )
+        else
+            sixel.writeSixelPreview(
+                s.allocator,
+                s.io,
+                writer,
+                s.rgba_pixels,
+                s.pitch,
+                s.dims,
+            ),
         .iterm2 => |it| iterm2.writeIterm2Preview(
             writer,
             it.image_bytes,
@@ -205,12 +216,17 @@ fn validatePayload(payload: PreviewPayload) !void {
             if (s.dims.w > 4096 or s.dims.h > 4096) {
                 return error.DimensionsTooLarge;
             }
-            const row_bytes = @as(u64, s.dims.w) * 4;
-            if (s.pitch < row_bytes) return error.InvalidPitch;
-            if (@as(u64, s.dims.h - 1) *| @as(u64, s.pitch) +| row_bytes >
-                s.rgba_pixels.len)
-            {
-                return error.BufferTooSmall;
+            if (s.pre_quantized_keys) |keys| {
+                const req = @as(u64, s.dims.w) * @as(u64, s.dims.h) * 2;
+                if (req > keys.len) return error.BufferTooSmall;
+            } else {
+                const row_bytes = @as(u64, s.dims.w) * 4;
+                if (s.pitch < row_bytes) return error.InvalidPitch;
+                if (@as(u64, s.dims.h - 1) *| @as(u64, s.pitch) +| row_bytes >
+                    s.rgba_pixels.len)
+                {
+                    return error.BufferTooSmall;
+                }
             }
         },
         .halfblocks => |hb| {

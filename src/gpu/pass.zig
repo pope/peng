@@ -29,10 +29,13 @@ const MaterialType = render_image.MaterialType;
 const PhysicalDims = geom.PhysicalDims;
 const PngFilterType = graphics.PngFilterType;
 const PositiveDimsU32 = geom.PositiveDimsU32;
+const quantizeSixelAndDownloadTexture =
+    graphics.quantizeSixelAndDownloadTexture;
 const ReadbackRegion = graphics.ReadbackRegion;
 const Rect = geom.Rect;
 const RenderResources = graphics.RenderResources;
 const saveReadbackToPng = graphics.saveReadbackToPng;
+const SixelKeysReadback = graphics.SixelKeysReadback;
 const UiQuadInstance = geometry.UiQuadInstance;
 const UiSdfVertUniforms = geometry.UiSdfVertUniforms;
 const Vertex = geometry.Vertex;
@@ -91,6 +94,14 @@ pub const OffscreenPngFilterResult = struct {
     timings: PassTimings,
 };
 
+/// Result of a GPU-quantized Sixel keys readback pass executed via
+/// `executeOffscreenSixelKeysReadback`. Caller must call `readback.deinit()`
+/// before reusing `gpu_res.download_buffer` on a subsequent frame.
+pub const OffscreenSixelKeysResult = struct {
+    readback: SixelKeysReadback,
+    timings: PassTimings,
+};
+
 const FrameCapture = union(enum) {
     none,
     png_file: [:0]const u8,
@@ -104,11 +115,15 @@ const FrameCapture = union(enum) {
         filter: PngFilterType,
         prefer_rgba: bool = false,
     },
+    sixel_keys: struct {
+        out: *?SixelKeysReadback,
+        region: ?ReadbackRegion = null,
+    },
 
     fn isRequested(self: FrameCapture) bool {
         return switch (self) {
             .none => false,
-            .png_file, .readback, .png_filter => true,
+            .png_file, .readback, .png_filter, .sixel_keys => true,
         };
     }
 };
@@ -1199,6 +1214,54 @@ pub fn executeOffscreenPngFilterReadback(
     };
 }
 
+/// Renders a headless offscreen frame at `phys_dims`, runs `sixel_quant.comp`
+/// over `readback_region` (or the full target), and downloads little-endian
+/// 15-bit RGB555 Bayer-dithered Sixel keys directly into memory. Caller owns
+/// the returned `readback` mapping and must call `result.readback.deinit()`
+/// before rendering another readback frame.
+pub fn executeOffscreenSixelKeysReadback(
+    gpu_res: *RenderResources,
+    view_params: ViewportParams,
+    gpa_allocator: std.mem.Allocator,
+    frame_allocator: std.mem.Allocator,
+    phys_dims: PhysicalDims,
+    scale: DpiScale,
+    readback_region: ?ReadbackRegion,
+    context: anytype,
+    comptime build_packet_fn: fn (
+        ctx: @TypeOf(context),
+        build_ctx: PacketBuildContext,
+    ) anyerror!RenderPacket,
+) !OffscreenSixelKeysResult {
+    if (gpu_res.ensureSixelQuantComputePipeline() == null) {
+        return error.ComputePipelineUnavailable;
+    }
+    var readback: ?SixelKeysReadback = null;
+    errdefer if (readback) |rb| rb.deinit();
+    const timings = try executeFrameImpl(
+        gpu_res,
+        view_params,
+        gpa_allocator,
+        frame_allocator,
+        .{
+            .target = .{ .headless = phys_dims },
+            .scale = scale,
+        },
+        .{
+            .sixel_keys = .{
+                .out = &readback,
+                .region = readback_region,
+            },
+        },
+        context,
+        build_packet_fn,
+    );
+    return .{
+        .readback = readback orelse return error.OffscreenReadbackUnavailable,
+        .timings = timings,
+    };
+}
+
 fn executeFrameImpl(
     gpu_res: *RenderResources,
     view_params: ViewportParams,
@@ -1331,7 +1394,7 @@ fn executeFrameImpl(
         const batch_count = packet.batches.items.len;
 
         const clear_color: sdl.gpu.FColor = switch (capture) {
-            .readback, .png_filter => .{
+            .readback, .png_filter, .sixel_keys => .{
                 .r = 0.0,
                 .g = 0.0,
                 .b = 0.0,
@@ -1395,6 +1458,16 @@ fn executeFrameImpl(
                     pf.region,
                     pf.filter,
                     pf.prefer_rgba,
+                );
+            },
+            .sixel_keys => |sk| {
+                cmd_buf_submitted = true;
+                sk.out.* = try quantizeSixelAndDownloadTexture(
+                    gpu_res,
+                    cmd_buf,
+                    tex,
+                    target_dims,
+                    sk.region,
                 );
             },
             .none => if (is_headless) {
@@ -1960,5 +2033,40 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
             &expected,
             f_res.readback.filtered,
         );
+    }
+
+    // GPU Sixel quantization on semi-transparent blue (R=0,G=0,B=255,A=128):
+    // premultiplied B = (255*128 + 127)/255 = 128; Bayer offsets for (0,0)=-12,
+    // (1,0)=0, (0,1)=+6, (1,1)=-6 yield clamped B = 116, 128, 134, 122 ->
+    // 5-bit keys 14, 16, 16, 15.
+    {
+        const s_res = try executeOffscreenSixelKeysReadback(
+            &gpu_res,
+            .{},
+            allocator,
+            frame_arena.allocator(),
+            .{ .w = 4.0, .h = 4.0 },
+            .{},
+            .{ .x = 0, .y = 0, .w = 2, .h = 2 },
+            {},
+            Builder.build,
+        );
+        defer s_res.readback.deinit();
+
+        try std.testing.expectEqual(@as(u32, 2), s_res.readback.dims.w);
+        try std.testing.expectEqual(@as(u32, 2), s_res.readback.dims.h);
+        try std.testing.expectEqual(
+            @as(usize, 8),
+            s_res.readback.keys_le_bytes.len,
+        );
+        const expected_keys = [_]u16{ 14, 16, 16, 15 };
+        for (expected_keys, 0..) |ek, idx| {
+            const got = std.mem.readInt(
+                u16,
+                s_res.readback.keys_le_bytes[idx * 2 ..][0..2],
+                .little,
+            );
+            try std.testing.expectEqual(ek, got);
+        }
     }
 }

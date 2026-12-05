@@ -657,6 +657,22 @@ pub const FilteredPngReadback = struct {
     }
 };
 
+/// Mapped CPU-readable view of GPU-quantized little-endian 15-bit RGB555
+/// Bayer-dithered Sixel keys (`dims.w * dims.h * 2` bytes) borrowing the
+/// caller's `sdl.gpu.TransferBuffer`. Call `deinit` to unmap before issuing
+/// another readback on the same buffer or releasing it.
+pub const SixelKeysReadback = struct {
+    device: sdl.gpu.Device,
+    transfer_buf: sdl.gpu.TransferBuffer,
+    keys_le_bytes: []u8,
+    dims: PositiveDimsU32,
+
+    /// Unmaps the underlying GPU download transfer buffer.
+    pub fn deinit(self: SixelKeysReadback) void {
+        self.device.unmapTransferBuffer(self.transfer_buf);
+    }
+};
+
 /// Mapped CPU-readable view of a downloaded GPU texture borrowing the caller's
 /// `sdl.gpu.TransferBuffer`. Call `deinit` to unmap before issuing another
 /// `downloadTexture` on the same buffer or releasing it.
@@ -691,6 +707,8 @@ pub const RenderResources = struct {
         .uninitialized,
     png_filter_compute_pipeline: LazyPipeline(sdl.gpu.ComputePipeline) =
         .uninitialized,
+    sixel_quant_compute_pipeline: LazyPipeline(sdl.gpu.ComputePipeline) =
+        .uninitialized,
     sampler: sdl.gpu.Sampler,
     white_texture: sdl.gpu.Texture,
 
@@ -700,7 +718,7 @@ pub const RenderResources = struct {
     // Reusable headless offscreen render target and GPU->CPU readback buffers
     offscreen_target: OffscreenTarget = .unallocated,
     download_buffer: sdl.gpu.RetainedTransferBuffer = .unallocated,
-    png_filter_buffer: sdl.gpu.RetainedBuffer = .unallocated,
+    compute_readback_buffer: sdl.gpu.RetainedBuffer = .unallocated,
     png_filter_zero_upload: ?sdl.gpu.TransferBuffer = null,
 
     // Persistent double-buffered vertex and transfer staging buffers
@@ -968,6 +986,57 @@ pub const RenderResources = struct {
         return pipe;
     }
 
+    /// Lazily compiles `sixel_quant.comp` for GPU-side Sixel Bayer dithering
+    /// and 5-bit RGB key packing on first demand. Latches `.failed` to avoid
+    /// retry churn.
+    pub fn ensureSixelQuantComputePipeline(
+        self: *RenderResources,
+    ) ?sdl.gpu.ComputePipeline {
+        switch (self.sixel_quant_compute_pipeline) {
+            .ready => |pipe| return pipe,
+            .failed => return null,
+            .uninitialized => {},
+        }
+
+        const dev = self.device;
+        const shader_formats = dev.getShaderFormats();
+        const comp_code_spv = @embedFile("shaders/sixel_quant.spv");
+        const comp_code_msl = @embedFile("shaders/sixel_quant.msl");
+
+        const is_comp_spirv =
+            (shader_formats & sdl.gpu.ShaderFormat.spirv) != 0;
+        const comp_code = if (is_comp_spirv) comp_code_spv else comp_code_msl;
+        const comp_fmt = if (is_comp_spirv)
+            sdl.gpu.ShaderFormat.spirv
+        else
+            sdl.gpu.ShaderFormat.msl;
+        const comp_entry = if (is_comp_spirv) "main" else "main0";
+
+        const comp_pipeline_info = sdl.gpu.ComputePipelineCreateInfo{
+            .code_size = comp_code.len,
+            .code = comp_code.ptr,
+            .entrypoint = comp_entry,
+            .format = comp_fmt,
+            .num_readonly_storage_textures = 1,
+            .num_readwrite_storage_buffers = 1,
+            .num_uniform_buffers = 1,
+            .threadcount_x = 256,
+            .threadcount_y = 1,
+            .threadcount_z = 1,
+        };
+        const pipe = dev.createComputePipeline(&comp_pipeline_info) orelse {
+            std.log.warn(
+                "Failed to create sixel_quant compute pipeline " ++
+                    "(will fallback to CPU): {s}",
+                .{sdl.getError()},
+            );
+            self.sixel_quant_compute_pipeline = .failed;
+            return null;
+        };
+        self.sixel_quant_compute_pipeline = .{ .ready = pipe };
+        return pipe;
+    }
+
     /// Snapshots UI vertex/batch counts and live font-atlas metrics for HUD
     /// overlay display.
     pub fn snapshotMetrics(
@@ -1110,11 +1179,11 @@ pub const RenderResources = struct {
                 released = true;
             },
         }
-        switch (self.png_filter_buffer) {
+        switch (self.compute_readback_buffer) {
             .unallocated => {},
             .allocated => |a| {
                 self.device.releaseBuffer(a.handle);
-                self.png_filter_buffer = .unallocated;
+                self.compute_readback_buffer = .unallocated;
                 released = true;
             },
         }
@@ -1173,6 +1242,9 @@ pub const RenderResources = struct {
             self.device.releaseComputePipeline(pipe);
         }
         if (self.png_filter_compute_pipeline.get()) |pipe| {
+            self.device.releaseComputePipeline(pipe);
+        }
+        if (self.sixel_quant_compute_pipeline.get()) |pipe| {
             self.device.releaseComputePipeline(pipe);
         }
         self.device.releaseSampler(self.sampler);
@@ -1971,7 +2043,7 @@ fn runPngFilterDispatch(
 
     const storage_buf = try ensureComputeStorageBuffer(
         dev,
-        &gpu_res.png_filter_buffer,
+        &gpu_res.compute_readback_buffer,
         buf_bytes,
     );
     const transfer_buf = try ensureDownloadTransferBuffer(
@@ -2131,6 +2203,107 @@ pub fn filterAndDownloadTexture(
         .filtered = second.data_ptr[0..second.total_bytes],
         .dims = .{ .w = reg.w, .h = reg.h },
         .opaque_rgb24 = false,
+    };
+}
+
+const SixelQuantParams = extern struct {
+    reg_x: u32,
+    reg_y: u32,
+    width: u32,
+    total_pixels: u32,
+};
+
+/// Runs `sixel_quant.comp` on `texture` (or optional pixel `region` inside it),
+/// downloads little-endian 15-bit RGB555 Bayer-dithered keys (`2 * w * h`
+/// bytes, 50% smaller than RGBA32) into `gpu_res.download_buffer`, and returns
+/// a `SixelKeysReadback`. Consumes `cmd` (submits or cancels on error).
+pub fn quantizeSixelAndDownloadTexture(
+    gpu_res: *RenderResources,
+    cmd: sdl.gpu.CommandBuffer,
+    texture: sdl.gpu.Texture,
+    dims: PositiveDimsU32,
+    region: ?ReadbackRegion,
+) !SixelKeysReadback {
+    var cmd_consumed = false;
+    errdefer if (!cmd_consumed) {
+        _ = cmd.cancel();
+    };
+
+    const reg: ReadbackRegion = if (region) |r| blk: {
+        if (r.w == 0 or r.h == 0) return error.InvalidReadbackRegion;
+        const x1 = std.math.add(u32, r.x, r.w) catch
+            return error.InvalidReadbackRegion;
+        const y1 = std.math.add(u32, r.y, r.h) catch
+            return error.InvalidReadbackRegion;
+        if (x1 > dims.w or y1 > dims.h) return error.InvalidReadbackRegion;
+        break :blk r;
+    } else .{ .x = 0, .y = 0, .w = dims.w, .h = dims.h };
+
+    const pipe = gpu_res.ensureSixelQuantComputePipeline() orelse
+        return error.ComputePipelineUnavailable;
+
+    const total_pixels = std.math.mul(u32, reg.w, reg.h) catch
+        return error.ReadbackSizeOverflow;
+    const total_bytes = std.math.mul(u32, total_pixels, 2) catch
+        return error.ReadbackSizeOverflow;
+    const num_words = std.math.divCeil(u32, total_pixels, 2) catch
+        return error.ReadbackSizeOverflow;
+    const buf_bytes = std.math.mul(u32, num_words, 4) catch
+        return error.ReadbackSizeOverflow;
+    const groups_x = std.math.divCeil(u32, num_words, 256) catch
+        return error.ReadbackSizeOverflow;
+
+    const dev = gpu_res.device;
+    const storage_buf = try ensureComputeStorageBuffer(
+        dev,
+        &gpu_res.compute_readback_buffer,
+        buf_bytes,
+    );
+    const transfer_buf = try ensureDownloadTransferBuffer(
+        dev,
+        &gpu_res.download_buffer,
+        buf_bytes,
+    );
+
+    const compute_pass = cmd.beginComputePass(
+        null,
+        &[_]sdl.gpu.StorageBufferReadWriteBinding{
+            .{ .buffer = storage_buf, .cycle = true },
+        },
+    ) orelse return error.ComputePassCreationFailed;
+    compute_pass.bindPipeline(pipe);
+    compute_pass.bindStorageTextures(0, &[_]sdl.gpu.Texture{texture});
+    const params = SixelQuantParams{
+        .reg_x = reg.x,
+        .reg_y = reg.y,
+        .width = reg.w,
+        .total_pixels = total_pixels,
+    };
+    cmd.pushComputeUniform(0, std.mem.asBytes(&params));
+    compute_pass.dispatch(groups_x, 1, 1);
+    compute_pass.end();
+
+    const copy_pass = cmd.beginCopyPass() orelse
+        return error.CopyPassCreationFailed;
+    copy_pass.downloadFromBuffer(
+        &.{ .buffer = storage_buf, .offset = 0, .size = buf_bytes },
+        &.{ .transfer_buffer = transfer_buf, .offset = 0 },
+    );
+    copy_pass.end();
+
+    cmd_consumed = true;
+    const fence = cmd.submitAndAcquireFence() orelse
+        return error.FenceAcquisitionFailed;
+    defer dev.releaseFence(fence);
+    if (!dev.waitForFence(fence)) return error.FenceWaitFailed;
+
+    const data_ptr = dev.mapTransferBuffer(transfer_buf, false) orelse
+        return error.MapBufferFailed;
+    return .{
+        .device = dev,
+        .transfer_buf = transfer_buf,
+        .keys_le_bytes = data_ptr[0..total_bytes],
+        .dims = .{ .w = reg.w, .h = reg.h },
     };
 }
 

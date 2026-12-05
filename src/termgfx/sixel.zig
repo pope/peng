@@ -341,6 +341,50 @@ fn buildPaletteMedianCut(
         idx += 1;
     }
 
+    return buildPaletteFromBuckets(buckets, hist, lut);
+}
+
+fn buildPaletteFromKeyCounts(
+    allocator: std.mem.Allocator,
+    counts: []const u32,
+    lut: []u16,
+) !Palette {
+    var non_empty: usize = 0;
+    for (counts) |c| {
+        if (c > 0) non_empty += 1;
+    }
+    var pal: Palette = .{};
+    if (non_empty == 0) {
+        pal.len = 1;
+        return pal;
+    }
+
+    const buckets = try allocator.alloc(Bucket, non_empty);
+    defer allocator.free(buckets);
+
+    var idx: usize = 0;
+    for (counts, 0..) |c, k| {
+        if (c == 0) continue;
+        const center = lutKeyCenter(@intCast(k));
+        buckets[idx] = .{
+            .key = @intCast(k),
+            .count = c,
+            .r = @intCast(center[0]),
+            .g = @intCast(center[1]),
+            .b = @intCast(center[2]),
+        };
+        idx += 1;
+    }
+
+    return buildPaletteFromBuckets(buckets, null, lut);
+}
+
+fn buildPaletteFromBuckets(
+    buckets: []Bucket,
+    hist_opt: ?[]const HistEntry,
+    lut: []u16,
+) Palette {
+    var pal: Palette = .{};
     var boxes: [max_colors]ColorBox = undefined;
     var box_count: usize = 1;
     boxes[0] = computeBox(buckets, 0, buckets.len);
@@ -380,11 +424,19 @@ fn buildPaletteMedianCut(
         var b_sum: u64 = 0;
         var total: u64 = 0;
         for (buckets[box.start..box.end]) |bk| {
-            const e = hist[bk.key];
-            r_sum += e.r_sum;
-            g_sum += e.g_sum;
-            b_sum += e.b_sum;
-            total += e.count;
+            if (hist_opt) |hist| {
+                const e = hist[bk.key];
+                r_sum += e.r_sum;
+                g_sum += e.g_sum;
+                b_sum += e.b_sum;
+                total += e.count;
+            } else {
+                const cnt: u64 = bk.count;
+                r_sum += @as(u64, bk.r) * cnt;
+                g_sum += @as(u64, bk.g) * cnt;
+                b_sum += @as(u64, bk.b) * cnt;
+                total += cnt;
+            }
             lut[bk.key] = @intCast(pi);
         }
         if (total > 0) {
@@ -1013,6 +1065,176 @@ fn writeSixelPreviewImpl(
         break :blk pal;
     };
 
+    return emitSixelDcs(
+        allocator,
+        io,
+        max_workers,
+        writer,
+        w,
+        h,
+        &pal,
+        indexed,
+    );
+}
+
+/// Encodes pre-quantized little-endian 15-bit RGB555 Bayer-dithered keys
+/// (`dims.w * dims.h * 2` bytes, e.g. produced by `sixel_quant.comp.glsl`)
+/// into a VT340 Sixel DCS sequence with a 256-color median-cut palette and
+/// parallel sparse band packing. `allocator` **MUST** be thread-safe.
+pub fn writeSixelPreviewFromKeys(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    writer: *std.Io.Writer,
+    keys_le_bytes: []const u8,
+    dims: PositiveDimsU32,
+) !void {
+    if (dims.w == 0 or dims.h == 0) return error.InvalidDimensions;
+    if (dims.w > max_preview_dim or dims.h > max_preview_dim) {
+        return error.DimensionsTooLarge;
+    }
+    const w: usize = @intCast(dims.w);
+    const h: usize = @intCast(dims.h);
+    const total_px = w * h;
+    if (keys_le_bytes.len < total_px * 2) return error.BufferTooSmall;
+
+    const indexed = try allocator.alloc(u8, total_px);
+    defer allocator.free(indexed);
+
+    const max_workers = parallel.workerCount();
+    const pal = blk: {
+        const lut = try allocator.alloc(u16, hist_size);
+        defer allocator.free(lut);
+        @memset(lut, lut_empty);
+
+        const pal = hist_blk: {
+            const counts = try allocator.alloc(u32, hist_size);
+            defer allocator.free(counts);
+            @memset(counts, 0);
+
+            if (total_px >= hist_subsample_threshold) {
+                // Step `y += 1, x += 4` with phase `(y >> 1) & 1` (25% sample
+                // rate) so subsampling visits balanced 4x4 Bayer offsets
+                // (-12, +6, +4, -1; mean -0.75) rather than only even-even
+                // cells (all negative, mean -9.5).
+                for (0..h) |y| {
+                    const row_off = y * w * 2;
+                    var x: usize = (y >> 1) & 1;
+                    while (x < w) : (x += 4) {
+                        const raw = std.mem.readInt(
+                            u16,
+                            keys_le_bytes[row_off + x * 2 ..][0..2],
+                            .little,
+                        );
+                        counts[raw & 0x7FFF] += 1;
+                    }
+                }
+            } else {
+                for (0..total_px) |i| {
+                    const raw = std.mem.readInt(
+                        u16,
+                        keys_le_bytes[i * 2 ..][0..2],
+                        .little,
+                    );
+                    counts[raw & 0x7FFF] += 1;
+                }
+            }
+            break :hist_blk try buildPaletteFromKeyCounts(
+                allocator,
+                counts,
+                lut,
+            );
+        };
+
+        if (pal.len <= 1) {
+            @memset(indexed, 0);
+        } else {
+            const MapCtx = struct {
+                keys: []const u8,
+                width: usize,
+                palette: *const Palette,
+                cache: []u16,
+                out_idx: []u8,
+
+                fn work(
+                    self: @This(),
+                    _: usize,
+                    start_y: usize,
+                    end_y: usize,
+                ) void {
+                    for (start_y..end_y) |row_y| {
+                        const row_base = row_y * self.width;
+                        const byte_base = row_base * 2;
+                        for (0..self.width) |x| {
+                            const key = std.mem.readInt(
+                                u16,
+                                self.keys[byte_base + x * 2 ..][0..2],
+                                .little,
+                            ) & 0x7FFF;
+                            var ci = @atomicLoad(
+                                u16,
+                                &self.cache[key],
+                                .monotonic,
+                            );
+                            if (ci == lut_empty) {
+                                const center = lutKeyCenter(key);
+                                ci = findNearestPaletteSimd(
+                                    self.palette,
+                                    center[0],
+                                    center[1],
+                                    center[2],
+                                );
+                                @atomicStore(
+                                    u16,
+                                    &self.cache[key],
+                                    ci,
+                                    .monotonic,
+                                );
+                            }
+                            self.out_idx[row_base + x] = @intCast(ci);
+                        }
+                    }
+                }
+            };
+            parallel.parallelRanges(
+                io,
+                h,
+                64,
+                max_workers,
+                MapCtx{
+                    .keys = keys_le_bytes,
+                    .width = w,
+                    .palette = &pal,
+                    .cache = lut,
+                    .out_idx = indexed,
+                },
+                MapCtx.work,
+            );
+        }
+        break :blk pal;
+    };
+
+    return emitSixelDcs(
+        allocator,
+        io,
+        max_workers,
+        writer,
+        w,
+        h,
+        &pal,
+        indexed,
+    );
+}
+
+fn emitSixelDcs(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    max_workers: usize,
+    writer: *std.Io.Writer,
+    w: usize,
+    h: usize,
+    pal: *const Palette,
+    indexed: []const u8,
+) !void {
     var out: BandBuf = .{ .writer = writer };
 
     // DCS header: P1=0, P2=1 (transparent background for 0 bits), P3=0,
@@ -1584,4 +1806,39 @@ test "writeSixelPreview parallel output matches single-worker byte-for-byte" {
     );
 
     try std.testing.expectEqualStrings(seq_aw.written(), par_aw.written());
+}
+
+test "writeSixelPreviewFromKeys encodes pre-quantized 15-bit RGB555 keys" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const w: u32 = 8;
+    const h: u32 = 6;
+    var keys_le: [w * h * 2]u8 = undefined;
+    for (0..h) |y| {
+        for (0..w) |x| {
+            const key: u16 = if (x < 4)
+                rgbToKey(252, 4, 4)
+            else
+                rgbToKey(4, 252, 4);
+            std.mem.writeInt(
+                u16,
+                keys_le[(y * w + x) * 2 ..][0..2],
+                key,
+                .little,
+            );
+        }
+    }
+
+    var aw = std.Io.Writer.Allocating.init(allocator);
+    defer aw.deinit();
+    try writeSixelPreviewFromKeys(
+        allocator,
+        io,
+        &aw.writer,
+        &keys_le,
+        .{ .w = w, .h = h },
+    );
+    const out = aw.written();
+    try std.testing.expect(std.mem.startsWith(u8, out, "\x1bP0;1;0q\"1;1;8;6"));
+    try std.testing.expect(std.mem.endsWith(u8, out, "\x1b\\"));
 }
