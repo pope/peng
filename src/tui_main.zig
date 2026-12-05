@@ -1953,12 +1953,15 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                             };
                         },
                         .sixel_keys => |sk| blk: {
-                            const n = sk.keys_le_bytes.len;
-                            const buf = try encoder.acquireStagingBuf(n);
-                            @memcpy(buf[0..n], sk.keys_le_bytes);
+                            const kn = sk.keys_le_bytes.len;
+                            const hn = sk.hist_le_bytes.len;
+                            const total = kn + hn;
+                            const buf = try encoder.acquireStagingBuf(total);
+                            @memcpy(buf[0..kn], sk.keys_le_bytes);
+                            @memcpy(buf[kn..total], sk.hist_le_bytes);
                             break :blk .{
                                 .buf = buf,
-                                .len = n,
+                                .len = total,
                                 .pitch = 0,
                                 .dims = sk.dims,
                                 .format = .sixel_keys,

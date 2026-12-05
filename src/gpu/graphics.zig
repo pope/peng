@@ -659,6 +659,7 @@ pub const RenderResources = struct {
     download_buffer: sdl.gpu.RetainedTransferBuffer = .unallocated,
     compute_readback_buffer: sdl.gpu.RetainedBuffer = .unallocated,
     png_filter_zero_upload: ?sdl.gpu.TransferBuffer = null,
+    sixel_hist_zero_upload: ?sdl.gpu.TransferBuffer = null,
 
     // Persistent double-buffered vertex and transfer staging buffers
     vertex_buffers: [2]sdl.gpu.RetainedBuffer = .{
@@ -1180,6 +1181,11 @@ pub const RenderResources = struct {
         if (self.png_filter_zero_upload) |tb| {
             self.device.releaseTransferBuffer(tb);
             self.png_filter_zero_upload = null;
+            released = true;
+        }
+        if (self.sixel_hist_zero_upload) |tb| {
+            self.device.releaseTransferBuffer(tb);
+            self.sixel_hist_zero_upload = null;
             released = true;
         }
         for (&self.vertex_buffers) |*slot| {

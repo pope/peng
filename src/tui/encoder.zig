@@ -710,11 +710,34 @@ fn encodeJobOffThread(
             errdefer aw.deinit();
             const sixel_payload: termgfx.SixelPixelsPayload =
                 switch (readback.format) {
-                    .sixel_keys => .{
-                        .allocator = encode_alloc,
-                        .io = io,
-                        .dims = readback.dims,
-                        .source = .{ .pre_quantized_keys = readback.pixels },
+                    .sixel_keys => blk_sk: {
+                        const keys_bytes_u64: u64 =
+                            @as(u64, readback.dims.w) *|
+                            @as(u64, readback.dims.h) *| 2;
+                        const has_hist =
+                            keys_bytes_u64 +| termgfx.sixel_hist_byte_len <=
+                            readback.pixels.len;
+                        const keys_len: usize = @intCast(@min(
+                            keys_bytes_u64,
+                            @as(u64, readback.pixels.len),
+                        ));
+                        const hist_opt: ?[]const u8 = if (has_hist)
+                            readback.pixels[keys_len..][0..termgfx
+                                .sixel_hist_byte_len]
+                        else
+                            null;
+                        const keys_slice = readback.pixels[0..keys_len];
+                        break :blk_sk .{
+                            .allocator = encode_alloc,
+                            .io = io,
+                            .dims = readback.dims,
+                            .source = .{
+                                .pre_quantized_keys = .{
+                                    .keys_le_bytes = keys_slice,
+                                    .hist_le_bytes = hist_opt,
+                                },
+                            },
+                        };
                     },
                     .rgba => .{
                         .allocator = encode_alloc,

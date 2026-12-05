@@ -2025,6 +2025,31 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
             );
             try std.testing.expectEqual(ek, got);
         }
+        try std.testing.expectEqual(
+            @as(usize, readback_mod.sixel_hist_bytes),
+            sk.hist_le_bytes.len,
+        );
+        try std.testing.expectEqual(
+            @as(u32, 1),
+            std.mem.readInt(u32, sk.hist_le_bytes[14 * 4 ..][0..4], .little),
+        );
+        try std.testing.expectEqual(
+            @as(u32, 1),
+            std.mem.readInt(u32, sk.hist_le_bytes[15 * 4 ..][0..4], .little),
+        );
+        try std.testing.expectEqual(
+            @as(u32, 2),
+            std.mem.readInt(u32, sk.hist_le_bytes[16 * 4 ..][0..4], .little),
+        );
+        var hist_total: u32 = 0;
+        for (0..readback_mod.sixel_hist_bins) |bin| {
+            hist_total += std.mem.readInt(
+                u32,
+                sk.hist_le_bytes[bin * 4 ..][0..4],
+                .little,
+            );
+        }
+        try std.testing.expectEqual(@as(u32, 4), hist_total);
     }
 
     // GPU speculative RGB24 pack on opaque red 3x2 (odd pixel count 6 -> tests

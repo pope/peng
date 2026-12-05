@@ -69,14 +69,25 @@ pub const PackedRgbOrRgba = union(enum) {
     rgba: MappedReadback,
 };
 
+/// Number of 15-bit RGB555 histogram bins (`2^15`) produced by
+/// `sixel_quant.comp`.
+pub const sixel_hist_bins: u32 = 32768;
+
+/// Byte length of the little-endian `u32` RGB555 histogram (`128 KiB`).
+pub const sixel_hist_bytes: u32 = sixel_hist_bins * @sizeOf(u32);
+
+const sixel_hist_subsample_threshold: u32 = 65536;
+
 /// Mapped CPU-readable view of GPU-quantized little-endian 15-bit RGB555
-/// Bayer-dithered Sixel keys (`dims.w * dims.h * 2` bytes) borrowing the
+/// Bayer-dithered Sixel keys (`dims.w * dims.h * 2` bytes) and the companion
+/// 32,768-bin little-endian `u32` histogram (`sixel_hist_bytes`) borrowing the
 /// caller's `sdl.gpu.TransferBuffer`. Call `deinit` to unmap before issuing
 /// another readback on the same buffer or releasing it.
 pub const SixelKeysReadback = struct {
     device: sdl.gpu.Device,
     transfer_buf: sdl.gpu.TransferBuffer,
     keys_le_bytes: []u8,
+    hist_le_bytes: []u8,
     dims: PositiveDimsU32,
 
     /// Unmaps the underlying GPU download transfer buffer.
@@ -197,18 +208,19 @@ fn ensureComputeStorageBuffer(
     return buf;
 }
 
-fn ensurePngFilterZeroUpload(
+fn ensureZeroUploadBuffer(
     dev: sdl.gpu.Device,
     slot: *?sdl.gpu.TransferBuffer,
+    size: u32,
 ) !sdl.gpu.TransferBuffer {
     if (slot.*) |tb| return tb;
     const tb = dev.createTransferBuffer(&sdl.gpu.TransferBufferCreateInfo{
         .usage = .upload,
-        .size = 4,
+        .size = size,
         .props = 0,
     }) orelse {
         std.log.err(
-            "Failed to create zero-flag upload buffer: {s}",
+            "Failed to create zero upload buffer: {s}",
             .{sdl.getError()},
         );
         return error.TransferBufferCreationFailed;
@@ -216,10 +228,17 @@ fn ensurePngFilterZeroUpload(
     errdefer dev.releaseTransferBuffer(tb);
     const ptr = dev.mapTransferBuffer(tb, false) orelse
         return error.MapBufferFailed;
-    @memset(ptr[0..4], 0);
+    @memset(ptr[0..size], 0);
     dev.unmapTransferBuffer(tb);
     slot.* = tb;
     return tb;
+}
+
+fn ensurePngFilterZeroUpload(
+    dev: sdl.gpu.Device,
+    slot: *?sdl.gpu.TransferBuffer,
+) !sdl.gpu.TransferBuffer {
+    return ensureZeroUploadBuffer(dev, slot, 4);
 }
 
 /// Records a GPU-to-CPU copy of `texture` (or optional pixel `region` inside
@@ -665,12 +684,17 @@ const SixelQuantParams = extern struct {
     reg_y: u32,
     width: u32,
     total_pixels: u32,
+    hist_offset: u32,
+    subsample: u32,
+    _pad0: u32 = 0,
+    _pad1: u32 = 0,
 };
 
 /// Runs `sixel_quant.comp` on `texture` (or optional pixel `region` inside it),
 /// downloads little-endian 15-bit RGB555 Bayer-dithered keys (`2 * w * h`
-/// bytes, 50% smaller than RGBA32) into `gpu_res.download_buffer`, and returns
-/// a `SixelKeysReadback`. Consumes `cmd` (submits or cancels on error).
+/// bytes) plus the GPU-accumulated 32,768-bin histogram (`128 KiB`) into
+/// `gpu_res.download_buffer`, and returns a `SixelKeysReadback`. Consumes
+/// `cmd` (submits or cancels on error).
 pub fn quantizeSixelAndDownloadTexture(
     gpu_res: *RenderResources,
     cmd: sdl.gpu.CommandBuffer,
@@ -693,8 +717,13 @@ pub fn quantizeSixelAndDownloadTexture(
         return error.ReadbackSizeOverflow;
     const num_words = std.math.divCeil(u32, total_pixels, 2) catch
         return error.ReadbackSizeOverflow;
-    const buf_bytes = std.math.mul(u32, num_words, 4) catch
+    const hist_byte_offset = std.math.mul(u32, num_words, 4) catch
         return error.ReadbackSizeOverflow;
+    const buf_bytes = std.math.add(
+        u32,
+        hist_byte_offset,
+        sixel_hist_bytes,
+    ) catch return error.ReadbackSizeOverflow;
     const groups_x = std.math.divCeil(u32, num_words, 256) catch
         return error.ReadbackSizeOverflow;
 
@@ -710,10 +739,28 @@ pub fn quantizeSixelAndDownloadTexture(
         buf_bytes,
     );
 
+    const zero_tb = try ensureZeroUploadBuffer(
+        dev,
+        &gpu_res.sixel_hist_zero_upload,
+        sixel_hist_bytes,
+    );
+    const zero_copy = cmd.beginCopyPass() orelse
+        return error.CopyPassCreationFailed;
+    zero_copy.uploadToBuffer(
+        &.{ .transfer_buffer = zero_tb, .offset = 0 },
+        &.{
+            .buffer = storage_buf,
+            .offset = hist_byte_offset,
+            .size = sixel_hist_bytes,
+        },
+        false,
+    );
+    zero_copy.end();
+
     const compute_pass = cmd.beginComputePass(
         null,
         &[_]sdl.gpu.StorageBufferReadWriteBinding{
-            .{ .buffer = storage_buf, .cycle = true },
+            .{ .buffer = storage_buf, .cycle = false },
         },
     ) orelse return error.ComputePassCreationFailed;
     compute_pass.bindPipeline(pipe);
@@ -723,6 +770,10 @@ pub fn quantizeSixelAndDownloadTexture(
         .reg_y = reg.y,
         .width = reg.w,
         .total_pixels = total_pixels,
+        .hist_offset = num_words,
+        .subsample = @intFromBool(
+            total_pixels >= sixel_hist_subsample_threshold,
+        ),
     };
     cmd.pushComputeUniform(0, std.mem.asBytes(&params));
     compute_pass.dispatch(groups_x, 1, 1);
@@ -748,6 +799,7 @@ pub fn quantizeSixelAndDownloadTexture(
         .device = dev,
         .transfer_buf = transfer_buf,
         .keys_le_bytes = data_ptr[0..total_bytes],
+        .hist_le_bytes = data_ptr[hist_byte_offset..][0..sixel_hist_bytes],
         .dims = .{ .w = reg.w, .h = reg.h },
     };
 }

@@ -61,6 +61,7 @@ pub const ResolvedTarget = detect.ResolvedTarget;
 pub const resolveKittyTransfer = detect.resolveKittyTransfer;
 pub const RgbaView = fast_png.RgbaView;
 pub const sampleHalfblockBox = halfblocks.sampleBox;
+pub const sixel_hist_byte_len = sixel.hist_byte_len;
 pub const TempPreviewFile = transfer.TempPreviewFile;
 pub const TransportMode = detect.TransportMode;
 pub const writeRgb24KittyLocal = transfer.writeRgb24KittyLocal;
@@ -90,12 +91,20 @@ pub const KittyPayload = struct {
     image_id: ?u24 = null,
 };
 
+/// Pre-quantized little-endian 15-bit RGB555 Bayer-dithered Sixel keys
+/// (`dims.w * dims.h * 2` bytes) paired with an optional GPU-accumulated
+/// 32,768-bin little-endian `u32` histogram (`sixel_hist_byte_len` bytes).
+pub const PreQuantizedSixel = struct {
+    keys_le_bytes: []const u8,
+    hist_le_bytes: ?[]const u8 = null,
+};
+
 /// Input pixel source for VT340 Sixel encoding: either raw CPU RGBA32 pixels
 /// (histogrammed and Bayer-dithered on CPU) or GPU pre-quantized little-endian
-/// 15-bit RGB555 keys (`dims.w * dims.h * 2` bytes).
+/// 15-bit RGB555 keys (`PreQuantizedSixel`).
 pub const SixelSource = union(enum) {
     rgba: RgbaView,
-    pre_quantized_keys: []const u8,
+    pre_quantized_keys: PreQuantizedSixel,
 };
 
 /// Payload for VT340 Sixel emission from either CPU RGBA32 pixels or GPU
@@ -198,11 +207,12 @@ fn writePayloadRaw(
             k.image_id,
         ),
         .sixel => |s| switch (s.source) {
-            .pre_quantized_keys => |keys| sixel.writeSixelPreviewFromKeys(
+            .pre_quantized_keys => |pq| sixel.writeSixelPreviewFromKeys(
                 s.allocator,
                 s.io,
                 writer,
-                keys,
+                pq.keys_le_bytes,
+                pq.hist_le_bytes,
                 s.dims,
             ),
             .rgba => |v| sixel.writeSixelPreview(
@@ -244,9 +254,14 @@ fn validatePayload(payload: PreviewPayload) !void {
                 return error.DimensionsTooLarge;
             }
             switch (s.source) {
-                .pre_quantized_keys => |keys| {
+                .pre_quantized_keys => |pq| {
                     const req = @as(u64, s.dims.w) * @as(u64, s.dims.h) * 2;
-                    if (req > keys.len) return error.BufferTooSmall;
+                    if (req > pq.keys_le_bytes.len) return error.BufferTooSmall;
+                    if (pq.hist_le_bytes) |hb| {
+                        if (hb.len < sixel_hist_byte_len) {
+                            return error.BufferTooSmall;
+                        }
+                    }
                 },
                 .rgba => |v| {
                     if (v.dims.w != s.dims.w or v.dims.h != s.dims.h) {

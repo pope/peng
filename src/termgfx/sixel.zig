@@ -1,3 +1,4 @@
+const builtin = @import("builtin");
 const geom = @import("geom");
 const parallel = @import("parallel.zig");
 const std = @import("std");
@@ -7,6 +8,9 @@ const PositiveDimsU32 = geom.PositiveDimsU32;
 const max_colors: usize = 256;
 const max_preview_dim: u32 = 4096;
 const hist_size: usize = 32 * 32 * 32;
+/// Byte length of a precomputed little-endian `u32` RGB555 histogram
+/// (`32768 * 4 = 131072` bytes).
+pub const hist_byte_len: usize = hist_size * @sizeOf(u32);
 const hist_subsample_threshold: usize = 256 * 256;
 const lut_empty: u16 = 0xFFFF;
 
@@ -1161,12 +1165,15 @@ fn writeSixelPreviewImpl(
 /// Encodes pre-quantized little-endian 15-bit RGB555 Bayer-dithered keys
 /// (`dims.w * dims.h * 2` bytes, e.g. produced by `sixel_quant.comp.glsl`)
 /// into a VT340 Sixel DCS sequence with a 256-color median-cut palette and
-/// parallel sparse band packing. `allocator` **MUST** be thread-safe.
+/// parallel sparse band packing. When `precomputed_hist_le_bytes` is provided
+/// (`hist_byte_len` bytes of little-endian `u32` counts from the GPU), skips
+/// the CPU histogram scan pass. `allocator` **MUST** be thread-safe.
 pub fn writeSixelPreviewFromKeys(
     allocator: std.mem.Allocator,
     io: std.Io,
     writer: *std.Io.Writer,
     keys_le_bytes: []const u8,
+    precomputed_hist_le_bytes: ?[]const u8,
     dims: PositiveDimsU32,
 ) !void {
     if (dims.w == 0 or dims.h == 0) return error.InvalidDimensions;
@@ -1177,6 +1184,9 @@ pub fn writeSixelPreviewFromKeys(
     const h: usize = @intCast(dims.h);
     const total_px = w * h;
     if (keys_le_bytes.len < total_px * 2) return error.BufferTooSmall;
+    if (precomputed_hist_le_bytes) |hb| {
+        if (hb.len < hist_byte_len) return error.BufferTooSmall;
+    }
 
     const indexed = try allocator.alloc(u8, total_px);
     defer allocator.free(indexed);
@@ -1190,33 +1200,50 @@ pub fn writeSixelPreviewFromKeys(
         const pal = hist_blk: {
             const counts = try allocator.alloc(u32, hist_size);
             defer allocator.free(counts);
-            @memset(counts, 0);
+            if (precomputed_hist_le_bytes) |hb| {
+                if (comptime builtin.cpu.arch.endian() == .little) {
+                    @memcpy(
+                        std.mem.sliceAsBytes(counts),
+                        hb[0..hist_byte_len],
+                    );
+                } else {
+                    for (0..hist_size) |i| {
+                        counts[i] = std.mem.readInt(
+                            u32,
+                            hb[i * 4 ..][0..4],
+                            .little,
+                        );
+                    }
+                }
+            } else {
+                @memset(counts, 0);
 
-            if (total_px >= hist_subsample_threshold) {
-                // Step `y += 1, x += 4` with phase `(y >> 1) & 1` (25% sample
-                // rate) so subsampling visits balanced 4x4 Bayer offsets
-                // (-12, +6, +4, -1; mean -0.75) rather than only even-even
-                // cells (all negative, mean -9.5).
-                for (0..h) |y| {
-                    const row_off = y * w * 2;
-                    var x: usize = (y >> 1) & 1;
-                    while (x < w) : (x += 4) {
+                if (total_px >= hist_subsample_threshold) {
+                    // Step `y += 1, x += 4` with phase `(y >> 1) & 1` (25%
+                    // sample rate) so subsampling visits balanced 4x4 Bayer
+                    // offsets (-12, +6, +4, -1; mean -0.75) rather than only
+                    // even-even cells (all negative, mean -9.5).
+                    for (0..h) |y| {
+                        const row_off = y * w * 2;
+                        var x: usize = (y >> 1) & 1;
+                        while (x < w) : (x += 4) {
+                            const raw = std.mem.readInt(
+                                u16,
+                                keys_le_bytes[row_off + x * 2 ..][0..2],
+                                .little,
+                            );
+                            counts[raw & 0x7FFF] += 1;
+                        }
+                    }
+                } else {
+                    for (0..total_px) |i| {
                         const raw = std.mem.readInt(
                             u16,
-                            keys_le_bytes[row_off + x * 2 ..][0..2],
+                            keys_le_bytes[i * 2 ..][0..2],
                             .little,
                         );
                         counts[raw & 0x7FFF] += 1;
                     }
-                }
-            } else {
-                for (0..total_px) |i| {
-                    const raw = std.mem.readInt(
-                        u16,
-                        keys_le_bytes[i * 2 ..][0..2],
-                        .little,
-                    );
-                    counts[raw & 0x7FFF] += 1;
                 }
             }
             break :hist_blk try buildPaletteFromKeyCounts(
@@ -1917,9 +1944,35 @@ test "writeSixelPreviewFromKeys encodes pre-quantized 15-bit RGB555 keys" {
         io,
         &aw.writer,
         &keys_le,
+        null,
         .{ .w = w, .h = h },
     );
     const out = aw.written();
     try std.testing.expect(std.mem.startsWith(u8, out, "\x1bP0;1;0q\"1;1;8;6"));
     try std.testing.expect(std.mem.endsWith(u8, out, "\x1b\\"));
+
+    // Precomputed GPU histogram produces byte-for-byte identical output.
+    const hist_bytes = try allocator.alloc(u8, hist_byte_len);
+    defer allocator.free(hist_bytes);
+    @memset(hist_bytes, 0);
+    for (0..w * h) |i| {
+        const k: usize = std.mem.readInt(
+            u16,
+            keys_le[i * 2 ..][0..2],
+            .little,
+        );
+        const prev = std.mem.readInt(u32, hist_bytes[k * 4 ..][0..4], .little);
+        std.mem.writeInt(u32, hist_bytes[k * 4 ..][0..4], prev + 1, .little);
+    }
+    var aw_gpu = std.Io.Writer.Allocating.init(allocator);
+    defer aw_gpu.deinit();
+    try writeSixelPreviewFromKeys(
+        allocator,
+        io,
+        &aw_gpu.writer,
+        &keys_le,
+        hist_bytes,
+        .{ .w = w, .h = h },
+    );
+    try std.testing.expectEqualStrings(out, aw_gpu.written());
 }
