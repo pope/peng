@@ -95,6 +95,7 @@ const TuiEvent = union(enum) {
     focus_in,
     focus_out,
     worker_ready,
+    frame_encoded,
     timer_tick,
     terminate_signal,
 };
@@ -1321,7 +1322,15 @@ fn sliceReadbackToCrop(
     return .{ .readback = sub, .crop = present_crop };
 }
 
-fn wrapReadbackSurface(readback: MappedReadback) !sdl.Surface {
+/// Pure CPU pixel view passed to off-thread terminal protocol encoders (zero
+/// GPU handle fields).
+const CpuReadback = struct {
+    pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+};
+
+fn wrapReadbackSurface(readback: CpuReadback) !sdl.Surface {
     const w_i32 = std.math.cast(i32, readback.dims.w) orelse
         return error.InvalidDimensions;
     const h_i32 = std.math.cast(i32, readback.dims.h) orelse
@@ -1347,7 +1356,7 @@ const libdeflate_png_backend: ?termgfx.PngZlibBackend =
 fn encodeReadbackPng(
     gpa: std.mem.Allocator,
     io: std.Io,
-    readback: MappedReadback,
+    readback: CpuReadback,
     quality: Quality,
 ) ![]u8 {
     const is_opaque = termgfx.isRgbaOpaque(
@@ -1390,37 +1399,38 @@ fn resolveKittyTransfer(
     };
 }
 
-fn transmitVaxisKittyPng(
+fn encodeVaxisKittyPngPayload(
+    encode_alloc: std.mem.Allocator,
     gpa: std.mem.Allocator,
-    frame_allocator: std.mem.Allocator,
     io: std.Io,
-    vx: *vaxis.Vaxis,
-    tty_writer: *std.Io.Writer,
-    readback: MappedReadback,
+    readback: CpuReadback,
     quality: Quality,
     w_u16: u16,
     h_u16: u16,
-) !vaxis.Image {
-    const png = try encodeReadbackPng(gpa, io, readback, quality);
-    defer gpa.free(png);
-    const b64 = try frame_allocator.alloc(
-        u8,
-        termgfx.base64.calcSize(png.len),
-    );
-    defer frame_allocator.free(b64);
-    const encoded = termgfx.base64.encodeParallel(io, b64, png);
-    return vx.transmitPreEncodedImage(tty_writer, encoded, w_u16, h_u16, .png);
+) !EncodedPayload {
+    const png = try encodeReadbackPng(encode_alloc, io, readback, quality);
+    defer encode_alloc.free(png);
+    const b64 = try gpa.alloc(u8, termgfx.base64.calcSize(png.len));
+    errdefer gpa.free(b64);
+    _ = termgfx.base64.encodeParallel(io, b64, png);
+    return .{
+        .vaxis_kitty_pre_encoded = .{
+            .b64 = b64,
+            .w = w_u16,
+            .h = h_u16,
+            .format = .png,
+        },
+    };
 }
 
-fn transmitVaxisKittyRaw(
-    frame_allocator: std.mem.Allocator,
+fn encodeVaxisKittyRawPayload(
+    encode_alloc: std.mem.Allocator,
+    gpa: std.mem.Allocator,
     io: std.Io,
-    vx: *vaxis.Vaxis,
-    tty_writer: *std.Io.Writer,
-    readback: MappedReadback,
+    readback: CpuReadback,
     w_u16: u16,
     h_u16: u16,
-) !vaxis.Image {
+) !EncodedPayload {
     if (w_u16 == 0 or h_u16 == 0) return error.InvalidDimensions;
     const row_bytes: usize = @as(usize, w_u16) * 4;
     if (readback.pitch < row_bytes) return error.InvalidPitch;
@@ -1439,41 +1449,40 @@ fn transmitVaxisKittyRaw(
         const rgb_row_bytes: usize = @as(usize, w_u16) * 3;
         const rgb_bytes = std.math.mul(usize, rgb_row_bytes, h_usize) catch
             return error.DimensionsTooLarge;
-        const packed_rgb = try frame_allocator.alloc(u8, rgb_bytes);
-        defer frame_allocator.free(packed_rgb);
+        const packed_rgb = try encode_alloc.alloc(u8, rgb_bytes);
+        defer encode_alloc.free(packed_rgb);
         const rgb = termgfx.packRgbaToRgb24(
             packed_rgb,
             readback.pixels,
             readback.pitch,
             readback.dims,
         );
-        const b64 = try frame_allocator.alloc(
-            u8,
-            termgfx.base64.calcSize(rgb.len),
-        );
-        defer frame_allocator.free(b64);
-        const encoded = termgfx.base64.encodeParallel(io, b64, rgb);
-        return vx.transmitPreEncodedImage(
-            tty_writer,
-            encoded,
-            w_u16,
-            h_u16,
-            .rgb,
-        );
+        const b64 = try gpa.alloc(u8, termgfx.base64.calcSize(rgb.len));
+        errdefer gpa.free(b64);
+        _ = termgfx.base64.encodeParallel(io, b64, rgb);
+        return .{
+            .vaxis_kitty_pre_encoded = .{
+                .b64 = b64,
+                .w = w_u16,
+                .h = h_u16,
+                .format = .rgb,
+            },
+        };
     }
 
     const total_bytes = std.math.mul(usize, row_bytes, h_usize) catch
         return error.DimensionsTooLarge;
-    const b64 = try frame_allocator.alloc(
-        u8,
-        termgfx.base64.calcSize(total_bytes),
-    );
-    defer frame_allocator.free(b64);
-    const encoded = if (readback.pitch == row_bytes)
-        termgfx.base64.encodeParallel(io, b64, readback.pixels[0..total_bytes])
-    else blk: {
-        const packed_rgba = try frame_allocator.alloc(u8, total_bytes);
-        defer frame_allocator.free(packed_rgba);
+    const b64 = try gpa.alloc(u8, termgfx.base64.calcSize(total_bytes));
+    errdefer gpa.free(b64);
+    if (readback.pitch == row_bytes) {
+        _ = termgfx.base64.encodeParallel(
+            io,
+            b64,
+            readback.pixels[0..total_bytes],
+        );
+    } else {
+        const packed_rgba = try encode_alloc.alloc(u8, total_bytes);
+        defer encode_alloc.free(packed_rgba);
         for (0..h_usize) |row| {
             const src_start = row * readback.pitch;
             const dst_start = row * row_bytes;
@@ -1482,9 +1491,16 @@ fn transmitVaxisKittyRaw(
                 readback.pixels[src_start .. src_start + row_bytes],
             );
         }
-        break :blk termgfx.base64.encodeParallel(io, b64, packed_rgba);
+        _ = termgfx.base64.encodeParallel(io, b64, packed_rgba);
+    }
+    return .{
+        .vaxis_kitty_pre_encoded = .{
+            .b64 = b64,
+            .w = w_u16,
+            .h = h_u16,
+            .format = .rgba,
+        },
     };
-    return vx.transmitPreEncodedImage(tty_writer, encoded, w_u16, h_u16, .rgba);
 }
 
 fn transmitVaxisKittyTransfer(
@@ -1515,7 +1531,7 @@ fn transmitVaxisKittyTransfer(
 fn encodeReadbackIterm2(
     gpa: std.mem.Allocator,
     io: std.Io,
-    readback: MappedReadback,
+    readback: CpuReadback,
     quality: Quality,
     use_jpeg: bool,
 ) ![]u8 {
@@ -1552,11 +1568,11 @@ fn encodeReadbackIterm2(
 }
 
 fn trimReadbackToVisiblePixels(
-    readback: MappedReadback,
+    readback: CpuReadback,
     crop: ImageCellCrop,
     visible_rect: FRect,
     cell_px: termgfx.CellPixelSize,
-) MappedReadback {
+) CpuReadback {
     const trimmed = ImageCellCrop.pixelTrimByteRange(
         crop,
         visible_rect,
@@ -1574,7 +1590,7 @@ fn trimReadbackToVisiblePixels(
 fn writePostRenderKittyRaw(
     frame_allocator: std.mem.Allocator,
     writer: *std.Io.Writer,
-    readback: MappedReadback,
+    readback: CpuReadback,
     opts: termgfx.PreviewOptions,
 ) !void {
     if (termgfx.isRgbaOpaque(readback.pixels, readback.pitch, readback.dims)) {
@@ -1617,57 +1633,138 @@ fn writePostRenderKittyRaw(
     }
 }
 
-fn transmitFrame(
-    gpa: std.mem.Allocator,
-    frame_allocator: std.mem.Allocator,
-    io: std.Io,
-    vx: *vaxis.Vaxis,
-    tty_writer: *std.Io.Writer,
-    target: ResolvedTarget,
-    compress: CompressionMode,
-    layout: ViewportLayout,
+const EncodeJob = struct {
+    pixels_buf: []u8,
+    pixels_len: usize,
+    pitch: u32,
+    dims: PositiveDimsU32,
     crop: ImageCellCrop,
     visible_rect: FRect,
-    readback: MappedReadback,
+    layout: ViewportLayout,
+    key: RenderKey,
     quality: Quality,
     half_res: bool,
-    pres: *PresentationState,
-) !void {
-    switch (target.protocol) {
-        .halfblocks => {
-            const hb = pres.ensureHalfblocks(gpa, io, vx, tty_writer);
-            try hb.update(gpa, readback, crop);
-        },
-        .kitty => {
-            const eff_transfer = resolveKittyTransfer(target, compress);
-            if (vx.caps.kitty_graphics and target.transport == .direct and
+    target: ResolvedTarget,
+    compress: CompressionMode,
+    vaxis_kitty_direct: bool,
+    generation: u64 = 0,
+    gpu_pass_ms: f64,
+
+    fn readback(self: *const EncodeJob) CpuReadback {
+        return .{
+            .pixels = self.pixels_buf[0..self.pixels_len],
+            .pitch = self.pitch,
+            .dims = self.dims,
+        };
+    }
+
+    fn deinit(self: *EncodeJob, gpa: std.mem.Allocator) void {
+        gpa.free(self.pixels_buf);
+        self.pixels_buf = &.{};
+        self.pixels_len = 0;
+    }
+};
+
+const EncodedPayload = union(enum) {
+    vaxis_kitty_pre_encoded: struct {
+        b64: []u8,
+        w: u16,
+        h: u16,
+        format: vaxis.Image.TransmitFormat,
+    },
+    vaxis_kitty_transfer: struct {
+        transfer: ?core.preview.KittyTransferResult,
+        w: u16,
+        h: u16,
+    },
+    post_render: struct {
+        bytes: std.ArrayList(u8),
+        display_dims: PositiveDimsU32,
+        kitty_fallback: ?termgfx.TransportMode,
+        pending_transfer: ?core.preview.KittyTransferResult = null,
+        is_one_shot: bool = false,
+    },
+
+    fn deinit(self: *EncodedPayload, gpa: std.mem.Allocator, io: std.Io) void {
+        switch (self.*) {
+            .vaxis_kitty_pre_encoded => |*k| {
+                gpa.free(k.b64);
+                k.b64 = &.{};
+            },
+            .vaxis_kitty_transfer => |*t| {
+                if (t.transfer) |tr| {
+                    tr.cleanup(io);
+                    t.transfer = null;
+                }
+            },
+            .post_render => |*pr| {
+                if (pr.pending_transfer) |tr| {
+                    tr.cleanup(io);
+                    pr.pending_transfer = null;
+                }
+                pr.bytes.deinit(gpa);
+            },
+        }
+    }
+};
+
+const EncodedFrame = struct {
+    payload: EncodedPayload,
+    crop: ImageCellCrop,
+    key: RenderKey,
+    quality: Quality,
+    generation: u64,
+    encode_ms: f64,
+    gpu_pass_ms: f64,
+    local_kitty_fallback_err: ?anyerror = null,
+
+    fn deinit(self: *EncodedFrame, gpa: std.mem.Allocator, io: std.Io) void {
+        self.payload.deinit(gpa, io);
+    }
+};
+
+fn encodeJobOffThread(
+    gpa: std.mem.Allocator,
+    encode_alloc: std.mem.Allocator,
+    io: std.Io,
+    job: *const EncodeJob,
+) !EncodedFrame {
+    const enc_start = std.Io.Clock.awake.now(io);
+    const readback = job.readback();
+    var fallback_err: ?anyerror = null;
+
+    const payload: EncodedPayload = switch (job.target.protocol) {
+        .halfblocks => unreachable,
+        .kitty => blk: {
+            const eff_transfer = resolveKittyTransfer(
+                job.target,
+                job.compress,
+            );
+            if (job.vaxis_kitty_direct and
                 readback.dims.w <= std.math.maxInt(u16) and
                 readback.dims.h <= std.math.maxInt(u16))
             {
                 const w_u16: u16 = @intCast(readback.dims.w);
                 const h_u16: u16 = @intCast(readback.dims.h);
-                const new_img: vaxis.Image = switch (eff_transfer) {
-                    .direct_rgba => try transmitVaxisKittyRaw(
-                        frame_allocator,
-                        io,
-                        vx,
-                        tty_writer,
-                        readback,
-                        w_u16,
-                        h_u16,
-                    ),
-                    .direct => try transmitVaxisKittyPng(
+                break :blk switch (eff_transfer) {
+                    .direct_rgba => try encodeVaxisKittyRawPayload(
+                        encode_alloc,
                         gpa,
-                        frame_allocator,
                         io,
-                        vx,
-                        tty_writer,
                         readback,
-                        quality,
                         w_u16,
                         h_u16,
                     ),
-                    .shm => blk: {
+                    .direct => try encodeVaxisKittyPngPayload(
+                        encode_alloc,
+                        gpa,
+                        io,
+                        readback,
+                        job.quality,
+                        w_u16,
+                        h_u16,
+                    ),
+                    .shm => shm_blk: {
                         const surf = try wrapReadbackSurface(readback);
                         defer surf.destroy();
                         const transfer = try core.preview.writeSurfaceKittyShm(
@@ -1675,17 +1772,15 @@ fn transmitFrame(
                             surf,
                             readback.dims,
                         );
-                        break :blk try transmitVaxisKittyTransfer(
-                            frame_allocator,
-                            io,
-                            vx,
-                            tty_writer,
-                            transfer,
-                            w_u16,
-                            h_u16,
-                        );
+                        break :shm_blk .{
+                            .vaxis_kitty_transfer = .{
+                                .transfer = transfer,
+                                .w = w_u16,
+                                .h = h_u16,
+                            },
+                        };
                     },
-                    .temp_file => blk: {
+                    .temp_file => tmp_blk: {
                         const surf = try wrapReadbackSurface(readback);
                         defer surf.destroy();
                         const transfer =
@@ -1694,26 +1789,22 @@ fn transmitFrame(
                                 surf,
                                 readback.dims,
                             );
-                        break :blk try transmitVaxisKittyTransfer(
-                            frame_allocator,
-                            io,
-                            vx,
-                            tty_writer,
-                            transfer,
-                            w_u16,
-                            h_u16,
-                        );
+                        break :tmp_blk .{
+                            .vaxis_kitty_transfer = .{
+                                .transfer = transfer,
+                                .w = w_u16,
+                                .h = h_u16,
+                            },
+                        };
                     },
-                    .auto => blk: {
-                        if (target.is_remote) {
-                            break :blk try transmitVaxisKittyPng(
+                    .auto => auto_blk: {
+                        if (job.target.is_remote) {
+                            break :auto_blk try encodeVaxisKittyPngPayload(
+                                encode_alloc,
                                 gpa,
-                                frame_allocator,
                                 io,
-                                vx,
-                                tty_writer,
                                 readback,
-                                quality,
+                                job.quality,
                                 w_u16,
                                 h_u16,
                             );
@@ -1725,42 +1816,32 @@ fn transmitFrame(
                             surf,
                             readback.dims,
                         )) |transfer| {
-                            break :blk try transmitVaxisKittyTransfer(
-                                frame_allocator,
-                                io,
-                                vx,
-                                tty_writer,
-                                transfer,
-                                w_u16,
-                                h_u16,
-                            );
+                            break :auto_blk .{
+                                .vaxis_kitty_transfer = .{
+                                    .transfer = transfer,
+                                    .w = w_u16,
+                                    .h = h_u16,
+                                },
+                            };
                         } else |err| {
-                            if (!pres.warned_local_kitty_fallback) {
-                                pres.warned_local_kitty_fallback = true;
-                                std.log.warn(
-                                    "Local Kitty transfer unavailable " ++
-                                        "({s}); falling back to direct",
-                                    .{@errorName(err)},
-                                );
-                            }
-                            break :blk switch (compress) {
-                                .never => try transmitVaxisKittyRaw(
-                                    frame_allocator,
+                            fallback_err = err;
+                            break :auto_blk switch (job.compress) {
+                                .never => try encodeVaxisKittyRawPayload(
+                                    encode_alloc,
+                                    gpa,
                                     io,
-                                    vx,
-                                    tty_writer,
                                     readback,
                                     w_u16,
                                     h_u16,
                                 ),
-                                .auto, .always => try transmitVaxisKittyPng(
+                                .auto,
+                                .always,
+                                => try encodeVaxisKittyPngPayload(
+                                    encode_alloc,
                                     gpa,
-                                    frame_allocator,
                                     io,
-                                    vx,
-                                    tty_writer,
                                     readback,
-                                    quality,
+                                    job.quality,
                                     w_u16,
                                     h_u16,
                                 ),
@@ -1768,188 +1849,171 @@ fn transmitFrame(
                         }
                     },
                 };
+            }
 
-                pres.setKittyImage(gpa, io, vx, tty_writer, new_img, crop);
-            } else {
-                const display_dims = if (half_res) crop.px else readback.dims;
-                const payload = pres.ensurePostRender(
-                    gpa,
-                    io,
-                    vx,
-                    tty_writer,
-                    crop,
-                    display_dims,
-                    target.transport,
-                );
-                var aw: std.Io.Writer.Allocating = .fromArrayList(
-                    gpa,
-                    &payload.bytes,
-                );
-                defer payload.bytes = aw.toArrayList();
+            const display_dims = if (job.half_res)
+                job.crop.px
+            else
+                readback.dims;
+            var aw = std.Io.Writer.Allocating.init(gpa);
+            errdefer aw.deinit();
+            var pending_transfer: ?core.preview.KittyTransferResult = null;
+            errdefer if (pending_transfer) |tr| tr.cleanup(io);
+            var is_one_shot = false;
 
-                const opts: termgfx.PreviewOptions = .{
-                    .transport = target.transport,
-                    .cell_dims = .{
-                        .cols = crop.cols,
-                        .rows = crop.rows,
-                    },
-                    .cell_px = layout.cell_px,
-                };
-                switch (eff_transfer) {
-                    .direct => {
-                        const png = try encodeReadbackPng(
-                            gpa,
-                            io,
-                            readback,
-                            quality,
-                        );
-                        defer gpa.free(png);
-                        try termgfx.writePreview(&aw.writer, .{
-                            .kitty = .{
-                                .medium = .{ .direct_png = png },
-                                .dims = readback.dims,
-                                .image_id = 1,
-                            },
-                        }, opts);
-                    },
-                    .direct_rgba => try writePostRenderKittyRaw(
-                        frame_allocator,
-                        &aw.writer,
+            const opts: termgfx.PreviewOptions = .{
+                .transport = job.target.transport,
+                .cell_dims = .{
+                    .cols = job.crop.cols,
+                    .rows = job.crop.rows,
+                },
+                .cell_px = job.layout.cell_px,
+            };
+            switch (eff_transfer) {
+                .direct => {
+                    const png = try encodeReadbackPng(
+                        encode_alloc,
+                        io,
                         readback,
-                        opts,
-                    ),
-                    .shm => {
-                        const surf = try wrapReadbackSurface(readback);
-                        defer surf.destroy();
-                        const transfer = try core.preview.writeSurfaceKittyShm(
+                        job.quality,
+                    );
+                    defer encode_alloc.free(png);
+                    try termgfx.writePreview(&aw.writer, .{
+                        .kitty = .{
+                            .medium = .{ .direct_png = png },
+                            .dims = readback.dims,
+                            .image_id = 1,
+                        },
+                    }, opts);
+                },
+                .direct_rgba => try writePostRenderKittyRaw(
+                    encode_alloc,
+                    &aw.writer,
+                    readback,
+                    opts,
+                ),
+                .shm => {
+                    const surf = try wrapReadbackSurface(readback);
+                    defer surf.destroy();
+                    const transfer = try core.preview.writeSurfaceKittyShm(
+                        io,
+                        surf,
+                        readback.dims,
+                    );
+                    pending_transfer = transfer;
+                    is_one_shot = true;
+                    try termgfx.writePreview(&aw.writer, .{
+                        .kitty = .{
+                            .medium = .{ .shared_memory = transfer.name() },
+                            .dims = readback.dims,
+                            .image_id = 1,
+                        },
+                    }, opts);
+                },
+                .temp_file => {
+                    const surf = try wrapReadbackSurface(readback);
+                    defer surf.destroy();
+                    const transfer =
+                        try core.preview.writeSurfaceKittyTempFile(
                             io,
                             surf,
                             readback.dims,
                         );
-                        payload.pending_transfer = transfer;
-                        payload.is_one_shot = true;
-                        try termgfx.writePreview(&aw.writer, .{
-                            .kitty = .{
-                                .medium = .{ .shared_memory = transfer.name() },
-                                .dims = readback.dims,
-                                .image_id = 1,
-                            },
-                        }, opts);
-                    },
-                    .temp_file => {
-                        const surf = try wrapReadbackSurface(readback);
-                        defer surf.destroy();
-                        const transfer =
-                            try core.preview.writeSurfaceKittyTempFile(
-                                io,
-                                surf,
-                                readback.dims,
-                            );
-                        payload.pending_transfer = transfer;
-                        payload.is_one_shot = true;
-                        try termgfx.writePreview(&aw.writer, .{
-                            .kitty = .{
-                                .medium = .{ .temp_file = transfer.name() },
-                                .dims = readback.dims,
-                                .image_id = 1,
-                            },
-                        }, opts);
-                    },
-                    .auto => if (target.is_remote) {
-                        const png = try encodeReadbackPng(
-                            gpa,
-                            io,
-                            readback,
-                            quality,
-                        );
-                        defer gpa.free(png);
-                        try termgfx.writePreview(&aw.writer, .{
-                            .kitty = .{
-                                .medium = .{ .direct_png = png },
-                                .dims = readback.dims,
-                                .image_id = 1,
-                            },
-                        }, opts);
-                    } else {
-                        try writePostRenderKittyRaw(
-                            frame_allocator,
-                            &aw.writer,
-                            readback,
-                            opts,
-                        );
-                    },
-                }
-                try aw.writer.flush();
-                payload.dirty = true;
+                    pending_transfer = transfer;
+                    is_one_shot = true;
+                    try termgfx.writePreview(&aw.writer, .{
+                        .kitty = .{
+                            .medium = .{ .temp_file = transfer.name() },
+                            .dims = readback.dims,
+                            .image_id = 1,
+                        },
+                    }, opts);
+                },
+                .auto => if (job.target.is_remote) {
+                    const png = try encodeReadbackPng(
+                        encode_alloc,
+                        io,
+                        readback,
+                        job.quality,
+                    );
+                    defer encode_alloc.free(png);
+                    try termgfx.writePreview(&aw.writer, .{
+                        .kitty = .{
+                            .medium = .{ .direct_png = png },
+                            .dims = readback.dims,
+                            .image_id = 1,
+                        },
+                    }, opts);
+                } else {
+                    try writePostRenderKittyRaw(
+                        encode_alloc,
+                        &aw.writer,
+                        readback,
+                        opts,
+                    );
+                },
             }
+            try aw.writer.flush();
+            break :blk .{
+                .post_render = .{
+                    .bytes = aw.toArrayList(),
+                    .display_dims = display_dims,
+                    .kitty_fallback = job.target.transport,
+                    .pending_transfer = pending_transfer,
+                    .is_one_shot = is_one_shot,
+                },
+            };
         },
-        .sixel => {
-            const payload = pres.ensurePostRender(
-                gpa,
-                io,
-                vx,
-                tty_writer,
-                crop,
-                readback.dims,
-                null,
-            );
-            var aw: std.Io.Writer.Allocating = .fromArrayList(
-                gpa,
-                &payload.bytes,
-            );
-            defer payload.bytes = aw.toArrayList();
+        .sixel => blk: {
+            var aw = std.Io.Writer.Allocating.init(gpa);
+            errdefer aw.deinit();
             try termgfx.writePreview(
                 &aw.writer,
                 .{
                     .sixel = .{
-                        .allocator = frame_allocator,
+                        .allocator = encode_alloc,
                         .io = io,
                         .rgba_pixels = readback.pixels,
                         .pitch = readback.pitch,
                         .dims = readback.dims,
                     },
                 },
-                .{ .transport = target.transport },
+                .{ .transport = job.target.transport },
             );
             try aw.writer.flush();
-            payload.dirty = true;
+            break :blk .{
+                .post_render = .{
+                    .bytes = aw.toArrayList(),
+                    .display_dims = readback.dims,
+                    .kitty_fallback = null,
+                },
+            };
         },
-        .iterm2 => {
-            // Trim sub-cell transparent padding before JPEG encoding so opaque
-            // JPEG frames don't show a thin black border around the image.
-            const trimmed_rb = if (half_res)
+        .iterm2 => blk: {
+            const trimmed_rb = if (job.half_res)
                 readback
             else
                 trimReadbackToVisiblePixels(
                     readback,
-                    crop,
-                    visible_rect,
-                    layout.cell_px,
+                    job.crop,
+                    job.visible_rect,
+                    job.layout.cell_px,
                 );
-            const display_dims = if (half_res) crop.px else trimmed_rb.dims;
-            const payload = pres.ensurePostRender(
-                gpa,
-                io,
-                vx,
-                tty_writer,
-                crop,
-                display_dims,
-                null,
-            );
-            const use_jpeg = compress.isCompressed(target.is_remote);
+            const display_dims = if (job.half_res)
+                job.crop.px
+            else
+                trimmed_rb.dims;
+            const use_jpeg = job.compress.isCompressed(job.target.is_remote);
             const img_bytes = try encodeReadbackIterm2(
-                gpa,
+                encode_alloc,
                 io,
                 trimmed_rb,
-                quality,
+                job.quality,
                 use_jpeg,
             );
-            defer gpa.free(img_bytes);
-            var aw: std.Io.Writer.Allocating = .fromArrayList(
-                gpa,
-                &payload.bytes,
-            );
-            defer payload.bytes = aw.toArrayList();
+            defer encode_alloc.free(img_bytes);
+            var aw = std.Io.Writer.Allocating.init(gpa);
+            errdefer aw.deinit();
             try termgfx.writePreview(
                 &aw.writer,
                 .{
@@ -1958,12 +2022,313 @@ fn transmitFrame(
                         .dims = display_dims,
                     },
                 },
-                .{ .transport = target.transport },
+                .{ .transport = job.target.transport },
             );
             try aw.writer.flush();
+            break :blk .{
+                .post_render = .{
+                    .bytes = aw.toArrayList(),
+                    .display_dims = display_dims,
+                    .kitty_fallback = null,
+                },
+            };
+        },
+    };
+
+    const enc_end = std.Io.Clock.awake.now(io);
+    return .{
+        .payload = payload,
+        .crop = job.crop,
+        .key = job.key,
+        .quality = job.quality,
+        .generation = job.generation,
+        .encode_ms = state_pkg.durationToMs(enc_start.durationTo(enc_end)),
+        .gpu_pass_ms = job.gpu_pass_ms,
+        .local_kitty_fallback_err = fallback_err,
+    };
+}
+
+fn commitEncodedFrame(
+    gpa: std.mem.Allocator,
+    frame_allocator: std.mem.Allocator,
+    io: std.Io,
+    vx: *vaxis.Vaxis,
+    tty_writer: *std.Io.Writer,
+    pres: *PresentationState,
+    frame: *EncodedFrame,
+) !void {
+    if (frame.local_kitty_fallback_err) |err| {
+        if (!pres.warned_local_kitty_fallback) {
+            pres.warned_local_kitty_fallback = true;
+            std.log.warn(
+                "Local Kitty transfer unavailable ({s}); falling back to " ++
+                    "direct",
+                .{@errorName(err)},
+            );
+        }
+    }
+    switch (frame.payload) {
+        .vaxis_kitty_pre_encoded => |k| {
+            const img = try vx.transmitPreEncodedImage(
+                tty_writer,
+                k.b64,
+                k.w,
+                k.h,
+                k.format,
+            );
+            pres.setKittyImage(gpa, io, vx, tty_writer, img, frame.crop);
+        },
+        .vaxis_kitty_transfer => |*t| {
+            const transfer = t.transfer orelse return;
+            // Ownership transfers to `transmitVaxisKittyTransfer` (cleans up
+            // on error; terminal unlinks on success) before the call so
+            // `frame.deinit` never double-cleans or unlinks `""`.
+            t.transfer = null;
+            const img = try transmitVaxisKittyTransfer(
+                frame_allocator,
+                io,
+                vx,
+                tty_writer,
+                transfer,
+                t.w,
+                t.h,
+            );
+            pres.setKittyImage(gpa, io, vx, tty_writer, img, frame.crop);
+        },
+        .post_render => |*pr| {
+            const payload = pres.ensurePostRender(
+                gpa,
+                io,
+                vx,
+                tty_writer,
+                frame.crop,
+                pr.display_dims,
+                pr.kitty_fallback,
+            );
+            payload.bytes.deinit(gpa);
+            payload.bytes = pr.bytes;
+            pr.bytes = .empty;
+            payload.pending_transfer = pr.pending_transfer;
+            pr.pending_transfer = null;
+            payload.is_one_shot = pr.is_one_shot;
             payload.dirty = true;
         },
     }
+}
+
+/// Dedicated 1-deep latest-wins background encoder pipeline for `peng-tui`.
+///
+/// Decouples CPU-heavy terminal protocol encoding (PNG, JPEG, Sixel, Base64)
+/// from the main event/GPU loop and pipelines encoding of frame `N+1` while
+/// `PresentFence` waits for frame `N`'s terminal acknowledgement.
+const FrameEncoder = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    loop: *vaxis.Loop(TuiEvent),
+    mutex: std.Io.Mutex = .init,
+    cond: std.Io.Condition = .init,
+    pending: ?EncodeJob = null,
+    completed: ?EncodedFrame = null,
+    in_flight_key: ?RenderKey = null,
+    recycle_buf: ?[]u8 = null,
+    generation: u64 = 0,
+    stopping: bool = false,
+    worker: ?std.Io.Future(void) = null,
+
+    fn start(self: *FrameEncoder) !void {
+        self.worker = try self.io.concurrent(workerMain, .{self});
+    }
+
+    fn deinit(self: *FrameEncoder) void {
+        self.mutex.lockUncancelable(self.io);
+        self.stopping = true;
+        if (self.pending) |*p| {
+            p.deinit(self.gpa);
+            self.pending = null;
+        }
+        if (self.completed) |*c| {
+            c.deinit(self.gpa, self.io);
+            self.completed = null;
+        }
+        self.in_flight_key = null;
+        self.cond.signal(self.io);
+        self.mutex.unlock(self.io);
+
+        if (self.worker) |*w| {
+            w.await(self.io);
+            self.worker = null;
+        }
+
+        // Safe after worker join: release any remaining recycled/completed
+        // buffers.
+        if (self.completed) |*c| {
+            c.deinit(self.gpa, self.io);
+            self.completed = null;
+        }
+        if (self.recycle_buf) |buf| {
+            self.gpa.free(buf);
+            self.recycle_buf = null;
+        }
+    }
+
+    fn invalidate(self: *FrameEncoder) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.generation +%= 1;
+        if (self.pending) |*p| {
+            self.recyclePixelsLocked(p.pixels_buf);
+            self.pending = null;
+        }
+        if (self.completed) |*c| {
+            c.deinit(self.gpa, self.io);
+            self.completed = null;
+        }
+        self.in_flight_key = null;
+    }
+
+    fn hasKey(self: *FrameEncoder, key: RenderKey) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.pending) |p| {
+            if (p.key.eql(key)) return true;
+        }
+        if (self.in_flight_key) |k| {
+            if (k.eql(key)) return true;
+        }
+        if (self.completed) |c| {
+            if (c.key.eql(key)) return true;
+        }
+        return false;
+    }
+
+    fn hasCompleted(self: *FrameEncoder) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.completed != null;
+    }
+
+    fn takeCompleted(self: *FrameEncoder) ?EncodedFrame {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const frame = self.completed;
+        self.completed = null;
+        return frame;
+    }
+
+    fn acquireStagingBuf(self: *FrameEncoder, min_len: usize) ![]u8 {
+        self.mutex.lockUncancelable(self.io);
+        const reused = self.recycle_buf;
+        self.recycle_buf = null;
+        self.mutex.unlock(self.io);
+
+        if (reused) |buf| {
+            if (buf.len >= min_len) return buf;
+            self.gpa.free(buf);
+        }
+        return self.gpa.alloc(u8, min_len);
+    }
+
+    fn submit(self: *FrameEncoder, job_in: EncodeJob) void {
+        var job = job_in;
+        self.mutex.lockUncancelable(self.io);
+        job.generation = self.generation;
+        if (self.pending) |*old| {
+            self.recyclePixelsLocked(old.pixels_buf);
+        }
+        self.pending = job;
+        self.cond.signal(self.io);
+        self.mutex.unlock(self.io);
+    }
+
+    fn recyclePixelsLocked(self: *FrameEncoder, buf: []u8) void {
+        if (self.recycle_buf) |existing| {
+            if (buf.len > existing.len) {
+                self.gpa.free(existing);
+                self.recycle_buf = buf;
+            } else {
+                self.gpa.free(buf);
+            }
+        } else {
+            self.recycle_buf = buf;
+        }
+    }
+
+    fn workerMain(self: *FrameEncoder) void {
+        var encode_arena = std.heap.ArenaAllocator.init(self.gpa);
+        defer encode_arena.deinit();
+
+        while (true) {
+            self.mutex.lockUncancelable(self.io);
+            while (self.pending == null and !self.stopping) {
+                self.cond.waitUncancelable(self.io, &self.mutex);
+            }
+            if (self.stopping) {
+                self.mutex.unlock(self.io);
+                return;
+            }
+            const job = self.pending.?;
+            self.pending = null;
+            self.in_flight_key = job.key;
+            self.mutex.unlock(self.io);
+
+            _ = encode_arena.reset(.{ .retain_with_limit = 8 * 1024 * 1024 });
+            const encoded_opt: ?EncodedFrame = encodeJobOffThread(
+                self.gpa,
+                encode_arena.allocator(),
+                self.io,
+                &job,
+            ) catch |err| blk: {
+                std.log.warn("Off-thread frame encode failed: {s}", .{
+                    @errorName(err),
+                });
+                break :blk null;
+            };
+
+            var should_notify = false;
+            self.mutex.lockUncancelable(self.io);
+            self.recyclePixelsLocked(job.pixels_buf);
+            if (self.in_flight_key) |k| {
+                if (k.eql(job.key)) self.in_flight_key = null;
+            }
+            if (encoded_opt) |enc_val| {
+                var enc = enc_val;
+                if (!self.stopping and enc.generation == self.generation) {
+                    if (self.completed) |*old| {
+                        old.deinit(self.gpa, self.io);
+                    }
+                    self.completed = enc;
+                    should_notify = true;
+                } else {
+                    enc.deinit(self.gpa, self.io);
+                }
+            }
+            self.mutex.unlock(self.io);
+
+            if (should_notify) {
+                _ = self.loop.tryPostEvent(.frame_encoded) catch {};
+            }
+        }
+    }
+};
+
+fn copyReadbackTightly(
+    dst: []u8,
+    readback: MappedReadback,
+) usize {
+    const row_bytes: usize = @as(usize, readback.dims.w) * 4;
+    const h: usize = @intCast(readback.dims.h);
+    const total = row_bytes * h;
+    if (readback.pitch == row_bytes) {
+        @memcpy(dst[0..total], readback.pixels[0..total]);
+    } else {
+        for (0..h) |y| {
+            @memcpy(
+                dst[y * row_bytes ..][0..row_bytes],
+                readback.pixels[y * readback.pitch ..][0..row_bytes],
+            );
+        }
+    }
+    return total;
 }
 
 fn buildInfobarModel(app_state: *const AppState) tui.infobar.InfobarModel {
@@ -2360,6 +2725,19 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
     var last_term_encode_ms: f64 = 0.0;
     var pres: PresentationState = .{};
     defer pres.deinit(gpa, io, &vx, tty.writer());
+    const use_async_encoder = switch (target.protocol) {
+        .kitty, .sixel, .iterm2 => true,
+        .halfblocks => false,
+    };
+    var encoder: FrameEncoder = .{
+        .gpa = gpa,
+        .io = io,
+        .loop = &loop,
+    };
+    if (use_async_encoder) {
+        try encoder.start();
+    }
+    defer encoder.deinit();
     var fence = PresentFence.initForTarget(target);
     var adaptive_quality: AdaptiveQuality = .{};
     var last_vp_sig: ?ViewportMotionSig = null;
@@ -2493,7 +2871,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                     }
                 },
                 .focus_out => acc.clearHeld(),
-                .focus_in, .worker_ready, .timer_tick => {},
+                .focus_in, .worker_ready, .frame_encoded, .timer_tick => {},
                 .terminate_signal => {
                     app_state.viewer.running = false;
                     break;
@@ -2508,6 +2886,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
 
         if (resized) {
             try vx.resize(gpa, tty.writer(), winsize);
+            if (use_async_encoder) encoder.invalidate();
             pres.markPostRenderDirty();
         }
         if (acc.local_actions.cycle_infobar) {
@@ -2523,6 +2902,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                     prev_title_pinned = false;
                 },
             }
+            if (use_async_encoder) encoder.invalidate();
             pres.markPostRenderDirty();
         }
         if (acc.local_actions.open_file_search) {
@@ -2572,10 +2952,14 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                 }
                 infobar_pos = .none;
             }
+            if (use_async_encoder) encoder.invalidate();
             pres.markPostRenderDirty();
         }
 
         if (winsize.cols == 0 or winsize.rows == 0) {
+            if (use_async_encoder) {
+                encoder.invalidate();
+            }
             if (pres.last_key != null or pres.hasActiveContent()) {
                 pres.clearImage(gpa, io, &vx, tty.writer());
                 tty.writer().flush() catch {};
@@ -2614,9 +2998,39 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
         }
         var image_changed = false;
         var frame_work_start: ?std.Io.Timestamp = null;
+        var frame_extra_host_ms: f64 = 0.0;
         var rendered_quality: Quality = .full;
         const active_quad = resolveActiveImageQuad(&app_state, render_layout);
         if (active_quad) |active| {
+            if (use_async_encoder) {
+                if (!fence_busy) {
+                    if (encoder.takeCompleted()) |completed_val| {
+                        var completed = completed_val;
+                        defer completed.deinit(gpa, io);
+                        frame_work_start = std.Io.Clock.awake.now(io);
+                        frame_extra_host_ms = completed.gpu_pass_ms +
+                            completed.encode_ms;
+                        try commitEncodedFrame(
+                            gpa,
+                            frame_alloc,
+                            io,
+                            &vx,
+                            tty.writer(),
+                            &pres,
+                            &completed,
+                        );
+                        last_term_encode_ms = completed.encode_ms;
+                        pres.last_key = completed.key;
+                        rendered_quality = completed.quality;
+                        last_rendered_quality = completed.quality;
+                        adaptive_quality.markRendered(completed.quality);
+                        image_changed = true;
+                    }
+                } else if (encoder.hasCompleted()) {
+                    fence.markDeferred();
+                }
+            }
+
             const cur_vp_sig = ViewportMotionSig.init(
                 active.tex_id,
                 active.quad.view_params,
@@ -2646,106 +3060,122 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
             );
             const dirty = pres.last_key == null or
                 !pres.last_key.?.eql(key);
-            if (dirty) {
-                if (fence_busy) {
-                    fence.markDeferred();
-                } else {
-                    frame_work_start = std.Io.Clock.awake.now(io);
-                    const half_res = switch (frame_quality) {
-                        .full => false,
-                        .interactive => switch (target.protocol) {
-                            .kitty, .iterm2 => active.present_crop.px.w >= 2 and
-                                active.present_crop.px.h >= 2,
-                            .sixel, .halfblocks => false,
-                        },
+            const should_render = if (use_async_encoder)
+                dirty and !encoder.hasKey(key)
+            else
+                dirty and !fence_busy;
+            if (dirty and !use_async_encoder and fence_busy) {
+                fence.markDeferred();
+            }
+            if (should_render) {
+                const gpu_start = std.Io.Clock.awake.now(io);
+                const half_res = switch (frame_quality) {
+                    .full => false,
+                    .interactive => switch (target.protocol) {
+                        .kitty, .iterm2 => active.present_crop.px.w >= 2 and
+                            active.present_crop.px.h >= 2,
+                        .sixel, .halfblocks => false,
+                    },
+                };
+                var render_quad = active.quad;
+                const render_dims: PositiveDimsU32 = if (half_res) blk: {
+                    const dx = active.present_crop.pxOffsetX(
+                        render_layout.cell_px,
+                    ) - active.render_crop.pxOffsetX(render_layout.cell_px);
+                    const dy = active.present_crop.pxOffsetY(
+                        render_layout.cell_px,
+                    ) - active.render_crop.pxOffsetY(render_layout.cell_px);
+                    const target_px: PositiveDimsU32 = .{
+                        .w = @max(1, active.present_crop.px.w / 2),
+                        .h = @max(1, active.present_crop.px.h / 2),
                     };
-                    var render_quad = active.quad;
-                    const render_dims: PositiveDimsU32 = if (half_res) blk: {
-                        const dx = active.present_crop.pxOffsetX(
-                            render_layout.cell_px,
-                        ) - active.render_crop.pxOffsetX(render_layout.cell_px);
-                        const dy = active.present_crop.pxOffsetY(
-                            render_layout.cell_px,
-                        ) - active.render_crop.pxOffsetY(render_layout.cell_px);
-                        const target_px: PositiveDimsU32 = .{
-                            .w = @max(1, active.present_crop.px.w / 2),
-                            .h = @max(1, active.present_crop.px.h / 2),
-                        };
-                        const sx = @as(f32, @floatFromInt(target_px.w)) /
-                            @as(f32, @floatFromInt(active.present_crop.px.w));
-                        const sy = @as(f32, @floatFromInt(target_px.h)) /
-                            @as(f32, @floatFromInt(active.present_crop.px.h));
-                        render_quad.rect.x = (render_quad.rect.x - dx) * sx;
-                        render_quad.rect.y = (render_quad.rect.y - dy) * sy;
-                        render_quad.rect.w *= sx;
-                        render_quad.rect.h *= sy;
-                        render_quad.uv.override_pan_x =
-                            active.quad.view_params.pan_x * sx;
-                        render_quad.uv.override_pan_y =
-                            active.quad.view_params.pan_y * sy;
-                        const is_rot90 = state_pkg.view_transform
-                            .isAngle90or270(
-                            active.quad.view_params.rotation_angle,
-                        );
-                        if (render_quad.uv.source_w) |sw| {
-                            render_quad.uv.source_w = sw *
-                                (if (is_rot90) sy else sx);
-                        }
-                        if (render_quad.uv.source_h) |sh| {
-                            render_quad.uv.source_h = sh *
-                                (if (is_rot90) sx else sy);
-                        }
-                        break :blk target_px;
-                    } else active.render_crop.px;
-
-                    const frame_res = try renderer.renderImageReadback(
-                        gpa,
-                        frame_alloc,
-                        render_quad,
-                        render_dims,
+                    const sx = @as(f32, @floatFromInt(target_px.w)) /
+                        @as(f32, @floatFromInt(active.present_crop.px.w));
+                    const sy = @as(f32, @floatFromInt(target_px.h)) /
+                        @as(f32, @floatFromInt(active.present_crop.px.h));
+                    render_quad.rect.x = (render_quad.rect.x - dx) * sx;
+                    render_quad.rect.y = (render_quad.rect.y - dy) * sy;
+                    render_quad.rect.w *= sx;
+                    render_quad.rect.h *= sy;
+                    render_quad.uv.override_pan_x =
+                        active.quad.view_params.pan_x * sx;
+                    render_quad.uv.override_pan_y =
+                        active.quad.view_params.pan_y * sy;
+                    const is_rot90 = state_pkg.view_transform.isAngle90or270(
+                        active.quad.view_params.rotation_angle,
                     );
-                    defer frame_res.readback.deinit();
-                    last_gpu_pass_ms = frame_res.timings.total_pass_ms;
+                    if (render_quad.uv.source_w) |sw| {
+                        render_quad.uv.source_w = sw *
+                            (if (is_rot90) sy else sx);
+                    }
+                    if (render_quad.uv.source_h) |sh| {
+                        render_quad.uv.source_h = sh *
+                            (if (is_rot90) sx else sy);
+                    }
+                    break :blk target_px;
+                } else active.render_crop.px;
 
-                    const sliced: SlicedReadback = if (half_res)
-                        .{
-                            .readback = frame_res.readback,
-                            .crop = active.present_crop,
-                        }
-                    else
-                        sliceReadbackToCrop(
-                            frame_res.readback,
-                            active.render_crop,
-                            active.present_crop,
-                            render_layout.cell_px,
-                        );
+                const frame_res = try renderer.renderImageReadback(
+                    gpa,
+                    frame_alloc,
+                    render_quad,
+                    render_dims,
+                );
+                defer frame_res.readback.deinit();
+                last_gpu_pass_ms = frame_res.timings.total_pass_ms;
 
-                    const enc_start = std.Io.Clock.awake.now(io);
-                    try transmitFrame(
+                const sliced: SlicedReadback = if (half_res)
+                    .{
+                        .readback = frame_res.readback,
+                        .crop = active.present_crop,
+                    }
+                else
+                    sliceReadbackToCrop(
+                        frame_res.readback,
+                        active.render_crop,
+                        active.present_crop,
+                        render_layout.cell_px,
+                    );
+
+                if (use_async_encoder) {
+                    const row_bytes: usize =
+                        @as(usize, sliced.readback.dims.w) * 4;
+                    const tight_bytes = row_bytes *
+                        @as(usize, sliced.readback.dims.h);
+                    const staging = try encoder.acquireStagingBuf(tight_bytes);
+                    const copied = copyReadbackTightly(
+                        staging,
+                        sliced.readback,
+                    );
+                    encoder.submit(.{
+                        .pixels_buf = staging,
+                        .pixels_len = copied,
+                        .pitch = @intCast(row_bytes),
+                        .dims = sliced.readback.dims,
+                        .crop = sliced.crop,
+                        .visible_rect = active.visible_rect,
+                        .layout = render_layout,
+                        .key = key,
+                        .quality = frame_quality,
+                        .half_res = half_res,
+                        .target = target,
+                        .compress = cli.compress,
+                        .vaxis_kitty_direct = vx.caps.kitty_graphics and
+                            target.transport == .direct,
+                        .gpu_pass_ms = frame_res.timings.total_pass_ms,
+                    });
+                    if (fence_busy) {
+                        fence.markDeferred();
+                    }
+                } else {
+                    frame_work_start = gpu_start;
+                    const hb = pres.ensureHalfblocks(
                         gpa,
-                        frame_alloc,
                         io,
                         &vx,
                         tty.writer(),
-                        target,
-                        cli.compress,
-                        render_layout,
-                        sliced.crop,
-                        active.visible_rect,
-                        sliced.readback,
-                        frame_quality,
-                        half_res,
-                        &pres,
                     );
-                    const enc_end = std.Io.Clock.awake.now(io);
-                    switch (target.protocol) {
-                        .kitty, .sixel, .iterm2 => {
-                            last_term_encode_ms = state_pkg.durationToMs(
-                                enc_start.durationTo(enc_end),
-                            );
-                        },
-                        .halfblocks => {},
-                    }
+                    try hb.update(gpa, sliced.readback, sliced.crop);
                     pres.last_key = key;
                     rendered_quality = frame_quality;
                     last_rendered_quality = frame_quality;
@@ -2753,12 +3183,17 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                     image_changed = true;
                 }
             }
-        } else if (pres.last_key != null or pres.hasActiveContent()) {
-            pres.clearImage(gpa, io, &vx, tty.writer());
-            last_vp_sig = null;
-            last_rendered_quality = .full;
-            adaptive_quality.onImageChanged();
-            image_changed = true;
+        } else {
+            if (use_async_encoder) {
+                encoder.invalidate();
+            }
+            if (pres.last_key != null or pres.hasActiveContent()) {
+                pres.clearImage(gpa, io, &vx, tty.writer());
+                last_vp_sig = null;
+                last_rendered_quality = .full;
+                adaptive_quality.onImageChanged();
+                image_changed = true;
+            }
         }
 
         var active_overlay: ActiveOverlay = if (app_state.viewer.ui.palette
@@ -2998,7 +3433,8 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
         if (frame_presented) {
             const frame_work_end = std.Io.Clock.awake.now(io);
             const host_ms: ?f64 = if (frame_work_start) |start_ts|
-                state_pkg.durationToMs(start_ts.durationTo(frame_work_end))
+                frame_extra_host_ms +
+                    state_pkg.durationToMs(start_ts.durationTo(frame_work_end))
             else
                 null;
             var fence_armed = false;
