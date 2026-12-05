@@ -955,9 +955,9 @@ fn planGpuReadback(
     active: ActiveImageQuad,
     cell_px: termgfx.CellPixelSize,
     protocol: termgfx.Protocol,
-    half_res: bool,
+    pre_cropped_target: bool,
 ) ReadbackPlan {
-    if (half_res) return .{ .crop = active.present_crop };
+    if (pre_cropped_target) return .{ .crop = active.present_crop };
     const sub_opt: ?ImageCellCrop.ReadbackSubRect = switch (protocol) {
         .kitty, .iterm2 => ImageCellCrop.visiblePixelSubRect(
             active.render_crop,
@@ -1796,61 +1796,86 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                         .sixel, .halfblocks => false,
                     },
                 };
+                const rot_angle = active.quad.uv.rotation_angle orelse
+                    active.quad.view_params.rotation_angle;
+                const is_axis_aligned = @abs(@mod(rot_angle, 90.0)) < 1e-3;
+                const scaled_target_px: ?PositiveDimsU32 = if (half_res) .{
+                    .w = @max(1, active.present_crop.px.w / 2),
+                    .h = @max(1, active.present_crop.px.h / 2),
+                } else switch (target.protocol) {
+                    .halfblocks => blk: {
+                        // Render half-blocks directly at `cols x (rows * 2)`
+                        // on the GPU (shrinking PCIe readback ~50-150x and
+                        // skipping CPU box-averaging) whenever the target
+                        // grid is axis-aligned or isotropic (1:2 cell aspect).
+                        const cell_px = render_layout.cell_px;
+                        const isotropic = cell_px.w * 2 == cell_px.h;
+                        if (!is_axis_aligned and !isotropic) break :blk null;
+                        const tw: u32 = @max(1, active.present_crop.cols);
+                        const th: u32 = @max(
+                            1,
+                            @as(u32, active.present_crop.rows) * 2,
+                        );
+                        if (tw >= active.present_crop.px.w and
+                            th >= active.present_crop.px.h)
+                        {
+                            break :blk null;
+                        }
+                        break :blk .{ .w = tw, .h = th };
+                    },
+                    .kitty, .sixel, .iterm2 => null,
+                };
                 var render_quad = active.quad;
-                const render_dims: PositiveDimsU32 = if (half_res) blk: {
-                    const dx = active.present_crop.pxOffsetX(
-                        render_layout.cell_px,
-                    ) - active.render_crop.pxOffsetX(render_layout.cell_px);
-                    const dy = active.present_crop.pxOffsetY(
-                        render_layout.cell_px,
-                    ) - active.render_crop.pxOffsetY(render_layout.cell_px);
-                    const target_px: PositiveDimsU32 = .{
-                        .w = @max(1, active.present_crop.px.w / 2),
-                        .h = @max(1, active.present_crop.px.h / 2),
-                    };
-                    const sx = @as(f32, @floatFromInt(target_px.w)) /
-                        @as(f32, @floatFromInt(active.present_crop.px.w));
-                    const sy = @as(f32, @floatFromInt(target_px.h)) /
-                        @as(f32, @floatFromInt(active.present_crop.px.h));
-                    render_quad.rect.x = (render_quad.rect.x - dx) * sx;
-                    render_quad.rect.y = (render_quad.rect.y - dy) * sy;
-                    render_quad.rect.w *= sx;
-                    render_quad.rect.h *= sy;
-                    render_quad.uv.override_pan_x =
-                        active.quad.view_params.pan_x * sx;
-                    render_quad.uv.override_pan_y =
-                        active.quad.view_params.pan_y * sy;
-                    const is_rot90 = state_pkg.view_transform.isAngle90or270(
-                        active.quad.view_params.rotation_angle,
-                    );
-                    if (render_quad.uv.source_w) |sw| {
-                        render_quad.uv.source_w = sw *
-                            (if (is_rot90) sy else sx);
-                    }
-                    if (render_quad.uv.source_h) |sh| {
-                        render_quad.uv.source_h = sh *
-                            (if (is_rot90) sx else sy);
-                    }
-                    break :blk target_px;
-                } else active.render_crop.px;
+                const render_dims: PositiveDimsU32 =
+                    if (scaled_target_px) |target_px| blk: {
+                        const dx = active.present_crop.pxOffsetX(
+                            render_layout.cell_px,
+                        ) - active.render_crop.pxOffsetX(
+                            render_layout.cell_px,
+                        );
+                        const dy = active.present_crop.pxOffsetY(
+                            render_layout.cell_px,
+                        ) - active.render_crop.pxOffsetY(
+                            render_layout.cell_px,
+                        );
+                        const sx = @as(f32, @floatFromInt(target_px.w)) /
+                            @as(f32, @floatFromInt(active.present_crop.px.w));
+                        const sy = @as(f32, @floatFromInt(target_px.h)) /
+                            @as(f32, @floatFromInt(active.present_crop.px.h));
+                        render_quad.rect.x = (render_quad.rect.x - dx) * sx;
+                        render_quad.rect.y = (render_quad.rect.y - dy) * sy;
+                        render_quad.rect.w *= sx;
+                        render_quad.rect.h *= sy;
+                        render_quad.uv.override_pan_x =
+                            active.quad.view_params.pan_x * sx;
+                        render_quad.uv.override_pan_y =
+                            active.quad.view_params.pan_y * sy;
+                        const is_rot90 =
+                            state_pkg.view_transform.isAngle90or270(rot_angle);
+                        if (render_quad.uv.source_w) |sw| {
+                            render_quad.uv.source_w = sw *
+                                (if (is_rot90) sy else sx);
+                        }
+                        if (render_quad.uv.source_h) |sh| {
+                            render_quad.uv.source_h = sh *
+                                (if (is_rot90) sx else sy);
+                        }
+                        break :blk target_px;
+                    } else active.render_crop.px;
 
                 const readback_plan = planGpuReadback(
                     active,
                     render_layout.cell_px,
                     target.protocol,
-                    half_res,
+                    scaled_target_px != null,
                 );
                 const readback_mode: TermReadbackMode = if (!use_async_encoder)
                     .rgba
-                else if (wantsGpuPngFilter(target, cli.compress)) |pf| blk: {
-                    const rot = active.quad.view_params.rotation_angle;
-                    const is_axis_aligned = @abs(@mod(rot, 90.0)) < 1e-3;
-                    break :blk .{
-                        .png_filter = .{
-                            .filter = pf,
-                            .prefer_rgba = !is_axis_aligned,
-                        },
-                    };
+                else if (wantsGpuPngFilter(target, cli.compress)) |pf| .{
+                    .png_filter = .{
+                        .filter = pf,
+                        .prefer_rgba = !is_axis_aligned,
+                    },
                 } else switch (target.protocol) {
                     .sixel => .sixel_keys,
                     .kitty, .iterm2, .halfblocks => .rgba,

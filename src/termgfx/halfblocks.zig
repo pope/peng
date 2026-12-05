@@ -170,6 +170,9 @@ pub fn sampleBox(
     {
         return .default;
     }
+    if (dims.w == cols and dims.h == half_rows) {
+        return readPixel(rgba_pixels, pitch, cx, hy);
+    }
     const Vec8u16 = @Vector(8, u16);
     const Vec8u32 = @Vector(8, u32);
 
@@ -491,4 +494,23 @@ test "writeHalfblocksPreview validates dimensions, pitch, and buffer size" {
             upper_half_block ++ "\x1b[0m",
         aw.written(),
     );
+}
+
+test "sampleBox 1:1 fast path respects pitch and alpha threshold" {
+    // 2x2 image with pitch = 12 (4 bytes padding per row):
+    // (0,0): a=127 -> .default, (1,0): a=128 -> rgb(10,20,30)
+    // (0,1): a=255 -> rgb(40,50,60), (1,1): a=0 -> .default
+    const px = [_]u8{
+        1,  2,  3,  127, 10, 20, 30, 128, 99, 99, 99, 99,
+        40, 50, 60, 255, 70, 80, 90, 0,   88, 88, 88, 88,
+    };
+    const dims: PositiveDimsU32 = .{ .w = 2, .h = 2 };
+    try std.testing.expect(sampleBox(&px, 12, dims, 0, 2, 0, 2).eql(.default));
+    try std.testing.expect(sampleBox(&px, 12, dims, 1, 2, 0, 2).eql(.{
+        .rgb = .{ .r = 10, .g = 20, .b = 30 },
+    }));
+    try std.testing.expect(sampleBox(&px, 12, dims, 0, 2, 1, 2).eql(.{
+        .rgb = .{ .r = 40, .g = 50, .b = 60 },
+    }));
+    try std.testing.expect(sampleBox(&px, 12, dims, 1, 2, 1, 2).eql(.default));
 }
