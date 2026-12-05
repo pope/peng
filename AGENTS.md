@@ -7,8 +7,8 @@ ______________________________________________________________________
 
 ## 1. Build, Test & Formatting Commands
 
-- `zig build` — Build `peng`, `peng-tui`, `peng-msg`, `peng-preview`,
-  `peng-precache`, and `peng-test-runner`.
+- `zig build` — Build `peng`, `peng-tui`, `peng-msg`, `peng-preview`, and
+  `peng-precache`.
 - `zig build test-unit` — Fast unit suite across all 20 modules (`geom`, `probe`,
   `vfs`, `triage`, `palette`, `sdl`, `deflate`, `gpu`, `state`, `cache`, `core`,
   `app`, `ui`, `tui`, `intents`, `config`, `input`, `ipc`, `thumbcache`,

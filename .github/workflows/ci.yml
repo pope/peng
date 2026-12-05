@@ -60,11 +60,20 @@ jobs:
           startsWith(github.ref, 'refs/tags/v')
         run: |
           mkdir -p "dist/${{ matrix.artifact_name }}"
-          cp result/bin/peng result/bin/peng-msg LICENSE README.md \
+          cp \
+            result/bin/peng \
+            result/bin/peng-tui \
+            result/bin/peng-msg \
+            result/bin/peng-preview \
+            result/bin/peng-precache \
+            LICENSE README.md \
             "dist/${{ matrix.artifact_name }}/"
           chmod 0755 \
             "dist/${{ matrix.artifact_name }}/peng" \
-            "dist/${{ matrix.artifact_name }}/peng-msg"
+            "dist/${{ matrix.artifact_name }}/peng-tui" \
+            "dist/${{ matrix.artifact_name }}/peng-msg" \
+            "dist/${{ matrix.artifact_name }}/peng-preview" \
+            "dist/${{ matrix.artifact_name }}/peng-precache"
           chmod 0644 \
             "dist/${{ matrix.artifact_name }}/LICENSE" \
             "dist/${{ matrix.artifact_name }}/README.md"
@@ -126,7 +135,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
           Copy-Item `
             zig-out/bin/peng.exe, `
+            zig-out/bin/peng-tui.exe, `
             zig-out/bin/peng-msg.exe, `
+            zig-out/bin/peng-preview.exe, `
+            zig-out/bin/peng-precache.exe, `
             zig-out/bin/*.dll, `
             LICENSE, `
             README.md `

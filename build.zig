@@ -567,7 +567,6 @@ pub fn build(b: *std.Build) void {
     });
     test_runner_exe.dead_strip_dylibs = is_darwin;
     test_runner_exe.force_load_objc = is_darwin and static_sdl;
-    b.installArtifact(test_runner_exe);
 
     const run_integration_tests = b.addRunArtifact(test_runner_exe);
     run_integration_tests.setCwd(b.path("."));
