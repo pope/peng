@@ -364,7 +364,7 @@ pub fn PresentationState(comptime Key: type, comptime UiKey: type) type {
 
 /// Strips surrounding `BSU` (`sync_set`) and `ESU` (`sync_reset`) sequences
 /// when `bytes` is already wrapped in a single Synchronized Output frame.
-pub fn stripSyncWrapper(bytes: []const u8) []const u8 {
+fn stripSyncWrapper(bytes: []const u8) []const u8 {
     const sync_set = vaxis.ctlseqs.sync_set;
     const sync_reset = vaxis.ctlseqs.sync_reset;
     if (bytes.len >= sync_set.len + sync_reset.len and
@@ -444,7 +444,7 @@ pub fn emitKittyDeleteFallback(
 
 /// Transmits a local Kitty SHM or temp-file transfer through `vaxis`, cleaning
 /// up the OS object on error (the terminal unlinks it on success).
-pub fn transmitVaxisKittyTransfer(
+fn transmitVaxisKittyTransfer(
     frame_allocator: std.mem.Allocator,
     io: std.Io,
     vx: *vaxis.Vaxis,

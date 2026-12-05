@@ -79,14 +79,6 @@ pub const PassTimings = struct {
     swapchain_present_ts: ?std.Io.Timestamp = null,
 };
 
-/// Rendered offscreen frame readback plus pass timings returned by
-/// `executeOffscreenReadback`. Caller must call `readback.deinit()` before
-/// reusing `gpu_res.download_buffer` on a subsequent frame.
-pub const OffscreenFrameResult = struct {
-    readback: MappedReadback,
-    timings: PassTimings,
-};
-
 /// GPU-side readback mode requested by `executeOffscreenTermReadback`:
 /// - `.rgba`: raw tightly-packed RGBA32 pixels.
 /// - `.png_filter`: GPU `png_filter.comp` pre-filtered PNG scanlines
@@ -1137,46 +1129,6 @@ pub fn executeFrame(
     );
 }
 
-/// Renders a headless offscreen frame at `phys_dims` and downloads the
-/// rendered `.rgba8_unorm` pixels (or optional `readback_region` sub-rect)
-/// directly into memory without disk I/O. Caller owns the returned `readback`
-/// mapping and must call `result.readback.deinit()` before rendering another
-/// readback frame.
-pub fn executeOffscreenReadback(
-    gpu_res: *RenderResources,
-    view_params: ViewportParams,
-    gpa_allocator: std.mem.Allocator,
-    frame_allocator: std.mem.Allocator,
-    phys_dims: PhysicalDims,
-    scale: DpiScale,
-    readback_region: ?ReadbackRegion,
-    context: anytype,
-    comptime build_packet_fn: fn (
-        ctx: @TypeOf(context),
-        build_ctx: PacketBuildContext,
-    ) anyerror!RenderPacket,
-) !OffscreenFrameResult {
-    const res = try executeOffscreenTermReadback(
-        gpu_res,
-        view_params,
-        gpa_allocator,
-        frame_allocator,
-        phys_dims,
-        scale,
-        readback_region,
-        .rgba,
-        context,
-        build_packet_fn,
-    );
-    return .{
-        .readback = switch (res.payload) {
-            .rgba => |rb| rb,
-            .png_filtered, .sixel_keys => unreachable,
-        },
-        .timings = res.timings,
-    };
-}
-
 /// Renders a headless offscreen frame at `phys_dims` and downloads pixels over
 /// `readback_region` (or the full target) using `mode` (`.rgba`, GPU
 /// `.png_filter`, or GPU `.sixel_keys`). When a requested compute pipeline is
@@ -1844,7 +1796,7 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
     defer frame_arena.deinit();
 
     {
-        const res = try executeOffscreenReadback(
+        const res = try executeOffscreenTermReadback(
             &gpu_res,
             .{},
             allocator,
@@ -1852,34 +1804,39 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
             .{ .w = 4.0, .h = 4.0 },
             .{},
             null,
+            .rgba,
             {},
             Builder.build,
         );
-        defer res.readback.deinit();
+        defer res.payload.deinit();
+        const rb = switch (res.payload) {
+            .rgba => |r| r,
+            .png_filtered, .sixel_keys => unreachable,
+        };
 
-        try std.testing.expectEqual(@as(u32, 4), res.readback.dims.w);
-        try std.testing.expectEqual(@as(u32, 4), res.readback.dims.h);
-        try std.testing.expectEqual(@as(u32, 16), res.readback.pitch);
+        try std.testing.expectEqual(@as(u32, 4), rb.dims.w);
+        try std.testing.expectEqual(@as(u32, 4), rb.dims.h);
+        try std.testing.expectEqual(@as(u32, 16), rb.pitch);
         try std.testing.expectEqual(
             sdl.gpu.TextureFormat.rgba8_unorm,
-            res.readback.format,
+            rb.format,
         );
-        try std.testing.expectEqual(@as(usize, 64), res.readback.pixels.len);
+        try std.testing.expectEqual(@as(usize, 64), rb.pixels.len);
         try std.testing.expectEqualSlices(
             u8,
             &.{ 0, 0, 255, 128 },
-            res.readback.pixels[0..4],
+            rb.pixels[0..4],
         );
         try std.testing.expectEqualSlices(
             u8,
             &.{ 0, 0, 0, 0 },
-            res.readback.pixels[8..12],
+            rb.pixels[8..12],
         );
     }
 
     // Sub-rect readback downloads only the left opaque-blue half tightly.
     {
-        const sub = try executeOffscreenReadback(
+        const sub = try executeOffscreenTermReadback(
             &gpu_res,
             .{},
             allocator,
@@ -1887,20 +1844,25 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
             .{ .w = 4.0, .h = 4.0 },
             .{},
             .{ .x = 0, .y = 1, .w = 2, .h = 2 },
+            .rgba,
             {},
             Builder.build,
         );
-        defer sub.readback.deinit();
+        defer sub.payload.deinit();
+        const rb = switch (sub.payload) {
+            .rgba => |r| r,
+            .png_filtered, .sixel_keys => unreachable,
+        };
 
-        try std.testing.expectEqual(@as(u32, 2), sub.readback.dims.w);
-        try std.testing.expectEqual(@as(u32, 2), sub.readback.dims.h);
-        try std.testing.expectEqual(@as(u32, 8), sub.readback.pitch);
-        try std.testing.expectEqual(@as(usize, 16), sub.readback.pixels.len);
+        try std.testing.expectEqual(@as(u32, 2), rb.dims.w);
+        try std.testing.expectEqual(@as(u32, 2), rb.dims.h);
+        try std.testing.expectEqual(@as(u32, 8), rb.pitch);
+        try std.testing.expectEqual(@as(usize, 16), rb.pixels.len);
         for (0..4) |px| {
             try std.testing.expectEqualSlices(
                 u8,
                 &.{ 0, 0, 255, 128 },
-                sub.readback.pixels[px * 4 ..][0..4],
+                rb.pixels[px * 4 ..][0..4],
             );
         }
     }
@@ -1908,7 +1870,7 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
     // Out-of-bounds readback region is rejected before GPU copy.
     try std.testing.expectError(
         error.InvalidReadbackRegion,
-        executeOffscreenReadback(
+        executeOffscreenTermReadback(
             &gpu_res,
             .{},
             allocator,
@@ -1916,6 +1878,7 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
             .{ .w = 4.0, .h = 4.0 },
             .{},
             .{ .x = 3, .y = 0, .w = 2, .h = 2 },
+            .rgba,
             {},
             Builder.build,
         ),

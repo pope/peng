@@ -41,7 +41,7 @@ pub const ReadbackPayloadFormat = union(enum) {
 /// GPU handle fields). `format` distinguishes raw RGBA32 pixels, GPU-filtered
 /// PNG scanlines (`png_filtered`), and GPU-quantized Sixel 15-bit RGB555 keys
 /// (`sixel_keys`).
-pub const CpuReadback = struct {
+const CpuReadback = struct {
     pixels: []const u8,
     pitch: usize,
     dims: PositiveDimsU32,
@@ -122,7 +122,7 @@ pub fn EncodeJob(comptime Key: type) type {
         gpu_pass_ms: f64,
 
         /// Borrows the job's populated pixel slice as a `CpuReadback`.
-        pub fn readback(self: *const Self) CpuReadback {
+        fn readback(self: *const Self) CpuReadback {
             return .{
                 .pixels = self.pixels_buf[0..self.pixels_len],
                 .pitch = self.pitch,
@@ -389,7 +389,7 @@ pub fn FrameEncoder(comptime Key: type) type {
 
 /// Encodes one `EncodeJob(Key)` into an `EncodedFrame(Key)` on a worker
 /// thread using `codecs` (`libdeflate` PNG backend and optional JPEG encoder).
-pub fn encodeJobOffThread(
+fn encodeJobOffThread(
     comptime Key: type,
     gpa: std.mem.Allocator,
     encode_alloc: std.mem.Allocator,
