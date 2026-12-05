@@ -1748,7 +1748,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                 if (!fence_busy) {
                     if (encoder.takeCompleted()) |completed_val| {
                         var completed = completed_val;
-                        defer completed.deinit(gpa, io);
+                        defer encoder.recycleCompletedFrame(&completed);
                         frame_work_start = std.Io.Clock.awake.now(io);
                         frame_extra_host_ms = completed.gpu_pass_ms +
                             completed.encode_ms;

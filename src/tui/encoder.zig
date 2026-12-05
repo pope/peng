@@ -192,6 +192,9 @@ pub fn FrameEncoder(comptime Key: type) type {
         // Two-slot pool allows the main thread to stage frame N+1 while the
         // worker still holds frame N's buffer without alloc/memset churn.
         recycle_bufs: [2]?[]u8 = .{ null, null },
+        // Two-slot pool for post-render output payloads (Sixel/iTerm2/Kitty
+        // fallback) so steady-state frames avoid multi-MB mmap/munmap churn.
+        recycle_out_bufs: [2]std.ArrayList(u8) = .{ .empty, .empty },
         generation: u64 = 0,
         stopping: bool = false,
         worker: ?std.Io.Future(void) = null,
@@ -235,6 +238,10 @@ pub fn FrameEncoder(comptime Key: type) type {
                     slot.* = null;
                 }
             }
+            for (&self.recycle_out_bufs) |*slot| {
+                slot.deinit(self.gpa);
+                slot.* = .empty;
+            }
         }
 
         /// Advances the epoch and drops any queued or completed frames so
@@ -248,7 +255,7 @@ pub fn FrameEncoder(comptime Key: type) type {
                 self.pending = null;
             }
             if (self.completed) |*c| {
-                c.deinit(self.gpa, self.io);
+                self.recycleFrameLocked(c);
                 self.completed = null;
             }
             self.in_flight_key = null;
@@ -337,6 +344,69 @@ pub fn FrameEncoder(comptime Key: type) type {
             self.mutex.unlock(self.io);
         }
 
+        /// Releases `frame`, recycling any retained `.post_render` output
+        /// buffer capacity back into `self.recycle_out_bufs` for reuse.
+        pub fn recycleCompletedFrame(self: *Self, frame: *Frame) void {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            self.recycleFrameLocked(frame);
+        }
+
+        fn takeOutputBufLocked(self: *Self) std.ArrayList(u8) {
+            var best_idx: ?usize = null;
+            for (self.recycle_out_bufs, 0..) |slot, i| {
+                if (slot.capacity == 0) continue;
+                if (best_idx == null or
+                    slot.capacity > self.recycle_out_bufs[best_idx.?].capacity)
+                {
+                    best_idx = i;
+                }
+            }
+            if (best_idx) |idx| {
+                var buf = self.recycle_out_bufs[idx];
+                self.recycle_out_bufs[idx] = .empty;
+                buf.clearRetainingCapacity();
+                return buf;
+            }
+            return .empty;
+        }
+
+        fn recycleOutputBufLocked(self: *Self, buf: *std.ArrayList(u8)) void {
+            if (buf.capacity == 0) {
+                buf.* = .empty;
+                return;
+            }
+            buf.clearRetainingCapacity();
+            for (&self.recycle_out_bufs) |*slot| {
+                if (slot.capacity == 0) {
+                    slot.* = buf.*;
+                    buf.* = .empty;
+                    return;
+                }
+            }
+            var min_idx: usize = 0;
+            if (self.recycle_out_bufs[1].capacity <
+                self.recycle_out_bufs[0].capacity)
+            {
+                min_idx = 1;
+            }
+            if (buf.capacity > self.recycle_out_bufs[min_idx].capacity) {
+                self.recycle_out_bufs[min_idx].deinit(self.gpa);
+                self.recycle_out_bufs[min_idx] = buf.*;
+            } else {
+                buf.deinit(self.gpa);
+            }
+            buf.* = .empty;
+        }
+
+        fn recycleFrameLocked(self: *Self, frame: *Frame) void {
+            switch (frame.payload) {
+                .post_render => |*pr| self.recycleOutputBufLocked(&pr.bytes),
+                .vaxis_kitty_pre_encoded, .vaxis_kitty_transfer => {},
+            }
+            frame.deinit(self.gpa, self.io);
+        }
+
         fn recyclePixelsLocked(self: *Self, buf: []u8) void {
             for (&self.recycle_bufs) |*slot| {
                 if (slot.* == null) {
@@ -375,6 +445,7 @@ pub fn FrameEncoder(comptime Key: type) type {
                 const job = self.pending.?;
                 self.pending = null;
                 self.in_flight_key = job.key;
+                var out_buf = self.takeOutputBufLocked();
                 self.mutex.unlock(self.io);
 
                 _ = encode_arena.reset(.{
@@ -387,6 +458,7 @@ pub fn FrameEncoder(comptime Key: type) type {
                     self.io,
                     self.codecs,
                     &job,
+                    &out_buf,
                 ) catch |err| blk: {
                     std.log.warn("Off-thread frame encode failed: {s}", .{
                         @errorName(err),
@@ -397,6 +469,7 @@ pub fn FrameEncoder(comptime Key: type) type {
                 var should_notify = false;
                 self.mutex.lockUncancelable(self.io);
                 self.recyclePixelsLocked(job.pixels_buf);
+                self.recycleOutputBufLocked(&out_buf);
                 if (self.in_flight_key) |k| {
                     if (keysEqual(Key, k, job.key)) self.in_flight_key = null;
                 }
@@ -404,12 +477,12 @@ pub fn FrameEncoder(comptime Key: type) type {
                     var enc = enc_val;
                     if (!self.stopping and enc.generation == self.generation) {
                         if (self.completed) |*old| {
-                            old.deinit(self.gpa, self.io);
+                            self.recycleFrameLocked(old);
                         }
                         self.completed = enc;
                         should_notify = true;
                     } else {
-                        enc.deinit(self.gpa, self.io);
+                        self.recycleFrameLocked(&enc);
                     }
                 }
                 self.mutex.unlock(self.io);
@@ -431,6 +504,7 @@ fn encodeJobOffThread(
     io: std.Io,
     codecs: NativeCodecs,
     job: *const EncodeJob(Key),
+    out_buf: *std.ArrayList(u8),
 ) !EncodedFrame(Key) {
     const enc_start = std.Io.Clock.awake.now(io);
     const readback = job.readback();
@@ -460,7 +534,6 @@ fn encodeJobOffThread(
                         h_u16,
                     ),
                     .direct => try encodeVaxisKittyPngPayload(
-                        encode_alloc,
                         gpa,
                         io,
                         codecs,
@@ -521,7 +594,6 @@ fn encodeJobOffThread(
                     .auto => auto_blk: {
                         if (job.target.is_remote) {
                             break :auto_blk try encodeVaxisKittyPngPayload(
-                                encode_alloc,
                                 gpa,
                                 io,
                                 codecs,
@@ -576,7 +648,6 @@ fn encodeJobOffThread(
                                 )
                             else
                                 try encodeVaxisKittyPngPayload(
-                                    encode_alloc,
                                     gpa,
                                     io,
                                     codecs,
@@ -595,7 +666,7 @@ fn encodeJobOffThread(
                 job.crop.px
             else
                 readback.dims;
-            var aw = std.Io.Writer.Allocating.init(gpa);
+            var aw = std.Io.Writer.Allocating.fromArrayList(gpa, out_buf);
             errdefer aw.deinit();
             var pending_transfer: ?KittyTransferResult = null;
             errdefer if (pending_transfer) |tr| tr.cleanup(io);
@@ -612,14 +683,14 @@ fn encodeJobOffThread(
             switch (eff_transfer) {
                 .direct => {
                     const png = try encodeReadbackPng(
-                        encode_alloc,
+                        gpa,
                         io,
                         codecs,
                         readback,
                         job.quality,
                         compressed,
                     );
-                    defer encode_alloc.free(png);
+                    defer gpa.free(png);
                     try termgfx.writePreview(&aw.writer, .{
                         .kitty = .{
                             .medium = .{ .direct_png = png },
@@ -670,14 +741,14 @@ fn encodeJobOffThread(
                 },
                 .auto => if (job.target.is_remote) {
                     const png = try encodeReadbackPng(
-                        encode_alloc,
+                        gpa,
                         io,
                         codecs,
                         readback,
                         job.quality,
                         compressed,
                     );
-                    defer encode_alloc.free(png);
+                    defer gpa.free(png);
                     try termgfx.writePreview(&aw.writer, .{
                         .kitty = .{
                             .medium = .{ .direct_png = png },
@@ -706,7 +777,13 @@ fn encodeJobOffThread(
             };
         },
         .sixel => blk: {
-            var aw = std.Io.Writer.Allocating.init(gpa);
+            const est_out = @min(
+                @as(usize, 16 * 1024 * 1024),
+                @as(usize, readback.dims.w) *|
+                    @as(usize, readback.dims.h) *| 2,
+            );
+            try out_buf.ensureTotalCapacity(gpa, est_out);
+            var aw = std.Io.Writer.Allocating.fromArrayList(gpa, out_buf);
             errdefer aw.deinit();
             const sixel_payload: termgfx.SixelPixelsPayload =
                 switch (readback.format) {
@@ -728,7 +805,7 @@ fn encodeJobOffThread(
                             null;
                         const keys_slice = readback.pixels[0..keys_len];
                         break :blk_sk .{
-                            .allocator = encode_alloc,
+                            .allocator = gpa,
                             .io = io,
                             .dims = readback.dims,
                             .source = .{
@@ -740,7 +817,7 @@ fn encodeJobOffThread(
                         };
                     },
                     .rgba => .{
-                        .allocator = encode_alloc,
+                        .allocator = gpa,
                         .io = io,
                         .dims = readback.dims,
                         .source = .{
@@ -774,15 +851,15 @@ fn encodeJobOffThread(
                 readback.dims;
             const use_jpeg = job.compress.isCompressed(job.target.is_remote);
             const img_bytes = try encodeReadbackIterm2(
-                encode_alloc,
+                gpa,
                 io,
                 codecs,
                 readback,
                 job.quality,
                 use_jpeg,
             );
-            defer encode_alloc.free(img_bytes);
-            var aw = std.Io.Writer.Allocating.init(gpa);
+            defer gpa.free(img_bytes);
+            var aw = std.Io.Writer.Allocating.fromArrayList(gpa, out_buf);
             errdefer aw.deinit();
             try termgfx.writePreview(
                 &aw.writer,
@@ -870,7 +947,6 @@ fn encodeReadbackPng(
 }
 
 fn encodeVaxisKittyPngPayload(
-    encode_alloc: std.mem.Allocator,
     gpa: std.mem.Allocator,
     io: std.Io,
     codecs: NativeCodecs,
@@ -881,14 +957,14 @@ fn encodeVaxisKittyPngPayload(
     h_u16: u16,
 ) !EncodedPayload {
     const png = try encodeReadbackPng(
-        encode_alloc,
+        gpa,
         io,
         codecs,
         readback,
         quality,
         compressed,
     );
-    defer encode_alloc.free(png);
+    defer gpa.free(png);
     const b64 = try gpa.alloc(u8, termgfx.base64.calcSize(png.len));
     errdefer gpa.free(b64);
     _ = termgfx.base64.encodeParallel(io, b64, png);
@@ -1340,6 +1416,8 @@ test "encodeJobOffThread handles RGB24 direct_rgba and temp_file transfers" {
         .vaxis_kitty_direct = true,
         .gpu_pass_ms = 0.1,
     };
+    var out_buf: std.ArrayList(u8) = .empty;
+    defer out_buf.deinit(gpa);
     var direct_frame = try encodeJobOffThread(
         u64,
         gpa,
@@ -1347,6 +1425,7 @@ test "encodeJobOffThread handles RGB24 direct_rgba and temp_file transfers" {
         io,
         .{},
         &direct_job,
+        &out_buf,
     );
     defer direct_frame.deinit(gpa, io);
     switch (direct_frame.payload) {
@@ -1393,6 +1472,7 @@ test "encodeJobOffThread handles RGB24 direct_rgba and temp_file transfers" {
         io,
         .{},
         &tmp_job,
+        &out_buf,
     );
     defer tmp_frame.deinit(gpa, io);
     switch (tmp_frame.payload) {

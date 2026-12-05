@@ -353,10 +353,20 @@ fn buildPaletteFromKeyCounts(
     counts: []const u32,
     lut: []u16,
 ) !Palette {
+    const Vec8 = @Vector(8, u32);
+    const zero_v: Vec8 = @splat(0);
+
     var non_empty: usize = 0;
-    for (counts) |c| {
-        if (c > 0) non_empty += 1;
+    var k_scan: usize = 0;
+    while (k_scan + 8 <= counts.len) : (k_scan += 8) {
+        const chunk: Vec8 = counts[k_scan..][0..8].*;
+        if (@reduce(.Or, chunk) == 0) continue;
+        non_empty += @popCount(@as(u8, @bitCast(chunk != zero_v)));
     }
+    while (k_scan < counts.len) : (k_scan += 1) {
+        if (counts[k_scan] > 0) non_empty += 1;
+    }
+
     var pal: Palette = .{};
     if (non_empty == 0) {
         pal.len = 1;
@@ -367,7 +377,27 @@ fn buildPaletteFromKeyCounts(
     defer allocator.free(buckets);
 
     var idx: usize = 0;
-    for (counts, 0..) |c, k| {
+    var k: usize = 0;
+    while (k + 8 <= counts.len) : (k += 8) {
+        const chunk: Vec8 = counts[k..][0..8].*;
+        if (@reduce(.Or, chunk) == 0) continue;
+        for (0..8) |lane| {
+            const c = counts[k + lane];
+            if (c == 0) continue;
+            const bin = k + lane;
+            const center = lutKeyCenter(@intCast(bin));
+            buckets[idx] = .{
+                .key = @intCast(bin),
+                .count = c,
+                .r = @intCast(center[0]),
+                .g = @intCast(center[1]),
+                .b = @intCast(center[2]),
+            };
+            idx += 1;
+        }
+    }
+    while (k < counts.len) : (k += 1) {
+        const c = counts[k];
         if (c == 0) continue;
         const center = lutKeyCenter(@intCast(k));
         buckets[idx] = .{
@@ -1035,11 +1065,15 @@ fn encodeBandRangeAlloc(
     end_band: usize,
     raw_entries: []BandEntry,
     sorted_entries: []BandEntry,
-) ![]u8 {
+) !std.ArrayList(u8) {
     var aw = std.Io.Writer.Allocating.init(allocator);
     errdefer aw.deinit();
+    // Photographic 6-row Sixel bands typically emit ~4-6 bytes per column;
+    // pre-sizing avoids 3-4 growth reallocations per worker, and returning
+    // `toArrayList()` avoids `toOwnedSlice()`'s trailing shrink+copy.
+    const est_bytes = (end_band - start_band) *| w *| 6;
     try aw.ensureUnusedCapacity(
-        @max(@as(usize, 4096), (end_band - start_band) * w),
+        @min(@as(usize, 16 * 1024 * 1024), @max(@as(usize, 4096), est_bytes)),
     );
     var out: BandBuf = .{ .writer = &aw.writer };
 
@@ -1061,7 +1095,7 @@ fn encodeBandRangeAlloc(
         }
     }
     try out.flush();
-    return aw.toOwnedSlice();
+    return aw.toArrayList();
 }
 
 fn writeSixelPreviewImpl(
@@ -1379,10 +1413,11 @@ fn emitSixelDcs(
         const sorted_all = try allocator.alloc(BandEntry, num_w * band_cap);
         defer allocator.free(sorted_all);
 
-        var strip_outs: [parallel.default_max_workers]?[]u8 = @splat(null);
+        var strip_outs: [parallel.default_max_workers]std.ArrayList(u8) =
+            @splat(.empty);
         var strip_errs: [parallel.default_max_workers]?anyerror = @splat(null);
-        defer for (strip_outs) |opt| {
-            if (opt) |s| allocator.free(s);
+        defer for (&strip_outs) |*s| {
+            s.deinit(allocator);
         };
 
         const BandCtx = struct {
@@ -1394,7 +1429,7 @@ fn emitSixelDcs(
             per_worker_cap: usize,
             raw_bufs: []BandEntry,
             sorted_bufs: []BandEntry,
-            outs: *[parallel.default_max_workers]?[]u8,
+            outs: *[parallel.default_max_workers]std.ArrayList(u8),
             errs: *[parallel.default_max_workers]?anyerror,
 
             fn work(
@@ -1450,7 +1485,7 @@ fn emitSixelDcs(
 
         try out.flush();
         for (0..num_w) |i| {
-            try writer.writeAll(strip_outs[i].?);
+            try writer.writeAll(strip_outs[i].items);
             if (i + 1 < num_w) {
                 try writer.writeByte('-');
             }

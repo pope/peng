@@ -553,9 +553,9 @@ pub fn commitEncodedFrame(
                 pr.display_dims,
                 pr.kitty_fallback,
             );
-            payload.bytes.deinit(gpa);
-            payload.bytes = pr.bytes;
-            pr.bytes = .empty;
+            // Swap buffers so the previous frame's allocation stays attached
+            // to `frame` for `FrameEncoder.recycleCompletedFrame` reuse.
+            std.mem.swap(std.ArrayList(u8), &payload.bytes, &pr.bytes);
             payload.pending_transfer = pr.pending_transfer;
             pr.pending_transfer = null;
             payload.is_one_shot = pr.is_one_shot;
