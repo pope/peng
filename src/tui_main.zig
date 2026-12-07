@@ -950,15 +950,28 @@ const ReadbackPlan = struct {
 
 /// Computes the GPU download sub-rect and placement crop for one offscreen
 /// frame so the GPU only reads back visible pixels (trimming letterbox margins
-/// and sub-cell transparent padding for Kitty/iTerm2 full-res frames).
+/// and sub-cell transparent padding for Kitty/iTerm2 full-res frames). When
+/// `stabilize_full_crop` is `true`, keeps the full `target_crop` dimensions
+/// stable during active pan/zoom/rotate so terminal GPU texture pools hit.
+/// When `align_w4` is `true`, trims width down symmetrically by `0..3` pixels
+/// to a multiple of 4 so packed RGB24 (`f=24`) rows stay 4-byte aligned.
 fn planGpuReadback(
     active: ActiveImageQuad,
+    target_crop: ImageCellCrop,
     cell_px: termgfx.CellPixelSize,
     protocol: termgfx.Protocol,
     pre_cropped_target: bool,
+    stabilize_full_crop: bool,
+    align_w4: bool,
 ) ReadbackPlan {
-    if (pre_cropped_target) return .{ .crop = active.present_crop };
-    const sub_opt: ?ImageCellCrop.ReadbackSubRect = switch (protocol) {
+    if (pre_cropped_target) return .{ .crop = target_crop };
+    const sub_opt: ?ImageCellCrop.ReadbackSubRect = if (stabilize_full_crop)
+        ImageCellCrop.cellAlignedSubRect(
+            active.render_crop,
+            target_crop,
+            cell_px,
+        )
+    else switch (protocol) {
         .kitty, .iterm2 => ImageCellCrop.visiblePixelSubRect(
             active.render_crop,
             active.visible_rect,
@@ -979,7 +992,11 @@ fn planGpuReadback(
                 cell_px,
             ),
     };
-    const sub = sub_opt orelse return .{ .crop = active.render_crop };
+    const raw_sub = sub_opt orelse return .{ .crop = active.render_crop };
+    const sub = if (align_w4)
+        raw_sub.alignWidthDown4(active.render_crop, cell_px)
+    else
+        raw_sub;
     const is_full_tex = sub.x == 0 and sub.y == 0 and
         sub.dims.w == active.render_crop.px.w and
         sub.dims.h == active.render_crop.px.h;
@@ -997,6 +1014,84 @@ fn planGpuReadback(
         .crop = sub.crop,
         .pixel_offset = px_off,
     };
+}
+
+fn alignWidthDown4U32(w: u32) u32 {
+    return if (w >= 4) w & ~@as(u32, 3) else w;
+}
+
+/// Writes a mapped GPU `.rgb24` or `.rgba` readback directly to local Kitty
+/// POSIX shared memory (`t=s`) or a temp file (`t=t`), skipping the
+/// intermediate CPU staging copy used for CPU-heavy background encoders.
+/// Returns `null` when the target requires background encoding or if local
+/// transfer creation fails (letting the caller fall back to `FrameEncoder`).
+fn tryWriteDirectKittyLocal(
+    io: std.Io,
+    target: ResolvedTarget,
+    compress: CompressionMode,
+    vaxis_kitty_direct: bool,
+    payload: gpu.pass.TermReadbackPayload,
+) ?termgfx.KittyTransferResult {
+    if (!vaxis_kitty_direct or target.protocol != .kitty) return null;
+    const eff = termgfx.resolveKittyTransfer(target, compress);
+    switch (eff) {
+        .shm, .temp_file => {},
+        .auto => if (target.is_remote) return null,
+        .direct, .direct_rgba => return null,
+    }
+    const max_u16: u32 = std.math.maxInt(u16);
+    switch (payload) {
+        .rgb24 => |rb| {
+            if (rb.dims.w > max_u16 or rb.dims.h > max_u16) return null;
+            const pitch: usize = @as(usize, rb.dims.w) * 3;
+            return switch (eff) {
+                .shm => termgfx.writeRgb24KittyShm(
+                    io,
+                    rb.rgb_pixels,
+                    pitch,
+                    rb.dims,
+                ) catch null,
+                .temp_file => termgfx.writeRgb24KittyTempFile(
+                    io,
+                    rb.rgb_pixels,
+                    pitch,
+                    rb.dims,
+                ) catch null,
+                .auto => termgfx.writeRgb24KittyLocal(
+                    io,
+                    rb.rgb_pixels,
+                    pitch,
+                    rb.dims,
+                ) catch null,
+                .direct, .direct_rgba => unreachable,
+            };
+        },
+        .rgba => |rb| {
+            if (rb.dims.w > max_u16 or rb.dims.h > max_u16) return null;
+            return switch (eff) {
+                .shm => termgfx.writeRgbaKittyShm(
+                    io,
+                    rb.pixels,
+                    rb.pitch,
+                    rb.dims,
+                ) catch null,
+                .temp_file => termgfx.writeRgbaKittyTempFile(
+                    io,
+                    rb.pixels,
+                    rb.pitch,
+                    rb.dims,
+                ) catch null,
+                .auto => termgfx.writeRgbaKittyLocal(
+                    io,
+                    rb.pixels,
+                    rb.pitch,
+                    rb.dims,
+                ) catch null,
+                .direct, .direct_rgba => unreachable,
+            };
+        },
+        .png_filtered, .sixel_keys => return null,
+    }
 }
 
 fn encodeRgbaJpegViaSdl(
@@ -1535,29 +1630,40 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
             else => return err,
         };
         if (first_event == null) {
-            var effective_wait: @TypeOf(wait_strategy) =
-                switch (fence.waitAction(now_ms, pres.needs_retransmit)) {
-                    .normal => wait_strategy,
-                    .retry_now => .poll,
-                    .cap_timeout_ms => |rem_ms| switch (wait_strategy) {
-                        .poll => .poll,
-                        .wait_indefinite => .{ .wait_timeout_ms = rem_ms },
-                        .wait_timeout_ms => |ms| .{
-                            .wait_timeout_ms = @min(ms, rem_ms),
-                        },
+            const fence_action = fence.waitAction(
+                now_ms,
+                pres.needs_retransmit,
+            );
+            const fence_saturated = switch (fence_action) {
+                .cap_timeout_ms => !use_async_encoder or encoder.hasWork(),
+                .normal, .retry_now => false,
+            };
+            var effective_wait: @TypeOf(wait_strategy) = switch (fence_action) {
+                .normal => wait_strategy,
+                .retry_now => .poll,
+                .cap_timeout_ms => |rem_ms| switch (wait_strategy) {
+                    .poll => .poll,
+                    .wait_indefinite => .{ .wait_timeout_ms = rem_ms },
+                    .wait_timeout_ms => |ms| .{
+                        .wait_timeout_ms = @min(ms, rem_ms),
                     },
-                };
-            if (adaptive_quality.settleTimeoutMs(now_ms)) |settle_ms| {
-                if (settle_ms == 0) {
-                    effective_wait = .poll;
-                } else {
-                    effective_wait = switch (effective_wait) {
-                        .poll => .poll,
-                        .wait_indefinite => .{ .wait_timeout_ms = settle_ms },
-                        .wait_timeout_ms => |ms| .{
-                            .wait_timeout_ms = @min(ms, settle_ms),
-                        },
-                    };
+                },
+            };
+            if (!fence_saturated) {
+                if (adaptive_quality.settleTimeoutMs(now_ms)) |settle_ms| {
+                    if (settle_ms == 0) {
+                        effective_wait = .poll;
+                    } else {
+                        effective_wait = switch (effective_wait) {
+                            .poll => .poll,
+                            .wait_indefinite => .{
+                                .wait_timeout_ms = settle_ms,
+                            },
+                            .wait_timeout_ms => |ms| .{
+                                .wait_timeout_ms = @min(ms, settle_ms),
+                            },
+                        };
+                    }
                 }
             }
             switch (effective_wait) {
@@ -1805,10 +1911,11 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
             const dirty = pres.last_key == null or
                 !pres.last_key.?.eql(key);
             const should_render = if (use_async_encoder)
-                dirty and !encoder.hasKey(key)
+                dirty and !encoder.hasKey(key) and
+                    !(fence_busy and encoder.hasWork())
             else
                 dirty and !fence_busy;
-            if (dirty and !use_async_encoder and fence_busy) {
+            if (dirty and fence_busy and !should_render) {
                 fence.markDeferred();
             }
             if (should_render) {
@@ -1821,12 +1928,38 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                         .sixel, .halfblocks => false,
                     },
                 };
+                const is_viewport_moving = adaptive_quality.isMoving();
+                const stabilize_motion_dims = target.protocol == .kitty and
+                    !target.is_remote and
+                    (half_res or is_viewport_moving);
+                const target_crop = if (stabilize_motion_dims)
+                    active.render_crop
+                else
+                    active.present_crop;
                 const rot_angle = active.quad.uv.rotation_angle orelse
                     active.quad.view_params.rotation_angle;
                 const is_axis_aligned = @abs(@mod(rot_angle, 90.0)) < 1e-3;
-                const scaled_target_px: ?PositiveDimsU32 = if (half_res) .{
-                    .w = @max(1, active.present_crop.px.w / 2),
-                    .h = @max(1, active.present_crop.px.h / 2),
+                const vaxis_kitty_direct = vx.caps.kitty_graphics and
+                    target.transport == .direct;
+                const wants_rgb24_align =
+                    wantsGpuPngFilter(target, cli.compress) == null and
+                    (stabilize_motion_dims or
+                        (use_async_encoder and wantsGpuRgb24Pack(
+                            target,
+                            cli.compress,
+                            vaxis_kitty_direct,
+                            is_axis_aligned,
+                            target_crop.px,
+                        )));
+                const scaled_target_px: ?PositiveDimsU32 = if (half_res) blk: {
+                    const raw_w = @max(1, target_crop.px.w / 2);
+                    break :blk .{
+                        .w = if (wants_rgb24_align)
+                            alignWidthDown4U32(raw_w)
+                        else
+                            raw_w,
+                        .h = @max(1, target_crop.px.h / 2),
+                    };
                 } else switch (target.protocol) {
                     .halfblocks => blk: {
                         // Render half-blocks directly at `cols x (rows * 2)`
@@ -1836,13 +1969,13 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                         const cell_px = render_layout.cell_px;
                         const isotropic = cell_px.w * 2 == cell_px.h;
                         if (!is_axis_aligned and !isotropic) break :blk null;
-                        const tw: u32 = @max(1, active.present_crop.cols);
+                        const tw: u32 = @max(1, target_crop.cols);
                         const th: u32 = @max(
                             1,
-                            @as(u32, active.present_crop.rows) * 2,
+                            @as(u32, target_crop.rows) * 2,
                         );
-                        if (tw >= active.present_crop.px.w and
-                            th >= active.present_crop.px.h)
+                        if (tw >= target_crop.px.w and
+                            th >= target_crop.px.h)
                         {
                             break :blk null;
                         }
@@ -1853,20 +1986,20 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                 var render_quad = active.quad;
                 const render_dims: PositiveDimsU32 =
                     if (scaled_target_px) |target_px| blk: {
-                        const dx = active.present_crop.pxOffsetX(
+                        const dx = target_crop.pxOffsetX(
                             render_layout.cell_px,
                         ) - active.render_crop.pxOffsetX(
                             render_layout.cell_px,
                         );
-                        const dy = active.present_crop.pxOffsetY(
+                        const dy = target_crop.pxOffsetY(
                             render_layout.cell_px,
                         ) - active.render_crop.pxOffsetY(
                             render_layout.cell_px,
                         );
                         const sx = @as(f32, @floatFromInt(target_px.w)) /
-                            @as(f32, @floatFromInt(active.present_crop.px.w));
+                            @as(f32, @floatFromInt(target_crop.px.w));
                         const sy = @as(f32, @floatFromInt(target_px.h)) /
-                            @as(f32, @floatFromInt(active.present_crop.px.h));
+                            @as(f32, @floatFromInt(target_crop.px.h));
                         render_quad.rect.x = (render_quad.rect.x - dx) * sx;
                         render_quad.rect.y = (render_quad.rect.y - dy) * sy;
                         render_quad.rect.w *= sx;
@@ -1890,17 +2023,25 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
 
                 const readback_plan = planGpuReadback(
                     active,
+                    target_crop,
                     render_layout.cell_px,
                     target.protocol,
                     scaled_target_px != null,
+                    stabilize_motion_dims and !half_res,
+                    wants_rgb24_align,
                 );
-                const vaxis_kitty_direct = vx.caps.kitty_graphics and
-                    target.transport == .direct;
                 const readback_dims: PositiveDimsU32 =
                     if (readback_plan.region) |reg|
                         .{ .w = reg.w, .h = reg.h }
                     else
                         render_dims;
+                const readback_opaque = if (half_res or stabilize_motion_dims)
+                    target_crop.isCoveredBy(
+                        active.visible_rect,
+                        render_layout.cell_px,
+                    )
+                else
+                    true;
                 const readback_mode: TermReadbackMode = if (!use_async_encoder)
                     .rgba
                 else if (wantsGpuPngFilter(target, cli.compress)) |pf| .{
@@ -1908,7 +2049,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                         .filter = pf,
                         .prefer_rgba = !is_axis_aligned,
                     },
-                } else if (wantsGpuRgb24Pack(
+                } else if (readback_opaque and wantsGpuRgb24Pack(
                     target,
                     cli.compress,
                     vaxis_kitty_direct,
@@ -1933,85 +2074,152 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                 last_gpu_pass_ms = term_res.timings.total_pass_ms;
 
                 if (use_async_encoder) {
-                    const staged: struct {
-                        buf: []u8,
-                        len: usize,
-                        pitch: u32,
-                        dims: PositiveDimsU32,
-                        format: ReadbackPayloadFormat,
-                    } = switch (term_res.payload) {
-                        .png_filtered => |pf| blk: {
-                            const n = pf.filtered.len;
-                            const buf = try encoder.acquireStagingBuf(n);
-                            @memcpy(buf[0..n], pf.filtered);
-                            break :blk .{
-                                .buf = buf,
-                                .len = n,
-                                .pitch = 0,
-                                .dims = pf.dims,
-                                .format = .{ .png_filtered = pf.opaque_rgb24 },
-                            };
-                        },
-                        .sixel_keys => |sk| blk: {
-                            const kn = sk.keys_le_bytes.len;
-                            const hn = sk.hist_le_bytes.len;
-                            const total = kn + hn;
-                            const buf = try encoder.acquireStagingBuf(total);
-                            @memcpy(buf[0..kn], sk.keys_le_bytes);
-                            @memcpy(buf[kn..total], sk.hist_le_bytes);
-                            break :blk .{
-                                .buf = buf,
-                                .len = total,
-                                .pitch = 0,
-                                .dims = sk.dims,
-                                .format = .sixel_keys,
-                            };
-                        },
-                        .rgb24 => |rb| blk: {
-                            const n = rb.rgb_pixels.len;
-                            const buf = try encoder.acquireStagingBuf(n);
-                            @memcpy(buf[0..n], rb.rgb_pixels);
-                            break :blk .{
-                                .buf = buf,
-                                .len = n,
-                                .pitch = rb.dims.w * 3,
-                                .dims = rb.dims,
-                                .format = .rgb24,
-                            };
-                        },
-                        .rgba => |rb| blk: {
-                            const row_bytes: usize = @as(usize, rb.dims.w) * 4;
-                            const tight = row_bytes * @as(usize, rb.dims.h);
-                            const buf = try encoder.acquireStagingBuf(tight);
-                            const copied = copyReadbackTightly(buf, rb);
-                            break :blk .{
-                                .buf = buf,
-                                .len = copied,
-                                .pitch = @intCast(row_bytes),
-                                .dims = rb.dims,
-                                .format = .rgba,
-                            };
-                        },
-                    };
-                    encoder.submit(.{
-                        .pixels_buf = staged.buf,
-                        .pixels_len = staged.len,
-                        .pitch = staged.pitch,
-                        .dims = staged.dims,
-                        .format = staged.format,
-                        .crop = readback_plan.crop,
-                        .pixel_offset = readback_plan.pixel_offset,
-                        .layout = render_layout,
-                        .key = key,
-                        .quality = frame_quality,
-                        .half_res = half_res,
-                        .target = target,
-                        .compress = cli.compress,
-                        .vaxis_kitty_direct = vaxis_kitty_direct,
-                        .gpu_pass_ms = term_res.timings.total_pass_ms,
-                    });
-                    if (fence_busy) {
-                        fence.markDeferred();
+                    const direct_start = std.Io.Clock.awake.now(io);
+                    if (tryWriteDirectKittyLocal(
+                        io,
+                        target,
+                        cli.compress,
+                        vaxis_kitty_direct,
+                        term_res.payload,
+                    )) |transfer| {
+                        const direct_end = std.Io.Clock.awake.now(io);
+                        const enc_ms: f64 = @as(f64, @floatFromInt(
+                            @max(0, direct_start.durationTo(direct_end)
+                                .nanoseconds),
+                        )) / 1_000_000.0;
+                        var direct_frame: FrameEncoder(RenderKey).Frame = .{
+                            .payload = .{
+                                .vaxis_kitty_transfer = .{
+                                    .transfer = transfer,
+                                    .w = @intCast(transfer.dims.w),
+                                    .h = @intCast(transfer.dims.h),
+                                },
+                            },
+                            .crop = readback_plan.crop,
+                            .key = key,
+                            .quality = frame_quality,
+                            .half_res = half_res,
+                            .pixel_offset = readback_plan.pixel_offset,
+                            .generation = 0,
+                            .encode_ms = enc_ms,
+                            .gpu_pass_ms = term_res.timings.total_pass_ms,
+                        };
+                        if (!fence_busy and !image_changed) {
+                            defer direct_frame.deinit(gpa, io);
+                            if (encoder.hasWork()) {
+                                encoder.invalidate();
+                            }
+                            frame_work_start = gpu_start;
+                            try commitEncodedFrame(
+                                RenderKey,
+                                UiRenderKey,
+                                gpa,
+                                frame_alloc,
+                                io,
+                                &vx,
+                                tty.writer(),
+                                &pres,
+                                &direct_frame,
+                            );
+                            last_term_encode_ms = enc_ms;
+                            pres.last_key = key;
+                            rendered_quality = frame_quality;
+                            last_rendered_quality = frame_quality;
+                            adaptive_quality.markRendered(frame_quality);
+                            image_changed = true;
+                        } else {
+                            encoder.publishCompleted(direct_frame);
+                            fence.markDeferred();
+                        }
+                    } else {
+                        const staged: struct {
+                            buf: []u8,
+                            len: usize,
+                            pitch: u32,
+                            dims: PositiveDimsU32,
+                            format: ReadbackPayloadFormat,
+                        } = switch (term_res.payload) {
+                            .png_filtered => |pf| blk: {
+                                const n = pf.filtered.len;
+                                const buf = try encoder.acquireStagingBuf(n);
+                                @memcpy(buf[0..n], pf.filtered);
+                                break :blk .{
+                                    .buf = buf,
+                                    .len = n,
+                                    .pitch = 0,
+                                    .dims = pf.dims,
+                                    .format = .{
+                                        .png_filtered = pf.opaque_rgb24,
+                                    },
+                                };
+                            },
+                            .sixel_keys => |sk| blk: {
+                                const kn = sk.keys_le_bytes.len;
+                                const hn = sk.hist_le_bytes.len;
+                                const total = kn + hn;
+                                const buf = try encoder.acquireStagingBuf(
+                                    total,
+                                );
+                                @memcpy(buf[0..kn], sk.keys_le_bytes);
+                                @memcpy(buf[kn..total], sk.hist_le_bytes);
+                                break :blk .{
+                                    .buf = buf,
+                                    .len = total,
+                                    .pitch = 0,
+                                    .dims = sk.dims,
+                                    .format = .sixel_keys,
+                                };
+                            },
+                            .rgb24 => |rb| blk: {
+                                const n = rb.rgb_pixels.len;
+                                const buf = try encoder.acquireStagingBuf(n);
+                                @memcpy(buf[0..n], rb.rgb_pixels);
+                                break :blk .{
+                                    .buf = buf,
+                                    .len = n,
+                                    .pitch = rb.dims.w * 3,
+                                    .dims = rb.dims,
+                                    .format = .rgb24,
+                                };
+                            },
+                            .rgba => |rb| blk: {
+                                const row_bytes: usize =
+                                    @as(usize, rb.dims.w) * 4;
+                                const tight = row_bytes *
+                                    @as(usize, rb.dims.h);
+                                const buf = try encoder.acquireStagingBuf(
+                                    tight,
+                                );
+                                const copied = copyReadbackTightly(buf, rb);
+                                break :blk .{
+                                    .buf = buf,
+                                    .len = copied,
+                                    .pitch = @intCast(row_bytes),
+                                    .dims = rb.dims,
+                                    .format = .rgba,
+                                };
+                            },
+                        };
+                        encoder.submit(.{
+                            .pixels_buf = staged.buf,
+                            .pixels_len = staged.len,
+                            .pitch = staged.pitch,
+                            .dims = staged.dims,
+                            .format = staged.format,
+                            .crop = readback_plan.crop,
+                            .pixel_offset = readback_plan.pixel_offset,
+                            .layout = render_layout,
+                            .key = key,
+                            .quality = frame_quality,
+                            .half_res = half_res,
+                            .target = target,
+                            .compress = cli.compress,
+                            .vaxis_kitty_direct = vaxis_kitty_direct,
+                            .gpu_pass_ms = term_res.timings.total_pass_ms,
+                        });
+                        if (fence_busy) {
+                            fence.markDeferred();
+                        }
                     }
                 } else {
                     const rb = switch (term_res.payload) {
@@ -2315,6 +2523,13 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                     );
                     fence.markSent(sent_ms);
                     fence_armed = true;
+                }
+            }
+            if (use_async_encoder and encoder.hasCompleted()) {
+                if (fence_armed) {
+                    fence.markDeferred();
+                } else {
+                    notifyFrameEncoded(@ptrCast(&loop));
                 }
             }
             switch (rendered_quality) {

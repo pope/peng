@@ -104,6 +104,46 @@ pub const ImageCellCrop = struct {
         crop: ImageCellCrop,
         x_off: u32 = 0,
         y_off: u32 = 0,
+
+        /// Trims `dims.w` down symmetrically by `0..3` pixels to a multiple of
+        /// 4 (`dims.w >= 4`) so packed RGB24 (`f=24`) scanlines stay 4-byte
+        /// aligned without pulling in transparent letterbox pixels outside the
+        /// original sub-rectangle.
+        pub fn alignWidthDown4(
+            self: ReadbackSubRect,
+            render_crop: ImageCellCrop,
+            cell_px: CellPixelSize,
+        ) ReadbackSubRect {
+            if (cell_px.w == 0 or self.dims.w < 4) return self;
+            const rem: u32 = self.dims.w & 3;
+            if (rem == 0) return self;
+
+            const trim_left: u32 = rem >> 1;
+            const x0 = std.math.add(u32, self.x, trim_left) catch return self;
+            const aligned_w: u32 = self.dims.w - rem;
+            const dx_cells = x0 / cell_px.w;
+            if (dx_cells >= render_crop.cols) return self;
+            const rem_x = x0 % cell_px.w;
+            const dx_u16: u16 = @intCast(dx_cells);
+            const max_cols: u16 = render_crop.cols - dx_u16;
+            const end_x = std.math.add(u32, rem_x, aligned_w) catch return self;
+            const span_cols = @max(
+                @as(u32, 1),
+                @divCeil(end_x, cell_px.w),
+            );
+            const cols: u16 = @intCast(@min(span_cols, @as(u32, max_cols)));
+            const px_w = std.math.mul(u32, @as(u32, cols), cell_px.w) catch
+                return self;
+
+            var out = self;
+            out.x = x0;
+            out.dims.w = aligned_w;
+            out.crop.col_off = render_crop.col_off +| dx_u16;
+            out.crop.cols = cols;
+            out.crop.px.w = px_w;
+            out.x_off = rem_x;
+            return out;
+        }
     };
 
     /// Computes the checked cell-aligned pixel sub-rectangle of `present_crop`
@@ -231,6 +271,29 @@ pub const ImageCellCrop = struct {
     /// Returns `true` when two crops have identical cell and pixel bounds.
     pub fn eql(a: ImageCellCrop, b: ImageCellCrop) bool {
         return std.meta.eql(a, b);
+    }
+
+    /// Returns `true` when `rect` (in full-viewport pixel space) completely
+    /// covers this cell crop's pixel rectangle with no letterbox margin.
+    pub fn isCoveredBy(
+        self: ImageCellCrop,
+        rect: FRect,
+        cell_px: CellPixelSize,
+    ) bool {
+        if (!std.math.isFinite(rect.x) or !std.math.isFinite(rect.y) or
+            !std.math.isFinite(rect.w) or !std.math.isFinite(rect.h) or
+            rect.w <= 0.0 or rect.h <= 0.0)
+        {
+            return false;
+        }
+        const x0 = self.pxOffsetX(cell_px);
+        const y0 = self.pxOffsetY(cell_px);
+        const x1 = x0 + @as(f32, @floatFromInt(self.px.w));
+        const y1 = y0 + @as(f32, @floatFromInt(self.px.h));
+        return rect.x <= x0 and
+            rect.y <= y0 and
+            rect.x + rect.w >= x1 and
+            rect.y + rect.h >= y1;
     }
 };
 
@@ -908,4 +971,96 @@ test "ImageCellCrop.visiblePixelSubRect rejects invalid and boundary rects" {
     try std.testing.expectEqual(@as(u16, 1), boundary.crop.col_off);
     try std.testing.expectEqual(@as(u16, 2), boundary.crop.cols);
     try std.testing.expectEqual(@as(u32, 0), boundary.x_off);
+}
+
+test "ReadbackSubRect.alignWidthDown4 trims symmetrically and updates cells" {
+    const cell_px: CellPixelSize = .{ .w = 10, .h = 20 };
+    const crop: ImageCellCrop = .{
+        .col_off = 2,
+        .row_off = 0,
+        .cols = 6,
+        .rows = 2,
+        .px = .{ .w = 60, .h = 40 },
+    };
+
+    // Width already divisible by 4 is unchanged.
+    const aligned_in = ImageCellCrop.visiblePixelSubRect(
+        crop,
+        .{ .x = 25.0, .y = 0.0, .w = 40.0, .h = 40.0 },
+        cell_px,
+    ) orelse return error.TestUnexpectedNull;
+    const same = aligned_in.alignWidthDown4(crop, cell_px);
+    try std.testing.expectEqual(aligned_in, same);
+
+    // Width 42 (rem=2): trims 1px left and 1px right -> x=6, w=40.
+    const rem2_in = ImageCellCrop.visiblePixelSubRect(
+        crop,
+        .{ .x = 25.0, .y = 0.0, .w = 42.0, .h = 40.0 },
+        cell_px,
+    ) orelse return error.TestUnexpectedNull;
+    const rem2 = rem2_in.alignWidthDown4(crop, cell_px);
+    try std.testing.expectEqual(@as(u32, 6), rem2.x);
+    try std.testing.expectEqual(@as(u32, 40), rem2.dims.w);
+    try std.testing.expectEqual(@as(u32, 6), rem2.x_off);
+    try std.testing.expectEqual(@as(u16, 2), rem2.crop.col_off);
+    try std.testing.expectEqual(@as(u16, 5), rem2.crop.cols);
+
+    // Crossing a cell boundary on trim_left=1 (x=9 -> x=10) advances col_off
+    // and resets x_off to 0.
+    const cross_in = ImageCellCrop.visiblePixelSubRect(
+        crop,
+        .{ .x = 29.0, .y = 0.0, .w = 23.0, .h = 40.0 },
+        cell_px,
+    ) orelse return error.TestUnexpectedNull;
+    const cross = cross_in.alignWidthDown4(crop, cell_px);
+    try std.testing.expectEqual(@as(u32, 10), cross.x);
+    try std.testing.expectEqual(@as(u32, 20), cross.dims.w);
+    try std.testing.expectEqual(@as(u32, 0), cross.x_off);
+    try std.testing.expectEqual(@as(u16, 3), cross.crop.col_off);
+    try std.testing.expectEqual(@as(u16, 2), cross.crop.cols);
+
+    // Width < 4 stays untouched so sub-4px images never collapse to 0.
+    const tiny_in = ImageCellCrop.visiblePixelSubRect(
+        crop,
+        .{ .x = 25.0, .y = 0.0, .w = 3.0, .h = 40.0 },
+        cell_px,
+    ) orelse return error.TestUnexpectedNull;
+    try std.testing.expectEqual(
+        tiny_in,
+        tiny_in.alignWidthDown4(crop, cell_px),
+    );
+}
+
+test "ImageCellCrop.isCoveredBy distinguishes full coverage from letterbox" {
+    const cell_px: CellPixelSize = .{ .w = 10, .h = 20 };
+    const crop: ImageCellCrop = .{
+        .col_off = 2,
+        .row_off = 1,
+        .cols = 6,
+        .rows = 3,
+        .px = .{ .w = 60, .h = 60 },
+    };
+
+    // Exact match and oversized rect both cover the crop.
+    try std.testing.expect(crop.isCoveredBy(
+        .{ .x = 20.0, .y = 20.0, .w = 60.0, .h = 60.0 },
+        cell_px,
+    ));
+    try std.testing.expect(crop.isCoveredBy(
+        .{ .x = 0.0, .y = 0.0, .w = 200.0, .h = 200.0 },
+        cell_px,
+    ));
+    // Any inset margin (even 0.5px) means letterbox pixels are exposed.
+    try std.testing.expect(!crop.isCoveredBy(
+        .{ .x = 20.5, .y = 20.0, .w = 60.0, .h = 60.0 },
+        cell_px,
+    ));
+    try std.testing.expect(!crop.isCoveredBy(
+        .{ .x = 20.0, .y = 20.0, .w = 59.5, .h = 60.0 },
+        cell_px,
+    ));
+    try std.testing.expect(!crop.isCoveredBy(
+        .{ .x = std.math.nan(f32), .y = 0.0, .w = 100.0, .h = 100.0 },
+        cell_px,
+    ));
 }

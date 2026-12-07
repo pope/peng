@@ -285,6 +285,16 @@ pub fn FrameEncoder(comptime Key: type) type {
             return self.completed != null;
         }
 
+        /// Returns `true` if any frame is pending, encoding in flight, or
+        /// awaiting consumption in `completed`.
+        pub fn hasWork(self: *Self) bool {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            return self.pending != null or
+                self.in_flight_key != null or
+                self.completed != null;
+        }
+
         /// Moves and returns the latest completed frame, if any.
         pub fn takeCompleted(self: *Self) ?Frame {
             self.mutex.lockUncancelable(self.io);
@@ -292,6 +302,26 @@ pub fn FrameEncoder(comptime Key: type) type {
             const frame = self.completed;
             self.completed = null;
             return frame;
+        }
+
+        /// Publishes an already-encoded frame directly into `completed`,
+        /// advancing the generation and cancelling any older pending or
+        /// in-flight worker job so a stale fallback encode cannot overwrite it.
+        pub fn publishCompleted(self: *Self, frame_in: Frame) void {
+            var frame = frame_in;
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            self.generation +%= 1;
+            if (self.pending) |*p| {
+                self.recyclePixelsLocked(p.pixels_buf);
+                self.pending = null;
+            }
+            self.in_flight_key = null;
+            frame.generation = self.generation;
+            if (self.completed) |*old| {
+                self.recycleFrameLocked(old);
+            }
+            self.completed = frame;
         }
 
         /// Acquires a staging pixel buffer of at least `min_len` bytes,

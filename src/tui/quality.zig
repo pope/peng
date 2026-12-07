@@ -145,6 +145,16 @@ pub const AdaptiveQuality = struct {
         }
     }
 
+    /// Returns `true` while continuous viewport motion is active (prior to
+    /// `settle_delay_ms` elapsing), regardless of whether quality dropped to
+    /// `.interactive` or stayed at `.full`.
+    pub fn isMoving(self: *const AdaptiveQuality) bool {
+        return switch (self.motion) {
+            .settled => false,
+            .moving => true,
+        };
+    }
+
     /// Returns milliseconds remaining until an `.interactive` frame should
     /// settle back to `.full`, `0` if already due, or `null` when idle or
     /// already at `.full` quality.
