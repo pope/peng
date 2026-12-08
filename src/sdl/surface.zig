@@ -32,6 +32,13 @@ pub const DecodedSurface = struct {
     source_h: u32,
 };
 
+fn cleanupAlignedSurfacePixels(
+    _: ?*anyopaque,
+    value: ?*anyopaque,
+) callconv(.c) void {
+    if (value) |ptr| c.SDL_aligned_free(ptr);
+}
+
 /// Safe typed wrapper handle around an underlying `SDL_Surface` CPU pixel buffer.
 pub const Surface = struct {
     ptr: *c.SDL_Surface,
@@ -40,6 +47,71 @@ pub const Surface = struct {
     pub fn create(width: i32, height: i32, format_id: u32) ?Surface {
         const raw = c.SDL_CreateSurface(width, height, format_id);
         return if (raw) |r| .{ .ptr = r } else null;
+    }
+
+    /// Creates a newly allocated CPU pixel surface without zero-initializing
+    /// the backing pixel buffer. Callers must overwrite every pixel before
+    /// reading or uploading; `destroy()` frees both the surface and pixels.
+    fn createUninitialized(
+        width: i32,
+        height: i32,
+        format_id: u32,
+    ) ?Surface {
+        if (width <= 0 or height <= 0) return null;
+        const details = c.SDL_GetPixelFormatDetails(format_id) orelse
+            return null;
+        const bpp: u64 = details.*.bytes_per_pixel;
+        if (bpp == 0 or details.*.bits_per_pixel < 8) return null;
+
+        const w_u64: u64 = @intCast(width);
+        const h_u64: u64 = @intCast(height);
+        const raw_row = std.math.mul(u64, w_u64, bpp) catch return null;
+        // Match `SDL_CreateSurface`'s 4-byte row pitch alignment so downstream
+        // GPU buffer uploads (e.g. Metal `copyFromBuffer`) stay 4-byte aligned.
+        const padded_row = std.math.add(u64, raw_row, 3) catch return null;
+        const row_bytes = padded_row & ~@as(u64, 3);
+        const pitch_i32 = std.math.cast(i32, row_bytes) orelse return null;
+        const total_u64 = std.math.mul(u64, row_bytes, h_u64) catch
+            return null;
+        const total_bytes = std.math.cast(usize, total_u64) orelse return null;
+
+        const alignment: usize = @max(
+            @as(usize, 16),
+            c.SDL_GetSIMDAlignment(),
+        );
+        const buf = c.SDL_aligned_alloc(alignment, total_bytes) orelse
+            return null;
+
+        const raw = c.SDL_CreateSurfaceFrom(
+            width,
+            height,
+            format_id,
+            buf,
+            pitch_i32,
+        ) orelse {
+            c.SDL_aligned_free(buf);
+            return null;
+        };
+
+        const props = c.SDL_GetSurfaceProperties(raw);
+        if (props == 0) {
+            c.SDL_DestroySurface(raw);
+            c.SDL_aligned_free(buf);
+            return null;
+        }
+        if (!c.SDL_SetPointerPropertyWithCleanup(
+            props,
+            "peng.owned_pixels",
+            buf,
+            cleanupAlignedSurfacePixels,
+            null,
+        )) {
+            // SDL3 invokes `cleanupAlignedSurfacePixels` on failure, freeing
+            // `buf` automatically; only destroy the surface wrapper here.
+            c.SDL_DestroySurface(raw);
+            return null;
+        }
+        return .{ .ptr = raw };
     }
 
     /// Wraps an existing external pixel memory buffer in an SDL surface structure.
@@ -241,8 +313,11 @@ pub const Surface = struct {
         const dst_w_i: i32 = if (is_swapped) src.h() else src.w();
         const dst_h_i: i32 = if (is_swapped) src.w() else src.h();
 
-        const dst = Surface.create(dst_w_i, dst_h_i, PixelFormat.rgba32) orelse
-            return null;
+        const dst = Surface.createUninitialized(
+            dst_w_i,
+            dst_h_i,
+            PixelFormat.rgba32,
+        ) orelse return null;
         const src_pitch: usize = @intCast(src.pitch());
         const dst_pitch: usize = @intCast(dst.pitch());
         const src_base = src.pixels();
@@ -461,34 +536,50 @@ pub const Surface = struct {
             const u_h: usize = @intCast(h_val);
 
             // Fast SIMD path for RGB24 -> RGBA32
-            if (src_fmt == c.SDL_PIXELFORMAT_RGB24 and target_format == c.SDL_PIXELFORMAT_RGBA32) {
-                if (Surface.create(w_val, h_val, target_format)) |dst| {
-                    const src_pixels = self.pixels()[0..@intCast(self.pitch() * h_val)];
-                    const dst_pixels = dst.pixels()[0..@intCast(dst.pitch() * h_val)];
+            if (src_fmt == c.SDL_PIXELFORMAT_RGB24 and
+                target_format == c.SDL_PIXELFORMAT_RGBA32)
+            {
+                if (Surface.createUninitialized(
+                    w_val,
+                    h_val,
+                    target_format,
+                )) |dst| {
+                    const src_pitch: usize = @intCast(self.pitch());
+                    const dst_pitch: usize = @intCast(dst.pitch());
+                    const src_pixels = self.pixels()[0 .. src_pitch * u_h];
+                    const dst_pixels = dst.pixels()[0 .. dst_pitch * u_h];
                     convertRgb24ToRgba32Simd(
                         src_pixels,
                         dst_pixels,
                         u_w,
                         u_h,
-                        @intCast(self.pitch()),
-                        @intCast(dst.pitch()),
+                        src_pitch,
+                        dst_pitch,
                     );
                     return dst;
                 }
             }
 
             // Fast SIMD path for BGR24 -> RGBA32
-            if (src_fmt == c.SDL_PIXELFORMAT_BGR24 and target_format == c.SDL_PIXELFORMAT_RGBA32) {
-                if (Surface.create(w_val, h_val, target_format)) |dst| {
-                    const src_pixels = self.pixels()[0..@intCast(self.pitch() * h_val)];
-                    const dst_pixels = dst.pixels()[0..@intCast(dst.pitch() * h_val)];
+            if (src_fmt == c.SDL_PIXELFORMAT_BGR24 and
+                target_format == c.SDL_PIXELFORMAT_RGBA32)
+            {
+                if (Surface.createUninitialized(
+                    w_val,
+                    h_val,
+                    target_format,
+                )) |dst| {
+                    const src_pitch: usize = @intCast(self.pitch());
+                    const dst_pitch: usize = @intCast(dst.pitch());
+                    const src_pixels = self.pixels()[0 .. src_pitch * u_h];
+                    const dst_pixels = dst.pixels()[0 .. dst_pitch * u_h];
                     convertBgr24ToRgba32Simd(
                         src_pixels,
                         dst_pixels,
                         u_w,
                         u_h,
-                        @intCast(self.pitch()),
-                        @intCast(dst.pitch()),
+                        src_pitch,
+                        dst_pitch,
                     );
                     return dst;
                 }
@@ -1180,8 +1271,11 @@ fn resampleDirectToRgba32(
     dst_w_i: i32,
     dst_h_i: i32,
 ) ?Surface {
-    const dst = Surface.create(dst_w_i, dst_h_i, PixelFormat.rgba32) orelse
-        return null;
+    const dst = Surface.createUninitialized(
+        dst_w_i,
+        dst_h_i,
+        PixelFormat.rgba32,
+    ) orelse return null;
     const src_w: usize = @intCast(src.w());
     const src_h: usize = @intCast(src.h());
     const dst_w: usize = @intCast(dst_w_i);
@@ -1326,8 +1420,11 @@ fn resampleUvToRgba32(
     dst_w_i: i32,
     dst_h_i: i32,
 ) ?Surface {
-    const dst = Surface.create(dst_w_i, dst_h_i, PixelFormat.rgba32) orelse
-        return null;
+    const dst = Surface.createUninitialized(
+        dst_w_i,
+        dst_h_i,
+        PixelFormat.rgba32,
+    ) orelse return null;
     const src_w: usize = @intCast(src.w());
     const src_h: usize = @intCast(src.h());
     const dst_w: usize = @intCast(dst_w_i);
@@ -1482,8 +1579,11 @@ fn loadJpegCappedTurbo(
     const chosen_h = if (best_fit_h > 0) best_fit_h else smallest_h;
     const out_w = std.math.cast(i32, chosen_w) orelse return null;
     const out_h = std.math.cast(i32, chosen_h) orelse return null;
-    const dst = Surface.create(out_w, out_h, PixelFormat.rgb24) orelse
-        return null;
+    const dst = Surface.createUninitialized(
+        out_w,
+        out_h,
+        PixelFormat.rgb24,
+    ) orelse return null;
     const rc = c.tjDecompress2(
         handle,
         bytes.ptr,
@@ -1585,8 +1685,11 @@ fn loadJpegScaledTurbo(
 
     const out_w = std.math.cast(i32, best_w) orelse return null;
     const out_h = std.math.cast(i32, best_h) orelse return null;
-    const dst = Surface.create(out_w, out_h, PixelFormat.rgba32) orelse
-        return null;
+    const dst = Surface.createUninitialized(
+        out_w,
+        out_h,
+        PixelFormat.rgba32,
+    ) orelse return null;
     const rc = c.tjDecompress2(
         handle,
         bytes.ptr,
@@ -1804,4 +1907,26 @@ test "Surface.rotateOrthogonal SIMD tiles and tails match exact coordinates" {
             }
         }
     }
+}
+
+test "Surface.createUninitialized allocates 4-byte-pitched aligned buffers" {
+    try std.testing.expect(
+        Surface.createUninitialized(0, 10, PixelFormat.rgba32) == null,
+    );
+    try std.testing.expect(
+        Surface.createUninitialized(10, -1, PixelFormat.rgb24) == null,
+    );
+
+    const rgb = Surface.createUninitialized(13, 7, PixelFormat.rgb24) orelse
+        return error.TestUnexpectedNull;
+    defer rgb.destroy();
+    try std.testing.expectEqual(@as(i32, 13), rgb.w());
+    try std.testing.expectEqual(@as(i32, 7), rgb.h());
+    try std.testing.expectEqual(@as(i32, 40), rgb.pitch());
+    try std.testing.expectEqual(@as(usize, 0), @intFromPtr(rgb.pixels()) % 16);
+
+    const len: usize = @intCast(rgb.pitch() * rgb.h());
+    @memset(rgb.pixels()[0..len], 0x5A);
+    try std.testing.expectEqual(@as(u8, 0x5A), rgb.pixels()[0]);
+    try std.testing.expectEqual(@as(u8, 0x5A), rgb.pixels()[len - 1]);
 }
