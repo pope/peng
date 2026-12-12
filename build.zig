@@ -15,6 +15,8 @@ pub fn build(b: *std.Build) void {
         "Statically link SDL3, SDL3_ttf, and SDL3_image",
     ) orelse false;
 
+    const use_llvm = b.option(bool, "llvm", "Use LLVM backend");
+
     if (hot_reload and static_sdl) {
         @panic("-Dhot_reload=true cannot be combined with -Dstatic_sdl=true");
     }
@@ -397,6 +399,7 @@ pub fn build(b: *std.Build) void {
             },
         }),
         .linkage = if (hot_reload) .dynamic else .static,
+        .use_llvm = use_llvm,
     });
 
     if (hot_reload) {
@@ -422,6 +425,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "ui", .module = ui_module },
             },
         }),
+        .use_llvm = use_llvm,
     });
     // Prune duplicate -lSDL3 LC_LOAD_DYLIBs from transitive pkg-config files;
     // -ObjC keeps Cocoa/Metal categories in libSDL3.a from being dead-stripped.
@@ -463,6 +467,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "termgfx", .module = termgfx_module },
             },
         }),
+        .use_llvm = use_llvm,
     });
     msg_exe.dead_strip_dylibs = is_darwin;
     b.installArtifact(msg_exe);
@@ -487,6 +492,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "thumbcache", .module = thumbcache_module },
             },
         }),
+        .use_llvm = use_llvm,
     });
     preview_exe.dead_strip_dylibs = is_darwin;
     preview_exe.force_load_objc = is_darwin and static_sdl;
@@ -517,6 +523,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "vaxis", .module = vaxis_mod },
             },
         }),
+        .use_llvm = use_llvm,
     });
     tui_exe.dead_strip_dylibs = is_darwin;
     tui_exe.force_load_objc = is_darwin and static_sdl;
@@ -542,6 +549,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "thumbcache", .module = thumbcache_module },
             },
         }),
+        .use_llvm = use_llvm,
     });
     precache_exe.dead_strip_dylibs = is_darwin;
     precache_exe.force_load_objc = is_darwin and static_sdl;
@@ -564,6 +572,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "sdl", .module = sdl_module },
             },
         }),
+        .use_llvm = use_llvm,
     });
     test_runner_exe.dead_strip_dylibs = is_darwin;
     test_runner_exe.force_load_objc = is_darwin and static_sdl;
@@ -695,7 +704,7 @@ pub fn build(b: *std.Build) void {
 
     const test_unit_step = b.step("test-unit", "Run all unit tests");
     for (unit_test_specs) |spec| {
-        const mod_tests = addModuleTest(b, spec.module);
+        const mod_tests = addModuleTest(b, spec.module, use_llvm);
         if (spec.needs_shaders) {
             mod_tests.step.dependOn(compile_shaders);
         }
@@ -725,7 +734,7 @@ pub fn build(b: *std.Build) void {
         "Run hot-reload dynamic library smoke test",
     );
     if (hot_reload) {
-        const hot_reload_tests = addModuleTest(b, exe.root_module);
+        const hot_reload_tests = addModuleTest(b, exe.root_module, use_llvm);
         hot_reload_tests.step.dependOn(compile_shaders);
         hot_reload_tests.rdynamic = true;
         const run_hot_reload_tests = b.addRunArtifact(hot_reload_tests);
@@ -951,8 +960,12 @@ fn linkWindowsSdl(
 fn addModuleTest(
     b: *std.Build,
     root_module: *std.Build.Module,
+    use_llvm: ?bool,
 ) *std.Build.Step.Compile {
-    const t = b.addTest(.{ .root_module = root_module });
+    const t = b.addTest(.{
+        .root_module = root_module,
+        .use_llvm = use_llvm,
+    });
     const is_darwin = t.rootModuleTarget().os.tag.isDarwin();
     t.dead_strip_dylibs = is_darwin;
     t.force_load_objc = is_darwin and t.dependsOnSystemLibrary("objc");
