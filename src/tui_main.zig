@@ -959,7 +959,7 @@ fn planGpuReadback(
     active: ActiveImageQuad,
     target_crop: ImageCellCrop,
     cell_px: termgfx.CellPixelSize,
-    protocol: termgfx.Protocol,
+    protocol: termgfx.ResolvedProtocol,
     pre_cropped_target: bool,
     stabilize_full_crop: bool,
     align_w4: bool,
@@ -1032,8 +1032,13 @@ fn tryWriteDirectKittyLocal(
     vaxis_kitty_direct: bool,
     payload: gpu.pass.TermReadbackPayload,
 ) ?termgfx.KittyTransferResult {
-    if (!vaxis_kitty_direct or target.protocol != .kitty) return null;
-    const eff = termgfx.resolveKittyTransfer(target, compress);
+    if (!vaxis_kitty_direct) return null;
+    const kitty_cfg = target.kittyConfig() orelse return null;
+    const eff = termgfx.resolveKittyTransfer(
+        kitty_cfg,
+        target.is_remote,
+        compress,
+    );
     switch (eff) {
         .shm, .temp_file => {},
         .auto => if (target.is_remote) return null,
@@ -1139,8 +1144,12 @@ fn wantsGpuRgb24Pack(
 ) bool {
     if (!is_axis_aligned) return false;
     return switch (target.protocol) {
-        .kitty => blk: {
-            const eff = termgfx.resolveKittyTransfer(target, compress);
+        .kitty => |kitty_cfg| blk: {
+            const eff = termgfx.resolveKittyTransfer(
+                kitty_cfg,
+                target.is_remote,
+                compress,
+            );
             const fits_vaxis = vaxis_kitty_direct and
                 dims.w <= std.math.maxInt(u16) and
                 dims.h <= std.math.maxInt(u16);
@@ -1163,7 +1172,11 @@ fn wantsGpuPngFilter(
     // On the GPU, Paeth is virtually the same speed as Sub while producing
     // 5-12% smaller PNGs, so use Paeth for all GPU-filtered PNGs.
     return switch (target.protocol) {
-        .kitty => switch (termgfx.resolveKittyTransfer(target, compress)) {
+        .kitty => |kitty_cfg| switch (termgfx.resolveKittyTransfer(
+            kitty_cfg,
+            target.is_remote,
+            compress,
+        )) {
             .direct => .paeth,
             .auto => if (target.is_remote) .paeth else null,
             .direct_rgba, .shm, .temp_file => null,
@@ -1564,6 +1577,10 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
         .kitty, .sixel, .iterm2 => true,
         .halfblocks => false,
     };
+    const kitty_in_place_reuse = if (target.kittyConfig()) |k|
+        k.in_place_reuse
+    else
+        false;
     var encoder: FrameEncoder(RenderKey) = .{
         .gpa = gpa,
         .io = io,
@@ -1845,6 +1862,8 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
             pres.needs_retransmit = false;
         }
         var image_changed = false;
+        var pending_reuse_transfer: ?termgfx.KittyTransferResult = null;
+        errdefer if (pending_reuse_transfer) |tr| tr.cleanup(io);
         var frame_work_start: ?std.Io.Timestamp = null;
         var frame_extra_host_ms: f64 = 0.0;
         var rendered_quality: Quality = .full;
@@ -1858,23 +1877,47 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                         frame_work_start = std.Io.Clock.awake.now(io);
                         frame_extra_host_ms = completed.gpu_pass_ms +
                             completed.encode_ms;
-                        try commitEncodedFrame(
-                            RenderKey,
-                            UiRenderKey,
-                            gpa,
-                            frame_alloc,
-                            io,
-                            &vx,
-                            tty.writer(),
-                            &pres,
-                            &completed,
-                        );
+                        var handled_reuse = false;
+                        if (kitty_in_place_reuse) {
+                            switch (completed.payload) {
+                                .vaxis_kitty_transfer => |*t| {
+                                    if (t.transfer) |tr| {
+                                        t.transfer = null;
+                                        pres.setKittyReuse(
+                                            gpa,
+                                            io,
+                                            &vx,
+                                            tty.writer(),
+                                            completed.crop,
+                                            completed.half_res,
+                                            completed.pixel_offset,
+                                        );
+                                        pending_reuse_transfer = tr;
+                                    }
+                                    handled_reuse = true;
+                                },
+                                .vaxis_kitty_pre_encoded, .post_render => {},
+                            }
+                        }
+                        if (!handled_reuse) {
+                            try commitEncodedFrame(
+                                RenderKey,
+                                UiRenderKey,
+                                gpa,
+                                frame_alloc,
+                                io,
+                                &vx,
+                                tty.writer(),
+                                &pres,
+                                &completed,
+                            );
+                            image_changed = true;
+                        }
                         last_term_encode_ms = completed.encode_ms;
                         pres.last_key = completed.key;
                         rendered_quality = completed.quality;
                         last_rendered_quality = completed.quality;
                         adaptive_quality.markRendered(completed.quality);
-                        image_changed = true;
                     }
                 } else if (encoder.hasCompleted()) {
                     fence.markDeferred();
@@ -1929,7 +1972,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                     },
                 };
                 const is_viewport_moving = adaptive_quality.isMoving();
-                const stabilize_motion_dims = target.protocol == .kitty and
+                const stabilize_motion_dims = target.kittyConfig() != null and
                     !target.is_remote and
                     (half_res or is_viewport_moving);
                 const target_crop = if (stabilize_motion_dims)
@@ -2087,48 +2130,82 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                             @max(0, direct_start.durationTo(direct_end)
                                 .nanoseconds),
                         )) / 1_000_000.0;
-                        var direct_frame: FrameEncoder(RenderKey).Frame = .{
-                            .payload = .{
-                                .vaxis_kitty_transfer = .{
-                                    .transfer = transfer,
-                                    .w = @intCast(transfer.dims.w),
-                                    .h = @intCast(transfer.dims.h),
-                                },
-                            },
-                            .crop = readback_plan.crop,
-                            .key = key,
-                            .quality = frame_quality,
-                            .half_res = half_res,
-                            .pixel_offset = readback_plan.pixel_offset,
-                            .generation = 0,
-                            .encode_ms = enc_ms,
-                            .gpu_pass_ms = term_res.timings.total_pass_ms,
-                        };
-                        if (!fence_busy and !image_changed) {
-                            defer direct_frame.deinit(gpa, io);
+                        if (!fence_busy and !image_changed and
+                            pending_reuse_transfer == null)
+                        {
                             if (encoder.hasWork()) {
                                 encoder.invalidate();
                             }
                             frame_work_start = gpu_start;
-                            try commitEncodedFrame(
-                                RenderKey,
-                                UiRenderKey,
-                                gpa,
-                                frame_alloc,
-                                io,
-                                &vx,
-                                tty.writer(),
-                                &pres,
-                                &direct_frame,
-                            );
+                            if (kitty_in_place_reuse) {
+                                pres.setKittyReuse(
+                                    gpa,
+                                    io,
+                                    &vx,
+                                    tty.writer(),
+                                    readback_plan.crop,
+                                    half_res,
+                                    readback_plan.pixel_offset,
+                                );
+                                pending_reuse_transfer = transfer;
+                            } else {
+                                var direct_frame: FrameEncoder(
+                                    RenderKey,
+                                ).Frame = .{
+                                    .payload = .{
+                                        .vaxis_kitty_transfer = .{
+                                            .transfer = transfer,
+                                            .w = @intCast(transfer.dims.w),
+                                            .h = @intCast(transfer.dims.h),
+                                        },
+                                    },
+                                    .crop = readback_plan.crop,
+                                    .key = key,
+                                    .quality = frame_quality,
+                                    .half_res = half_res,
+                                    .pixel_offset = readback_plan.pixel_offset,
+                                    .generation = 0,
+                                    .encode_ms = enc_ms,
+                                    .gpu_pass_ms = term_res.timings
+                                        .total_pass_ms,
+                                };
+                                defer direct_frame.deinit(gpa, io);
+                                try commitEncodedFrame(
+                                    RenderKey,
+                                    UiRenderKey,
+                                    gpa,
+                                    frame_alloc,
+                                    io,
+                                    &vx,
+                                    tty.writer(),
+                                    &pres,
+                                    &direct_frame,
+                                );
+                                image_changed = true;
+                            }
                             last_term_encode_ms = enc_ms;
                             pres.last_key = key;
                             rendered_quality = frame_quality;
                             last_rendered_quality = frame_quality;
                             adaptive_quality.markRendered(frame_quality);
-                            image_changed = true;
                         } else {
-                            encoder.publishCompleted(direct_frame);
+                            encoder.publishCompleted(.{
+                                .payload = .{
+                                    .vaxis_kitty_transfer = .{
+                                        .transfer = transfer,
+                                        .w = @intCast(transfer.dims.w),
+                                        .h = @intCast(transfer.dims.h),
+                                    },
+                                },
+                                .crop = readback_plan.crop,
+                                .key = key,
+                                .quality = frame_quality,
+                                .half_res = half_res,
+                                .pixel_offset = readback_plan.pixel_offset,
+                                .generation = 0,
+                                .encode_ms = enc_ms,
+                                .gpu_pass_ms = term_res.timings.total_pass_ms,
+                            });
                             fence.markDeferred();
                         }
                     } else {
@@ -2298,7 +2375,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                         vx.queueRefresh();
                     }
                 },
-                .none, .kitty_vaxis, .halfblocks => {},
+                .none, .kitty_vaxis, .kitty_reuse, .halfblocks => {},
             }
         } else if (prev_overlay_shape != .none and
             prev_overlay_shape != overlay_shape)
@@ -2332,7 +2409,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
             transport_allows_fuse and switch (pres.content) {
             .post_render => |pr| pr.kitty_fallback == null and
                 pr.payload.dirty and pr.payload.bytes.items.len > 0,
-            .none, .kitty_vaxis, .halfblocks => false,
+            .none, .kitty_vaxis, .kitty_reuse, .halfblocks => false,
         };
         if (wants_overlay_post_render and fence_busy) {
             fence.markDeferred();
@@ -2387,7 +2464,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                         }
                     }
                 },
-                .none, .post_render => {},
+                .none, .kitty_reuse, .post_render => {},
             };
 
             if (render_layout.infobarWindow(root_win)) |bar| {
@@ -2425,7 +2502,11 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                         pr.payload.markDelivered();
                         frame_presented = true;
                     },
-                    .none, .kitty_vaxis, .halfblocks => unreachable,
+                    .none,
+                    .kitty_vaxis,
+                    .kitty_reuse,
+                    .halfblocks,
+                    => unreachable,
                 }
             } else {
                 renderActiveOverlay(
@@ -2439,7 +2520,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                     transport_allows_fuse and switch (pres.content) {
                     .post_render => |pr| !overlay_open and
                         pr.payload.dirty and pr.payload.bytes.items.len > 0,
-                    .none, .kitty_vaxis, .halfblocks => false,
+                    .none, .kitty_vaxis, .kitty_reuse, .halfblocks => false,
                 };
                 if (fuse_post_render) {
                     var ui_buf: std.Io.Writer.Allocating = .init(frame_alloc);
@@ -2458,22 +2539,79 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                             pr.payload.markDelivered();
                             frame_presented = true;
                         },
-                        .none, .kitty_vaxis, .halfblocks => unreachable,
+                        .none,
+                        .kitty_vaxis,
+                        .kitty_reuse,
+                        .halfblocks,
+                        => unreachable,
                     }
-                } else {
-                    try vx.render(tty.writer());
-                    pres.flushPendingKittyFree(&vx, tty.writer());
-                    if (image_changed and active_quad != null) {
-                        switch (pres.content) {
-                            .kitty_vaxis, .halfblocks => {
-                                frame_presented = true;
-                            },
-                            .none, .post_render => {},
+                } else switch (pres.content) {
+                    .kitty_reuse => |kr| if (active_quad != null) {
+                        // Fuse vaxis UI cells (which emit `a=d` clearing Kitty
+                        // placements) with our `a=T` (new frame) or `a=p`
+                        // (UI-only redraw) inside one atomic BSU..ESU block so
+                        // the image never flashes under infobar/stats updates.
+                        var ui_buf: std.Io.Writer.Allocating = .init(
+                            frame_alloc,
+                        );
+                        defer ui_buf.deinit();
+                        try vx.render(&ui_buf.writer);
+                        const ui_written = ui_buf.written();
+                        const tr_opt = pending_reuse_transfer;
+                        pending_reuse_transfer = null;
+                        if (ui_written.len > 0 or tr_opt != null) {
+                            try tui.present.writeKittyReuseSync(
+                                io,
+                                tty.writer(),
+                                ui_written,
+                                render_layout.image_row,
+                                kr.crop,
+                                kr.half_res,
+                                kr.pixel_offset,
+                                tr_opt,
+                            );
+                            if (tr_opt != null) frame_presented = true;
                         }
-                    }
+                    } else {
+                        try vx.render(tty.writer());
+                    },
+                    .none, .kitty_vaxis, .halfblocks, .post_render => {
+                        try vx.render(tty.writer());
+                        pres.flushPendingKittyFree(&vx, tty.writer());
+                        if (image_changed and active_quad != null) {
+                            switch (pres.content) {
+                                .kitty_vaxis, .halfblocks => {
+                                    frame_presented = true;
+                                },
+                                .none, .kitty_reuse, .post_render => {},
+                            }
+                        }
+                    },
                 }
             }
             pres.last_ui_key = ui_key;
+        }
+
+        if (pending_reuse_transfer) |tr| {
+            pending_reuse_transfer = null;
+            switch (pres.content) {
+                .kitty_reuse => |kr| {
+                    try tui.present.writeKittyReuseSync(
+                        io,
+                        tty.writer(),
+                        "",
+                        render_layout.image_row,
+                        kr.crop,
+                        kr.half_res,
+                        kr.pixel_offset,
+                        tr,
+                    );
+                    frame_presented = true;
+                },
+                .none, .kitty_vaxis, .halfblocks, .post_render => {
+                    tr.cleanup(io);
+                },
+            }
         }
 
         switch (pres.content) {
@@ -2497,7 +2635,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                     }
                 }
             },
-            .none, .kitty_vaxis, .halfblocks => {},
+            .none, .kitty_vaxis, .kitty_reuse, .halfblocks => {},
         }
 
         if (frame_presented) {
@@ -2549,7 +2687,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
 
         // Lazily warm the RGB24 compute unpack pipeline after the first image
         // is presented so cold-start time-to-first-pixel is never blocked.
-        if (!unpack_warmed and image_changed) {
+        if (!unpack_warmed and (frame_presented or image_changed)) {
             unpack_warmed = true;
             app_state.unpack_compute_pipeline = renderer.ensureUnpackPipeline();
         }

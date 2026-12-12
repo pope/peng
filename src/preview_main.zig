@@ -125,7 +125,7 @@ pub fn main(init: std.process.Init) !void {
     };
 
     switch (target.protocol) {
-        .kitty => {
+        .kitty => |kitty_cfg| {
             const preview = renderSurfaceOrExit(
                 gpa,
                 io,
@@ -135,9 +135,9 @@ pub fn main(init: std.process.Init) !void {
             );
             defer preview.deinit();
 
-            switch (target.kitty_transfer) {
+            switch (kitty_cfg.transfer) {
                 .shm, .temp_file => {
-                    const res = (switch (target.kitty_transfer) {
+                    const res = (switch (kitty_cfg.transfer) {
                         .shm => writeSurfaceKittyShm(
                             io,
                             preview.surface,

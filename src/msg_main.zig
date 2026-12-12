@@ -503,8 +503,8 @@ fn writeTerminalPreview(
     };
 
     switch (target.protocol) {
-        .kitty => {
-            const use_direct = switch (target.kitty_transfer) {
+        .kitty => |kitty_cfg| {
+            const use_direct = switch (kitty_cfg.transfer) {
                 .auto => target.is_remote,
                 .temp_file => false,
                 .direct, .direct_rgba => true,

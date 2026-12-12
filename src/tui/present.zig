@@ -117,6 +117,19 @@ pub const KittyVaxisState = struct {
     pending_free_id: ?u32 = null,
 };
 
+/// High reserved Kitty image ID for in-place `a=T` replacement so it never
+/// collides with `vaxis.Vaxis.next_img_id` (which starts at `1`) or the
+/// post-render fallback ID (`1`).
+const kitty_reuse_image_id: u32 = 0x7fff_fffe;
+
+/// Active in-place Kitty image state (`i=kitty_reuse_image_id,p=1`) updated
+/// atomically via `a=T` without `vaxis` image-ID churn or full-grid redraws.
+pub const KittyReuseState = struct {
+    crop: ImageCellCrop,
+    half_res: bool = false,
+    pixel_offset: ?KittyPixelOffset = null,
+};
+
 /// Active post-render graphics state (Sixel, iTerm2, or Kitty fallback).
 pub const PostRenderState = struct {
     payload: CachedPostRenderPayload = .{},
@@ -129,6 +142,7 @@ pub const PostRenderState = struct {
 pub const PresentationContent = union(enum) {
     none,
     kitty_vaxis: KittyVaxisState,
+    kitty_reuse: KittyReuseState,
     halfblocks: CachedHalfblocks,
     post_render: PostRenderState,
 };
@@ -170,7 +184,7 @@ pub fn PresentationState(comptime Key: type, comptime UiKey: type) type {
                         kv.pending_free_id = null;
                     }
                 },
-                .none, .halfblocks, .post_render => {},
+                .none, .kitty_reuse, .halfblocks, .post_render => {},
             }
         }
 
@@ -190,6 +204,7 @@ pub fn PresentationState(comptime Key: type, comptime UiKey: type) type {
                     }
                     vx.freeImage(tty_writer, kv.image.id);
                 },
+                .kitty_reuse => emitKittyReuseDelete(tty_writer),
                 .halfblocks => |*hb| hb.deinit(gpa),
                 .post_render => |*pr| {
                     if (pr.kitty_fallback) |tr| {
@@ -218,7 +233,7 @@ pub fn PresentationState(comptime Key: type, comptime UiKey: type) type {
         pub fn hasActiveContent(self: *const Self) bool {
             return switch (self.content) {
                 .none => false,
-                .kitty_vaxis, .halfblocks, .post_render => true,
+                .kitty_vaxis, .kitty_reuse, .halfblocks, .post_render => true,
             };
         }
 
@@ -231,6 +246,7 @@ pub fn PresentationState(comptime Key: type, comptime UiKey: type) type {
                 .kitty_vaxis => |kv| .{
                     .kitty = .{ .id = kv.image.id, .crop = kv.crop },
                 },
+                .kitty_reuse => |kr| .{ .other = kr.crop },
                 .halfblocks => |hb| .{ .other = hb.crop },
                 .post_render => |pr| .{ .other = pr.crop },
             };
@@ -250,7 +266,7 @@ pub fn PresentationState(comptime Key: type, comptime UiKey: type) type {
                         pr.payload.dirty = true;
                     }
                 },
-                .none, .kitty_vaxis, .halfblocks => {},
+                .none, .kitty_vaxis, .kitty_reuse, .halfblocks => {},
             }
         }
 
@@ -265,7 +281,7 @@ pub fn PresentationState(comptime Key: type, comptime UiKey: type) type {
         ) *CachedHalfblocks {
             switch (self.content) {
                 .halfblocks => |*hb| return hb,
-                .none, .kitty_vaxis, .post_render => {
+                .none, .kitty_vaxis, .kitty_reuse, .post_render => {
                     self.clearContent(gpa, io, vx, tty_writer);
                     self.content = .{ .halfblocks = .{} };
                     return &self.content.halfblocks;
@@ -304,7 +320,7 @@ pub fn PresentationState(comptime Key: type, comptime UiKey: type) type {
                     pr.payload.clear(io);
                     return &pr.payload;
                 },
-                .none, .kitty_vaxis, .halfblocks => {
+                .none, .kitty_vaxis, .kitty_reuse, .halfblocks => {
                     self.clearContent(gpa, io, vx, tty_writer);
                     self.content = .{
                         .post_render = .{
@@ -346,11 +362,42 @@ pub fn PresentationState(comptime Key: type, comptime UiKey: type) type {
                     kv.half_res = half_res;
                     kv.pixel_offset = pixel_offset;
                 },
-                .none, .halfblocks, .post_render => {
+                .none, .kitty_reuse, .halfblocks, .post_render => {
                     self.clearContent(gpa, io, vx, tty_writer);
                     self.content = .{
                         .kitty_vaxis = .{
                             .image = new_img,
+                            .crop = crop,
+                            .half_res = half_res,
+                            .pixel_offset = pixel_offset,
+                        },
+                    };
+                },
+            }
+        }
+
+        /// Records an active in-place Kitty (`i=kitty_reuse_image_id,p=1`)
+        /// placement, clearing any non-reuse presentation state first.
+        pub fn setKittyReuse(
+            self: *Self,
+            gpa: std.mem.Allocator,
+            io: std.Io,
+            vx: *vaxis.Vaxis,
+            tty_writer: *std.Io.Writer,
+            crop: ImageCellCrop,
+            half_res: bool,
+            pixel_offset: ?KittyPixelOffset,
+        ) void {
+            switch (self.content) {
+                .kitty_reuse => |*kr| {
+                    kr.crop = crop;
+                    kr.half_res = half_res;
+                    kr.pixel_offset = pixel_offset;
+                },
+                .none, .kitty_vaxis, .halfblocks, .post_render => {
+                    self.clearContent(gpa, io, vx, tty_writer);
+                    self.content = .{
+                        .kitty_reuse = .{
                             .crop = crop,
                             .half_res = half_res,
                             .pixel_offset = pixel_offset,
@@ -424,6 +471,133 @@ pub fn writePostRenderSync(
     try tty_writer.writeAll(sync_reset);
     sync_open = false;
     try tty_writer.flush();
+}
+
+/// Emits optional `ui_bytes` followed by a single atomic in-place Kitty
+/// Graphics Protocol `a=T` (when `transfer_opt` is non-null) or `a=p`
+/// re-placement (`i=kitty_reuse_image_id,p=1,z=-1073741825,C=1,q=2`) inside
+/// Synchronized Output (`BSU`..`ESU`), cleaning up the OS transfer object on
+/// failure.
+pub fn writeKittyReuseSync(
+    io: std.Io,
+    tty_writer: *std.Io.Writer,
+    ui_bytes: []const u8,
+    image_row: u16,
+    crop: ImageCellCrop,
+    half_res: bool,
+    pixel_offset: ?KittyPixelOffset,
+    transfer_opt: ?KittyTransferResult,
+) !void {
+    errdefer if (transfer_opt) |tr| tr.cleanup(io);
+    const row_1based: u32 = @as(u32, image_row) + @as(u32, crop.row_off) + 1;
+    const col_1based: u32 = @as(u32, crop.col_off) + 1;
+
+    // Validate and encode transfer metadata before opening Synchronized Output
+    // so validation errors never flush a partial `BSU..ESU` block to the TTY.
+    var b64_buf: [512]u8 = undefined;
+    var b64_slice: []const u8 = "";
+    var fmt_num: u8 = 0;
+    var medium_ch: u8 = 0;
+    if (transfer_opt) |transfer| {
+        const name = transfer.name();
+        if (name.len == 0) return error.EmptyPayload;
+        if (std.base64.standard.Encoder.calcSize(name.len) > b64_buf.len) {
+            return error.PathTooLong;
+        }
+        b64_slice = std.base64.standard.Encoder.encode(&b64_buf, name);
+        fmt_num = switch (transfer.format) {
+            .rgb => 24,
+            .rgba => 32,
+        };
+        medium_ch = switch (transfer.kind) {
+            .shared_memory => 's',
+            .temp_file => 't',
+        };
+    }
+
+    var opt_buf: [64]u8 = undefined;
+    var opt_len: usize = 0;
+    if (pixel_offset) |off| {
+        if (off.x > 0) {
+            const s = std.mem.print(
+                opt_buf[opt_len..],
+                ",X={d}",
+                .{off.x},
+            ) catch unreachable;
+            opt_len += s.len;
+        }
+        if (off.y > 0) {
+            const s = std.mem.print(
+                opt_buf[opt_len..],
+                ",Y={d}",
+                .{off.y},
+            ) catch unreachable;
+            opt_len += s.len;
+        }
+    }
+    if (half_res) {
+        const s = std.mem.print(
+            opt_buf[opt_len..],
+            ",c={d},r={d}",
+            .{ crop.cols, crop.rows },
+        ) catch unreachable;
+        opt_len += s.len;
+    }
+
+    const sync_set = vaxis.ctlseqs.sync_set;
+    const sync_reset = vaxis.ctlseqs.sync_reset;
+    const ui_body = stripSyncWrapper(ui_bytes);
+    var sync_open = false;
+    errdefer if (sync_open) {
+        tty_writer.writeAll(sync_reset) catch {};
+        tty_writer.flush() catch {};
+    };
+    sync_open = true;
+    try tty_writer.writeAll(sync_set);
+    if (ui_body.len > 0) {
+        try tty_writer.writeAll(ui_body);
+    }
+    if (transfer_opt) |transfer| {
+        try tty_writer.print(
+            "\x1b7\x1b[{d};{d}H\x1b_Ga=T,f={d},s={d},v={d}," ++
+                "i={d},p=1,z=-1073741825,C=1{s},t={c},q=2;{s}\x1b\\\x1b8",
+            .{
+                row_1based,
+                col_1based,
+                fmt_num,
+                transfer.dims.w,
+                transfer.dims.h,
+                kitty_reuse_image_id,
+                opt_buf[0..opt_len],
+                medium_ch,
+                b64_slice,
+            },
+        );
+    } else {
+        try tty_writer.print(
+            "\x1b7\x1b[{d};{d}H\x1b_Ga=p," ++
+                "i={d},p=1,z=-1073741825,C=1{s},q=2\x1b\\\x1b8",
+            .{
+                row_1based,
+                col_1based,
+                kitty_reuse_image_id,
+                opt_buf[0..opt_len],
+            },
+        );
+    }
+    try tty_writer.writeAll(sync_reset);
+    sync_open = false;
+    try tty_writer.flush();
+}
+
+/// Deletes both the placement and stored pixel data (`d=I`) for the reserved
+/// in-place Kitty image ID so nothing leaks in terminal memory on clear/exit.
+fn emitKittyReuseDelete(tty_writer: *std.Io.Writer) void {
+    tty_writer.print(
+        "\x1b_Ga=d,d=I,i={d},q=2\x1b\\",
+        .{kitty_reuse_image_id},
+    ) catch {};
+    tty_writer.flush() catch {};
 }
 
 /// Emits a Kitty delete-image (`a=d,d=i,i=1,q=2`) escape sequence for the
@@ -588,4 +762,81 @@ test "writePostRenderSync wraps pre-UI, cursor-positioned payload, and modal" {
         "POST" ++
         vaxis.ctlseqs.sync_reset;
     try std.testing.expectEqualStrings(expected, aw.written());
+}
+
+test "writeKittyReuseSync fuses UI bytes with a=T transmit and a=p re-place" {
+    const gpa = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const crop: ImageCellCrop = .{
+        .col_off = 2,
+        .row_off = 1,
+        .cols = 10,
+        .rows = 5,
+        .px = .{ .w = 100, .h = 100 },
+    };
+
+    var tr: KittyTransferResult = .{
+        .kind = .shared_memory,
+        .format = .rgb,
+        .dims = .{ .w = 40, .h = 20 },
+    };
+    const shm_name = "/peng-1";
+    @memcpy(tr.name_buf[0..shm_name.len], shm_name);
+    tr.name_len = shm_name.len;
+
+    // Image-only a=T with half_res + pixel_offset.
+    var aw1 = std.Io.Writer.Allocating.init(gpa);
+    defer aw1.deinit();
+    try writeKittyReuseSync(
+        io,
+        &aw1.writer,
+        "",
+        1,
+        crop,
+        true,
+        .{ .x = 3, .y = 4 },
+        tr,
+    );
+    const exp1 = vaxis.ctlseqs.sync_set ++
+        "\x1b7\x1b[3;3H\x1b_Ga=T,f=24,s=40,v=20," ++
+        "i=2147483646,p=1,z=-1073741825,C=1,X=3,Y=4,c=10,r=5,t=s,q=2;" ++
+        "L3BlbmctMQ==\x1b\\\x1b8" ++
+        vaxis.ctlseqs.sync_reset;
+    try std.testing.expectEqualStrings(exp1, aw1.written());
+
+    // UI-only fused a=p strips nested BSU..ESU from ui_bytes.
+    var aw2 = std.Io.Writer.Allocating.init(gpa);
+    defer aw2.deinit();
+    const ui = vaxis.ctlseqs.sync_set ++ "UI" ++ vaxis.ctlseqs.sync_reset;
+    try writeKittyReuseSync(io, &aw2.writer, ui, 0, crop, false, null, null);
+    const exp2 = vaxis.ctlseqs.sync_set ++
+        "UI" ++
+        "\x1b7\x1b[2;3H\x1b_Ga=p,i=2147483646,p=1,z=-1073741825,C=1,q=2" ++
+        "\x1b\\\x1b8" ++
+        vaxis.ctlseqs.sync_reset;
+    try std.testing.expectEqualStrings(exp2, aw2.written());
+
+    // Empty transfer name fails before emitting any BSU/UI bytes.
+    var empty_tr: KittyTransferResult = .{
+        .kind = .shared_memory,
+        .format = .rgb,
+        .dims = .{ .w = 40, .h = 20 },
+    };
+    empty_tr.name_len = 0;
+    var aw3 = std.Io.Writer.Allocating.init(gpa);
+    defer aw3.deinit();
+    try std.testing.expectError(
+        error.EmptyPayload,
+        writeKittyReuseSync(
+            io,
+            &aw3.writer,
+            ui,
+            0,
+            crop,
+            false,
+            null,
+            empty_tr,
+        ),
+    );
+    try std.testing.expectEqual(@as(usize, 0), aw3.written().len);
 }

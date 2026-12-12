@@ -543,9 +543,10 @@ fn encodeJobOffThread(
 
     const payload: EncodedPayload = switch (job.target.protocol) {
         .halfblocks => unreachable,
-        .kitty => blk: {
+        .kitty => |kitty_cfg| blk: {
             const eff_transfer = termgfx.resolveKittyTransfer(
-                job.target,
+                kitty_cfg,
+                job.target.is_remote,
                 job.compress,
             );
             if (job.vaxis_kitty_direct and
@@ -1335,10 +1336,9 @@ test "FrameEncoder encodes Kitty direct PNG, notifies, and recycles staging" {
         .quality = .full,
         .half_res = false,
         .target = .{
-            .protocol = .kitty,
+            .protocol = .{ .kitty = .{ .transfer = .direct } },
             .transport = .direct,
             .is_remote = true,
-            .kitty_transfer = .direct,
         },
         .compress = .auto,
         .vaxis_kitty_direct = true,
@@ -1437,10 +1437,9 @@ test "encodeJobOffThread handles RGB24 direct_rgba and temp_file transfers" {
         .quality = .full,
         .half_res = false,
         .target = .{
-            .protocol = .kitty,
+            .protocol = .{ .kitty = .{ .transfer = .direct_rgba } },
             .transport = .direct,
             .is_remote = false,
-            .kitty_transfer = .direct_rgba,
         },
         .compress = .never,
         .vaxis_kitty_direct = true,
@@ -1486,10 +1485,9 @@ test "encodeJobOffThread handles RGB24 direct_rgba and temp_file transfers" {
         .quality = .full,
         .half_res = false,
         .target = .{
-            .protocol = .kitty,
+            .protocol = .{ .kitty = .{ .transfer = .temp_file } },
             .transport = .direct,
             .is_remote = false,
-            .kitty_transfer = .temp_file,
         },
         .compress = .never,
         .vaxis_kitty_direct = true,

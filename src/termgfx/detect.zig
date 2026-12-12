@@ -142,14 +142,38 @@ pub const CompressionMode = enum {
     }
 };
 
-/// Resolved terminal graphics backend, transport framing mode, Kitty transfer
-/// medium preference, and whether the session is running over SSH
-/// (`is_remote`).
+/// Kitty-specific transfer medium and in-place placement reuse configuration,
+/// carried only on `ResolvedProtocol.kitty`.
+pub const KittyConfig = struct {
+    transfer: KittyTransferMode = .auto,
+    in_place_reuse: bool = false,
+};
+
+/// Protocol-tagged configuration inside `ResolvedTarget` so Kitty-only
+/// fields (`transfer`, `in_place_reuse`) are unrepresentable on non-Kitty
+/// targets.
+pub const ResolvedProtocol = union(Protocol) {
+    kitty: KittyConfig,
+    sixel,
+    iterm2,
+    halfblocks,
+};
+
+/// Resolved terminal graphics backend, transport framing mode, and whether the
+/// session is running over SSH (`is_remote`).
 pub const ResolvedTarget = struct {
-    protocol: Protocol,
+    protocol: ResolvedProtocol,
     transport: TransportMode = .direct,
-    kitty_transfer: KittyTransferMode = .auto,
     is_remote: bool = false,
+
+    /// Returns the Kitty-specific config when `protocol` is `.kitty`, or
+    /// `null` for non-Kitty protocols.
+    pub fn kittyConfig(self: ResolvedTarget) ?KittyConfig {
+        return switch (self.protocol) {
+            .kitty => |k| k,
+            .sixel, .iterm2, .halfblocks => null,
+        };
+    }
 
     /// Reconciles an `.auto`-detected `.direct` Kitty target with a runtime
     /// Kitty graphics capability probe (`has_kitty`). Downgrades unsupported
@@ -178,7 +202,7 @@ pub const ResolvedTarget = struct {
         }
         var next = self;
         next.protocol = switch (self.protocol) {
-            .kitty => if (has_kitty) .kitty else .halfblocks,
+            .kitty => |k| if (has_kitty) .{ .kitty = k } else .halfblocks,
             .sixel => .sixel,
             .iterm2 => .iterm2,
             .halfblocks => .halfblocks,
@@ -190,11 +214,11 @@ pub const ResolvedTarget = struct {
     /// medium cannot be used in this environment (e.g. `kitty-shm` on Windows,
     /// or local `kitty-shm`/`kitty-temp` over SSH), or `null` when valid.
     pub fn unsupportedKittyReason(self: ResolvedTarget) ?[]const u8 {
-        switch (self.protocol) {
-            .kitty => {},
+        const k = switch (self.protocol) {
+            .kitty => |cfg| cfg,
             .sixel, .iterm2, .halfblocks => return null,
-        }
-        return switch (self.kitty_transfer) {
+        };
+        return switch (k.transfer) {
             .auto, .direct, .direct_rgba => null,
             .shm => if (comptime builtin.os.tag == .windows)
                 "Kitty shared memory (kitty-shm) is not supported on Windows."
@@ -351,14 +375,14 @@ pub const ProtocolMode = enum {
         return null;
     }
 
-    /// Resolves this mode into a concrete `ResolvedTarget` (protocol,
-    /// `TransportMode`, and `KittyTransferMode`) using `environ_map`.
+    /// Resolves this mode into a concrete `ResolvedTarget` (`ResolvedProtocol`,
+    /// `TransportMode`, and `is_remote`) using `environ_map`.
     pub fn resolve(
         self: ProtocolMode,
         environ_map: *const std.process.Environ.Map,
     ) ResolvedTarget {
         const env = terminalEnvFromEnviron(environ_map);
-        const protocol: Protocol = switch (self) {
+        const proto_tag: Protocol = switch (self) {
             .auto => detectProtocol(env),
             .kitty,
             .kitty_shm,
@@ -377,11 +401,32 @@ pub const ProtocolMode = enum {
             .kitty_direct => .direct,
             .kitty_rgba => .direct_rgba,
         };
+        const transport = resolveTransport(env, proto_tag);
+        const is_remote = isRemoteSession(env);
+        // Overwriting a fixed reserved slot avoids `vaxis` ID churn and slashes
+        // CPU on `fterm` (-20%) and Ghostty (-44% GPU submits), whereas keeping
+        // a single ID alive on Kitty triggers 2.8x `DiskCacheWrite` churn.
+        const is_direct_transport = switch (transport) {
+            .direct => true,
+            .tmux_passthrough, .tmux_unicode_placeholders => false,
+        };
+        const protocol: ResolvedProtocol = switch (proto_tag) {
+            .kitty => .{
+                .kitty = .{
+                    .transfer = kitty_transfer,
+                    .in_place_reuse = is_direct_transport and
+                        !is_remote and
+                        !isKittyTerminal(env),
+                },
+            },
+            .sixel => .sixel,
+            .iterm2 => .iterm2,
+            .halfblocks => .halfblocks,
+        };
         return .{
             .protocol = protocol,
-            .transport = resolveTransport(env, protocol),
-            .kitty_transfer = kitty_transfer,
-            .is_remote = isRemoteSession(env),
+            .transport = transport,
+            .is_remote = is_remote,
         };
     }
 };
@@ -435,6 +480,22 @@ fn isRemoteSession(env: TerminalEnv) bool {
     return isNonEmpty(env.ssh_connection) or
         isNonEmpty(env.ssh_tty) or
         isNonEmpty(env.ssh_client);
+}
+
+fn isKittyTerminal(env: TerminalEnv) bool {
+    if (env.term) |term| {
+        if (std.mem.eql(u8, term, "xterm-kitty")) return true;
+        if (std.mem.eql(u8, term, "xterm-ghostty")) return false;
+    }
+    if (env.term_program) |tp| {
+        if (std.ascii.eqlIgnoreCase(tp, "kitty")) return true;
+        if (std.ascii.eqlIgnoreCase(tp, "ghostty") or
+            std.ascii.eqlIgnoreCase(tp, "fterm"))
+        {
+            return false;
+        }
+    }
+    return isNonEmpty(env.kitty_window_id);
 }
 
 /// Resolves the `TransportMode` for `protocol` in `env`:
@@ -719,23 +780,23 @@ test "ProtocolMode.parse handles valid and invalid names" {
     defer env.deinit();
     try std.testing.expectEqual(
         KittyTransferMode.shm,
-        ProtocolMode.kitty_shm.resolve(&env).kitty_transfer,
+        ProtocolMode.kitty_shm.resolve(&env).kittyConfig().?.transfer,
     );
     try std.testing.expectEqual(
         KittyTransferMode.temp_file,
-        ProtocolMode.kitty_temp.resolve(&env).kitty_transfer,
+        ProtocolMode.kitty_temp.resolve(&env).kittyConfig().?.transfer,
     );
     try std.testing.expectEqual(
         KittyTransferMode.direct,
-        ProtocolMode.kitty_direct.resolve(&env).kitty_transfer,
+        ProtocolMode.kitty_direct.resolve(&env).kittyConfig().?.transfer,
     );
     try std.testing.expectEqual(
         KittyTransferMode.direct_rgba,
-        ProtocolMode.kitty_rgba.resolve(&env).kitty_transfer,
+        ProtocolMode.kitty_rgba.resolve(&env).kittyConfig().?.transfer,
     );
     try std.testing.expectEqual(
         KittyTransferMode.auto,
-        ProtocolMode.kitty.resolve(&env).kitty_transfer,
+        ProtocolMode.kitty.resolve(&env).kittyConfig().?.transfer,
     );
     try std.testing.expectEqualStrings(
         protocol_modes_string,
@@ -813,9 +874,11 @@ test "PreviewSize combines pixels/cells and resolves pixel dims" {
         def.resolveMaxPixels(null),
     );
     try std.testing.expect(!def.needsCellPixelSize(null));
-    try std.testing.expect(!def.needsCellPixelSize(.{ .protocol = .kitty }));
+    try std.testing.expect(!def.needsCellPixelSize(.{
+        .protocol = .{ .kitty = .{} },
+    }));
     try std.testing.expect(def.needsCellPixelSize(.{
-        .protocol = .kitty,
+        .protocol = .{ .kitty = .{} },
         .transport = .tmux_unicode_placeholders,
     }));
     try std.testing.expect(def.needsCellPixelSize(.{
@@ -858,7 +921,7 @@ test "PreviewSize combines pixels/cells and resolves pixel dims" {
         .protocol = .iterm2,
     }));
     try std.testing.expect(!both_a.needsCellPixelSize(.{
-        .protocol = .kitty,
+        .protocol = .{ .kitty = .{} },
         .transport = .tmux_passthrough,
     }));
     // Repeated flags overwrite their own axis while preserving the other.
@@ -916,46 +979,56 @@ test "detectProtocol routes WT_SESSION to sixel without overriding explicit" {
 }
 
 test "ResolvedTarget.reconcileKittyCapability respects mode and transport" {
-    const direct_kitty: ResolvedTarget = .{ .protocol = .kitty };
+    const direct_kitty: ResolvedTarget = .{
+        .protocol = .{ .kitty = .{} },
+    };
     try std.testing.expectEqual(
         Protocol.kitty,
-        direct_kitty.reconcileKittyCapability(.auto, true).protocol,
+        std.meta.activeTag(
+            direct_kitty.reconcileKittyCapability(.auto, true).protocol,
+        ),
     );
     try std.testing.expectEqual(
         Protocol.halfblocks,
-        direct_kitty.reconcileKittyCapability(.auto, false).protocol,
+        std.meta.activeTag(
+            direct_kitty.reconcileKittyCapability(.auto, false).protocol,
+        ),
     );
     // Explicit --protocol kitty and tmux transports are never downgraded.
     try std.testing.expectEqual(
         Protocol.kitty,
-        direct_kitty.reconcileKittyCapability(.kitty, false).protocol,
+        std.meta.activeTag(
+            direct_kitty.reconcileKittyCapability(.kitty, false).protocol,
+        ),
     );
     const tmux_kitty: ResolvedTarget = .{
-        .protocol = .kitty,
+        .protocol = .{ .kitty = .{} },
         .transport = .tmux_unicode_placeholders,
     };
     try std.testing.expectEqual(
         Protocol.kitty,
-        tmux_kitty.reconcileKittyCapability(.auto, false).protocol,
+        std.meta.activeTag(
+            tmux_kitty.reconcileKittyCapability(.auto, false).protocol,
+        ),
     );
     // Non-Kitty protocols are preserved regardless of has_kitty.
     try std.testing.expectEqual(
         Protocol.sixel,
-        (ResolvedTarget{ .protocol = .sixel })
+        std.meta.activeTag((ResolvedTarget{ .protocol = .sixel })
             .reconcileKittyCapability(.auto, false)
-            .protocol,
+            .protocol),
     );
     try std.testing.expectEqual(
         Protocol.iterm2,
-        (ResolvedTarget{ .protocol = .iterm2 })
+        std.meta.activeTag((ResolvedTarget{ .protocol = .iterm2 })
             .reconcileKittyCapability(.auto, true)
-            .protocol,
+            .protocol),
     );
     try std.testing.expectEqual(
         Protocol.halfblocks,
-        (ResolvedTarget{ .protocol = .halfblocks })
+        std.meta.activeTag((ResolvedTarget{ .protocol = .halfblocks })
             .reconcileKittyCapability(.auto, true)
-            .protocol,
+            .protocol),
     );
 }
 
@@ -985,22 +1058,23 @@ test "CompressionMode parses case-insensitively and resolves remote flag" {
     try std.testing.expect(!CompressionMode.never.isCompressed(true));
 }
 
-/// Resolves the effective `KittyTransferMode` from `target` and `compress`
-/// overrides (mapping `.always` -> `.direct` PNG and remote `.never` ->
-/// `.direct_rgba` raw pixels).
+/// Resolves the effective `KittyTransferMode` from `kitty`, `is_remote`, and
+/// `compress` overrides (mapping `.always` -> `.direct` PNG and remote
+/// `.never` -> `.direct_rgba` raw pixels).
 pub fn resolveKittyTransfer(
-    target: ResolvedTarget,
+    kitty: KittyConfig,
+    is_remote: bool,
     compress: CompressionMode,
 ) KittyTransferMode {
-    return switch (target.kitty_transfer) {
-        .shm, .temp_file => target.kitty_transfer,
+    return switch (kitty.transfer) {
+        .shm, .temp_file => kitty.transfer,
         .auto => switch (compress) {
             .auto => .auto,
             .always => .direct,
-            .never => if (target.is_remote) .direct_rgba else .auto,
+            .never => if (is_remote) .direct_rgba else .auto,
         },
         .direct, .direct_rgba => switch (compress) {
-            .auto => target.kitty_transfer,
+            .auto => kitty.transfer,
             .always => .direct,
             .never => .direct_rgba,
         },
@@ -1015,7 +1089,11 @@ pub fn protocolDisplayLabel(
 ) []const u8 {
     const compressed = compress.isCompressed(target.is_remote);
     return switch (target.protocol) {
-        .kitty => switch (resolveKittyTransfer(target, compress)) {
+        .kitty => |k| switch (resolveKittyTransfer(
+            k,
+            target.is_remote,
+            compress,
+        )) {
             .shm => "Kitty (shm)",
             .temp_file => "Kitty (temp)",
             .direct => "Kitty (PNG Paeth)",
@@ -1043,22 +1121,36 @@ pub fn protocolDisplayLabel(
 }
 
 test "resolveKittyTransfer and protocolDisplayLabel reflect remote & compress" {
-    const local_kitty: ResolvedTarget = .{ .protocol = .kitty };
+    const local_kitty: ResolvedTarget = .{
+        .protocol = .{ .kitty = .{} },
+    };
     const ssh_kitty: ResolvedTarget = .{
-        .protocol = .kitty,
+        .protocol = .{ .kitty = .{} },
         .is_remote = true,
     };
     try std.testing.expectEqual(
         KittyTransferMode.auto,
-        resolveKittyTransfer(local_kitty, .auto),
+        resolveKittyTransfer(
+            local_kitty.kittyConfig().?,
+            local_kitty.is_remote,
+            .auto,
+        ),
     );
     try std.testing.expectEqual(
         KittyTransferMode.direct,
-        resolveKittyTransfer(local_kitty, .always),
+        resolveKittyTransfer(
+            local_kitty.kittyConfig().?,
+            local_kitty.is_remote,
+            .always,
+        ),
     );
     try std.testing.expectEqual(
         KittyTransferMode.direct_rgba,
-        resolveKittyTransfer(ssh_kitty, .never),
+        resolveKittyTransfer(
+            ssh_kitty.kittyConfig().?,
+            ssh_kitty.is_remote,
+            .never,
+        ),
     );
     try std.testing.expectEqualStrings(
         "Kitty (SSH PNG Paeth)",
@@ -1074,5 +1166,69 @@ test "resolveKittyTransfer and protocolDisplayLabel reflect remote & compress" {
             .{ .protocol = .iterm2, .is_remote = true },
             .auto,
         ),
+    );
+}
+
+test "KittyConfig.in_place_reuse enables on non-Kitty local terminals only" {
+    const gpa = std.testing.allocator;
+
+    // Ghostty (local direct) enables in-place reuse.
+    var ghostty_env: std.process.Environ.Map = .init(gpa);
+    defer ghostty_env.deinit();
+    try ghostty_env.put("TERM", "xterm-ghostty");
+    const ghostty_target = ProtocolMode.auto.resolve(&ghostty_env);
+    try std.testing.expect(ghostty_target.kittyConfig().?.in_place_reuse);
+
+    // Generic/fterm local Kitty enables in-place reuse, and drops KittyConfig
+    // entirely when runtime capability probe downgrades to halfblocks.
+    var fterm_env: std.process.Environ.Map = .init(gpa);
+    defer fterm_env.deinit();
+    try fterm_env.put("TERM_PROGRAM", "fterm");
+    const fterm_target = ProtocolMode.auto.resolve(&fterm_env);
+    try std.testing.expect(fterm_target.kittyConfig().?.in_place_reuse);
+    const downgraded = fterm_target.reconcileKittyCapability(.auto, false);
+    try std.testing.expectEqual(
+        Protocol.halfblocks,
+        std.meta.activeTag(downgraded.protocol),
+    );
+    try std.testing.expect(downgraded.kittyConfig() == null);
+
+    // Kitty itself disables in-place reuse (avoids DiskCacheWrite churn),
+    // even when launched from Ghostty (inherited TERM_PROGRAM=ghostty).
+    var kitty_env: std.process.Environ.Map = .init(gpa);
+    defer kitty_env.deinit();
+    try kitty_env.put("KITTY_WINDOW_ID", "1");
+    try kitty_env.put("TERM", "xterm-kitty");
+    try kitty_env.put("TERM_PROGRAM", "ghostty");
+    try std.testing.expect(
+        !ProtocolMode.auto.resolve(&kitty_env).kittyConfig().?.in_place_reuse,
+    );
+    try std.testing.expect(
+        !ProtocolMode.kitty_shm.resolve(&kitty_env)
+            .kittyConfig().?.in_place_reuse,
+    );
+
+    // Ghostty/fterm launched from inside Kitty (inherited KITTY_WINDOW_ID)
+    // still enable in-place reuse.
+    try ghostty_env.put("KITTY_WINDOW_ID", "1");
+    try std.testing.expect(
+        ProtocolMode.auto.resolve(&ghostty_env).kittyConfig().?.in_place_reuse,
+    );
+    try fterm_env.put("KITTY_WINDOW_ID", "1");
+    try std.testing.expect(
+        ProtocolMode.auto.resolve(&fterm_env).kittyConfig().?.in_place_reuse,
+    );
+
+    // SSH and tmux disable in-place reuse.
+    try ghostty_env.put("SSH_TTY", "/dev/pts/1");
+    try std.testing.expect(
+        !ProtocolMode.auto.resolve(&ghostty_env).kittyConfig().?.in_place_reuse,
+    );
+    var tmux_env: std.process.Environ.Map = .init(gpa);
+    defer tmux_env.deinit();
+    try tmux_env.put("TERM", "xterm-ghostty");
+    try tmux_env.put("TMUX", "/tmp/tmux-1000/default,1,0");
+    try std.testing.expect(
+        !ProtocolMode.auto.resolve(&tmux_env).kittyConfig().?.in_place_reuse,
     );
 }

@@ -323,7 +323,6 @@ test "PresentFence.initForTarget disables local Sixel and enables others" {
     const local_sixel = PresentFence.initForTarget(.{
         .protocol = .sixel,
         .transport = .direct,
-        .kitty_transfer = .auto,
         .is_remote = false,
     });
     try std.testing.expectEqual(PresentFence.State.disabled, local_sixel.state);
@@ -332,7 +331,6 @@ test "PresentFence.initForTarget disables local Sixel and enables others" {
     const remote_sixel = PresentFence.initForTarget(.{
         .protocol = .sixel,
         .transport = .direct,
-        .kitty_transfer = .auto,
         .is_remote = true,
     });
     try std.testing.expectEqual(PresentFence.State.idle, remote_sixel.state);
@@ -342,9 +340,8 @@ test "PresentFence.initForTarget disables local Sixel and enables others" {
     );
 
     const local_kitty = PresentFence.initForTarget(.{
-        .protocol = .kitty,
+        .protocol = .{ .kitty = .{} },
         .transport = .direct,
-        .kitty_transfer = .auto,
         .is_remote = false,
     });
     try std.testing.expectEqual(PresentFence.State.idle, local_kitty.state);
