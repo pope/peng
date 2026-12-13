@@ -915,19 +915,21 @@ pub const ImageCache = struct {
 
     pub const DEFAULT_MAX_VRAM_BYTES: usize = 1024 * 1024 * 1024;
 
+    fn entryVramBytes(entry: CacheEntry) usize {
+        return switch (entry.resident.asset) {
+            .loaded_gpu => |gpu| gpu.ingest.memory_size_bytes,
+            .promoting_gpu => |promo| promo.active.ingest.memory_size_bytes,
+            .none, .failed, .loaded_cpu => 0,
+        };
+    }
+
     /// Computes the total VRAM consumption in bytes across all active GPU
     /// textures (`.loaded_gpu` and `.promoting_gpu`) in the cache.
     pub fn getTotalVramBytes(self: *const ImageCache) usize {
         var total: usize = 0;
         const entries = self.slots.items(.entry);
         for (entries) |entry| {
-            switch (entry.resident.asset) {
-                .loaded_gpu => |gpu| total += gpu.ingest.memory_size_bytes,
-                .promoting_gpu => |promo| {
-                    total += promo.active.ingest.memory_size_bytes;
-                },
-                .none, .failed, .loaded_cpu => {},
-            }
+            total += entryVramBytes(entry);
         }
         return total;
     }
@@ -973,7 +975,8 @@ pub const ImageCache = struct {
             self.max_prefetch_dist = 2;
         }
 
-        while (self.getTotalVramBytes() > max_bytes) {
+        var total_vram = self.getTotalVramBytes();
+        while (total_vram > max_bytes) {
             const entries = self.slots.items(.entry);
             const keys = self.slots.items(.key);
 
@@ -1018,12 +1021,14 @@ pub const ImageCache = struct {
             }
 
             if (distant_victim) |v_i| {
+                total_vram -|= entryVramBytes(entries[v_i]);
                 self.removeAndDeinit(v_i, gpu_device);
             } else if (neighbor_victim) |v_i| {
                 self.max_prefetch_dist = @min(
                     self.max_prefetch_dist,
                     max_neighbor_dist -| 1,
                 );
+                total_vram -|= entryVramBytes(entries[v_i]);
                 self.removeAndDeinit(v_i, gpu_device);
             } else {
                 self.max_prefetch_dist = 0;

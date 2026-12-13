@@ -193,25 +193,20 @@ pub const Surface = struct {
         const u_pitch: usize = @intCast(pitch_i);
         if (u_pitch < u_w * 4) return true;
         const base = self.pixels();
-        const Vec8u8 = @Vector(8, u8);
-        const opaque_vec: Vec8u8 = @splat(255);
+        const Vec8u32 = @Vector(8, u32);
+        const alpha_word: u32 = @bitCast([4]u8{ 0, 0, 0, 255 });
+        const alpha_mask: Vec8u32 = @splat(alpha_word);
 
         for (0..u_h) |y| {
             const row = base[y * u_pitch .. y * u_pitch + u_w * 4];
             var x: usize = 0;
             while (x + 8 <= u_w) : (x += 8) {
-                const off = x * 4;
-                const alphas: Vec8u8 = .{
-                    row[off + 3],
-                    row[off + 7],
-                    row[off + 11],
-                    row[off + 15],
-                    row[off + 19],
-                    row[off + 23],
-                    row[off + 27],
-                    row[off + 31],
-                };
-                if (!@reduce(.And, alphas == opaque_vec)) return true;
+                const raw: [8]u32 =
+                    @as(*align(1) const [8]u32, @ptrCast(row.ptr + x * 4)).*;
+                const px_vec: Vec8u32 = raw;
+                if (!@reduce(.And, (px_vec & alpha_mask) == alpha_mask)) {
+                    return true;
+                }
             }
             while (x < u_w) : (x += 1) {
                 if (row[x * 4 + 3] < 255) return true;
@@ -1268,65 +1263,39 @@ fn resampleDirectToRgba32(
     const src_w_i64: i64 = @intCast(src_w);
     const src_h_i64: i64 = @intCast(src_h);
 
-    const Vec4u8 = @Vector(4, u8);
-    const Vec4u32 = @Vector(4, u32);
-
     if (src_w >= dst_w * 2 and src_h >= dst_h * 2) {
-        const grid_shift: u2 = if (src_w >= dst_w * 4 and src_h >= dst_h * 4)
-            2
-        else
-            1;
-        const grid_n: usize = @as(usize, 1) << grid_shift;
-        const total_shift: u5 = @as(u5, grid_shift) * 2;
-        const bias: Vec4u32 = @splat(@as(u32, 1) << (total_shift - 1));
-        const shift_vec: @Vector(4, u5) = @splat(total_shift);
-
-        const sub_step_x: i64 = @divTrunc(
-            src_w_i64 << 16,
-            dst_w_i64 << grid_shift,
-        );
-        const sub_step_y: i64 = @divTrunc(
-            src_h_i64 << 16,
-            dst_h_i64 << grid_shift,
-        );
-
-        var sy_sub_fp: i64 = sub_step_y >> 1;
-        for (0..dst_h) |dy| {
-            var rows: [4][*]const u8 = undefined;
-            for (0..grid_n) |gy| {
-                const y_idx: usize = @intCast(
-                    std.math.clamp(sy_sub_fp >> 16, 0, max_y),
-                );
-                rows[gy] = src_base + y_idx * src_pitch;
-                sy_sub_fp += sub_step_y;
-            }
-            const dst_row = dst_base + dy * dst_pitch;
-
-            var sx_sub_fp: i64 = sub_step_x >> 1;
-            for (0..dst_w) |dx| {
-                var x_indices: [4]usize = undefined;
-                for (0..grid_n) |gx| {
-                    x_indices[gx] = @intCast(
-                        std.math.clamp(sx_sub_fp >> 16, 0, max_x),
-                    );
-                    sx_sub_fp += sub_step_x;
-                }
-
-                var acc: Vec4u32 = @splat(0);
-                for (0..grid_n) |gy| {
-                    const r_ptr = rows[gy];
-                    for (0..grid_n) |gx| {
-                        acc += readPixelRgbaU32(
-                            bpp,
-                            swap_rb,
-                            r_ptr,
-                            x_indices[gx],
-                        );
-                    }
-                }
-                const out_px: Vec4u8 = @intCast((acc + bias) >> shift_vec);
-                dst_row[dx * 4 ..][0..4].* = out_px;
-            }
+        if (src_w >= dst_w * 4 and src_h >= dst_h * 4) {
+            resampleBoxDownscale(
+                bpp,
+                swap_rb,
+                2,
+                src_base,
+                src_w_i64,
+                src_h_i64,
+                max_x,
+                max_y,
+                src_pitch,
+                dst_base,
+                dst_w,
+                dst_h,
+                dst_pitch,
+            );
+        } else {
+            resampleBoxDownscale(
+                bpp,
+                swap_rb,
+                1,
+                src_base,
+                src_w_i64,
+                src_h_i64,
+                max_x,
+                max_y,
+                src_pitch,
+                dst_base,
+                dst_w,
+                dst_h,
+                dst_pitch,
+            );
         }
         return dst;
     }
@@ -1352,6 +1321,79 @@ fn resampleDirectToRgba32(
         step_y_fp,
     );
     return dst;
+}
+
+fn resampleBoxDownscale(
+    comptime bpp: u8,
+    comptime swap_rb: bool,
+    comptime grid_shift: u2,
+    src_base: [*]const u8,
+    src_w_i64: i64,
+    src_h_i64: i64,
+    max_x: i64,
+    max_y: i64,
+    src_pitch: usize,
+    dst_base: [*]u8,
+    dst_w: usize,
+    dst_h: usize,
+    dst_pitch: usize,
+) void {
+    const Vec4u8 = @Vector(4, u8);
+    const Vec4u32 = @Vector(4, u32);
+    const grid_n: usize = @as(usize, 1) << grid_shift;
+    const total_shift: u5 = @as(u5, grid_shift) * 2;
+    const bias: Vec4u32 = @splat(@as(u32, 1) << (total_shift - 1));
+    const shift_vec: @Vector(4, u5) = @splat(total_shift);
+
+    const dst_w_i64: i64 = @intCast(dst_w);
+    const dst_h_i64: i64 = @intCast(dst_h);
+    const sub_step_x: i64 = @divTrunc(
+        src_w_i64 << 16,
+        dst_w_i64 << grid_shift,
+    );
+    const sub_step_y: i64 = @divTrunc(
+        src_h_i64 << 16,
+        dst_h_i64 << grid_shift,
+    );
+
+    var sy_sub_fp: i64 = sub_step_y >> 1;
+    for (0..dst_h) |dy| {
+        var rows: [grid_n][*]const u8 = undefined;
+        inline for (0..grid_n) |gy| {
+            const y_idx: usize = @intCast(
+                std.math.clamp(sy_sub_fp >> 16, 0, max_y),
+            );
+            rows[gy] = src_base + y_idx * src_pitch;
+            sy_sub_fp += sub_step_y;
+        }
+        const dst_row = dst_base + dy * dst_pitch;
+
+        var sx_sub_fp: i64 = sub_step_x >> 1;
+        for (0..dst_w) |dx| {
+            var x_indices: [grid_n]usize = undefined;
+            inline for (0..grid_n) |gx| {
+                x_indices[gx] = @intCast(
+                    std.math.clamp(sx_sub_fp >> 16, 0, max_x),
+                );
+                sx_sub_fp += sub_step_x;
+            }
+
+            var acc: Vec4u32 = @splat(0);
+            inline for (0..grid_n) |gy| {
+                const r_ptr = rows[gy];
+                inline for (0..grid_n) |gx| {
+                    acc += readPixelRgbaU32(
+                        bpp,
+                        swap_rb,
+                        r_ptr,
+                        x_indices[gx],
+                    );
+                }
+            }
+            const out_px: Vec4u8 = @intCast((acc + bias) >> shift_vec);
+            dst_row[dx * 4 ..][0..4].* = out_px;
+        }
+    }
 }
 
 fn resampleBilinearFixedToRgba32(
