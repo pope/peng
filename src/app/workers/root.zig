@@ -7,6 +7,8 @@
 const builtin = @import("builtin");
 pub const context = @import("context.zig");
 pub const decode = @import("decode.zig");
+const decode_payload = @import("decode_payload.zig");
+const decode_raw = @import("decode_raw.zig");
 pub const events = @import("events.zig");
 pub const ipc_server = @import("ipc_server.zig");
 pub const manager = @import("manager.zig");
@@ -18,8 +20,8 @@ const std = @import("std");
 pub const stdin = @import("stdin.zig");
 
 pub const BackgroundEvent = events.BackgroundEvent;
-pub const DecodeArgs = decode.DecodeArgs;
-pub const DecodeMode = decode.DecodeMode;
+pub const DecodeArgs = decode_payload.DecodeArgs;
+pub const DecodeMode = decode_payload.DecodeMode;
 pub const DecodePriority = manager.DecodePriority;
 pub const EventWaker = context.EventWaker;
 pub const PaletteScanArgs = palette_scan.PaletteScanArgs;
@@ -170,6 +172,8 @@ test "spawnIpcServer does not mark WorkerManager as busy" {
 test {
     _ = context;
     _ = decode;
+    _ = decode_payload;
+    _ = decode_raw;
     _ = events;
     _ = ipc_server;
     _ = manager;
