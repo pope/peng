@@ -852,8 +852,8 @@ const DecodePayload = struct {
 
         const stage1_target = @min(file_size, header_probe_limit);
         const target_read_size: usize = switch (args.mode) {
-            .speculative_thumb => stage1_target,
-            .full, .active_fast_scroll => file_size,
+            .speculative_thumb, .active_fast_scroll => stage1_target,
+            .full => file_size,
         };
 
         const bytes = alloc.alloc(u8, target_read_size) catch |err| {
@@ -939,6 +939,28 @@ const DecodePayload = struct {
                 defer {
                     file.close(args.io);
                     self.stage = .complete;
+                }
+                const target_size: usize = std.math.cast(
+                    usize,
+                    self.size_bytes,
+                ) orelse self.bytes.len;
+                if (self.bytes.len < target_size) {
+                    const grown = args.allocator.realloc(
+                        self.bytes,
+                        target_size,
+                    ) catch |err| {
+                        failDecodeWorker(
+                            args.workers,
+                            args.allocator,
+                            args.io,
+                            args.key,
+                            args.job_epoch,
+                            "decodeWorker: realloc failed for {s}'{s}': {}",
+                            .{ self.log_prefix, self.path, err },
+                        );
+                        return null;
+                    };
+                    self.bytes = grown;
                 }
                 if (self.read_n < self.bytes.len) {
                     const cancel = args.cancelToken();
@@ -1142,9 +1164,12 @@ pub fn decodeWorker(args: *DecodeArgs) void {
         orientation,
     );
 
-    const full_dims = probe.parseImageDimensions(header_buf, mime_type);
+    const full_dims = probe.parseImageDimensions(
+        payload.headerSlice(),
+        mime_type,
+    );
     const valid_jpeg_thumb_loc = probe.extractValidJpegThumbnailLocation(
-        header_buf,
+        payload.headerSlice(),
         mime_type,
         payload.size_bytes,
         512 * 1024,
@@ -2850,4 +2875,58 @@ test "decodeWorker - active_fast_scroll miss falls through to full decode" {
         try std.testing.expect(!thumb_seen);
         try std.testing.expect(!dims_seen);
     }
+}
+
+test "DecodePayload.openStagedFile - active_fast_scroll defers full alloc" {
+    const allocator = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const total_len: usize = header_probe_limit + 4096;
+    const data = try allocator.alloc(u8, total_len);
+    defer allocator.free(data);
+    for (data, 0..) |*b, idx| {
+        b.* = @truncate(idx);
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "staged.bin", .data = data });
+
+    var path_buf: [256]u8 = undefined;
+    const mock_path = try std.mem.print(
+        &path_buf,
+        ".zig-cache/tmp/{s}/staged.bin",
+        .{tmp.sub_path},
+    );
+
+    var workers = WorkerManager{};
+    defer workers.deinit(allocator, io);
+    var current_gen = std.atomic.Value(usize).init(1);
+    var args = DecodeArgs{
+        .workers = &workers,
+        .allocator = allocator,
+        .io = io,
+        .key = .{ .id = MediaId.fromU32(1), .generation = 1 },
+        .current_generation = &current_gen,
+        .entry = .{ .filesystem = .{ .path = mock_path } },
+        .has_gpu_device = true,
+        .pixel_format = sdl.PixelFormat.rgba32,
+        .mode = .active_fast_scroll,
+        .pair_target = .adaptive,
+    };
+
+    var payload = DecodePayload.openStagedFile(&args, mock_path, "") orelse
+        return error.TestUnexpectedResult;
+    defer payload.deinit(allocator, io);
+
+    try std.testing.expectEqual(header_probe_limit, payload.bytes.len);
+    try std.testing.expectEqual(header_probe_limit, payload.read_n);
+    try std.testing.expect(payload.stage == .staged_file);
+
+    const full_bytes = payload.readRemaining(&args) orelse
+        return error.TestUnexpectedResult;
+    try std.testing.expectEqual(total_len, full_bytes.len);
+    try std.testing.expectEqual(total_len, payload.bytes.len);
+    try std.testing.expect(payload.stage == .complete);
+    try std.testing.expectEqualSlices(u8, data, full_bytes);
 }

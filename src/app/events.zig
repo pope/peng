@@ -100,8 +100,8 @@ pub fn drainWorkerEvents(state: *AppState, now_ms: u64) bool {
                     handleDirScannedEvent(state, p);
                 }
             },
-            .directory_scan_result => |res| {
-                if (res.resolve(&state.cache.generation)) |payload| {
+            .directory_scan_result => |*res| {
+                if (res.resolvePtr(&state.cache.generation)) |payload| {
                     handleDirectoryScanResultEvent(state, payload, now_ms);
                 }
             },
@@ -493,82 +493,94 @@ fn syncActiveFilePaletteMatches(state: *AppState) void {
 
 fn handleDirectoryScanResultEvent(
     state: *AppState,
-    result_data: events.DirectoryScanResultPayload,
+    result_data: *events.DirectoryScanResultPayload,
     now_ms: u64,
 ) void {
-    const arena_alloc = state.viewer.navigation.directory_arena.allocator();
+    const nav = &state.viewer.navigation;
     if (result_data.is_dir) {
-        for (result_data.paths) |item| {
-            const dup = item.dupe(arena_alloc) catch |err| {
-                std.log.err("Failed to duplicate directory item: {}", .{err});
-                continue;
-            };
-            _ = state.viewer.navigation.appendEntry(
-                state.allocator,
-                dup,
-            ) catch |err| {
-                std.log.err("Failed to append image to list: {}", .{err});
-            };
+        const can_transfer_arena = nav.count() == 0;
+        nav.items.ensureTotalCapacity(
+            state.allocator,
+            nav.count() +| result_data.paths.len,
+        ) catch {};
+        if (can_transfer_arena) {
+            std.mem.swap(
+                std.heap.ArenaAllocator,
+                &nav.directory_arena,
+                &result_data.arena,
+            );
+            for (result_data.paths) |item| {
+                _ = nav.appendEntry(state.allocator, item) catch |err| {
+                    std.log.err("Failed to append image to list: {}", .{err});
+                };
+            }
+        } else {
+            const arena_alloc = nav.directory_arena.allocator();
+            for (result_data.paths) |item| {
+                const dup = item.dupe(arena_alloc) catch |err| {
+                    std.log.err(
+                        "Failed to duplicate directory item: {}",
+                        .{err},
+                    );
+                    continue;
+                };
+                _ = nav.appendEntry(state.allocator, dup) catch |err| {
+                    std.log.err("Failed to append image to list: {}", .{err});
+                };
+            }
         }
-        if (state.viewer.navigation.current_index == null and
-            state.viewer.navigation.count() > 0)
-        {
-            _ = state.viewer.navigation.adjustIndexForVisibility();
+        if (nav.current_index == null and nav.count() > 0) {
+            _ = nav.adjustIndexForVisibility();
         }
     } else {
-        const had_single_fs = state.viewer.navigation.count() == 1 and
-            if (state.viewer.navigation.getMediaEntry(0)) |e|
-                e == .filesystem
-            else
-                false;
+        const had_single_fs = nav.count() == 1 and
+            if (nav.getMediaEntry(0)) |e| e == .filesystem else false;
         const initial_target_id = if (had_single_fs)
-            state.viewer.navigation.getIdAt(0)
+            nav.getIdAt(0)
         else
             null;
 
         var target_idx_in_dir: ?usize = null;
-        state.viewer.navigation.resetDirectoryArena();
-        state.viewer.navigation.clearEntries();
+        nav.clearEntries();
+        std.mem.swap(
+            std.heap.ArenaAllocator,
+            &nav.directory_arena,
+            &result_data.arena,
+        );
+        nav.items.ensureTotalCapacity(
+            state.allocator,
+            result_data.paths.len,
+        ) catch {};
         for (result_data.paths) |item| {
-            const dup = item.dupe(arena_alloc) catch |err| {
-                std.log.err("Failed to duplicate directory item: {}", .{err});
-                continue;
-            };
             const is_target = target_idx_in_dir == null and
                 item.matchesTarget(result_data.target_path);
             if (is_target and initial_target_id != null) {
-                state.viewer.navigation.appendEntryWithId(
+                nav.appendEntryWithId(
                     state.allocator,
                     initial_target_id.?,
-                    dup,
+                    item,
                 ) catch |err| {
                     std.log.err("Failed to append image to list: {}", .{err});
                     continue;
                 };
             } else {
-                _ = state.viewer.navigation.appendEntry(
-                    state.allocator,
-                    dup,
-                ) catch |err| {
+                _ = nav.appendEntry(state.allocator, item) catch |err| {
                     std.log.err("Failed to append image to list: {}", .{err});
                     continue;
                 };
             }
             if (is_target) {
-                target_idx_in_dir = state.viewer.navigation.count() - 1;
+                target_idx_in_dir = nav.count() - 1;
             }
         }
 
         if (target_idx_in_dir) |target_i| {
-            _ = state.viewer.navigation.goToIndex(
-                target_i,
-                now_ms,
-            );
+            _ = nav.goToIndex(target_i, now_ms);
         } else {
-            _ = state.viewer.navigation.adjustIndexForVisibility();
+            _ = nav.adjustIndexForVisibility();
         }
     }
-    state.viewer.navigation.trimExcessCapacity(state.allocator);
+    nav.trimExcessCapacity(state.allocator);
     syncActiveFilePaletteMatches(state);
 }
 
@@ -2074,5 +2086,58 @@ test "drainWorkerEvents - precache_completed saturates now_ms deadline" {
     try std.testing.expectEqual(
         std.math.maxInt(u64),
         state.viewer.ui.snackbar.getTimeoutMs(),
+    );
+}
+
+test "drainWorkerEvents - directory_scan_result transfers arena when empty" {
+    const allocator = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var state = try AppState.initHeadless(allocator, io);
+    defer state.deinit();
+
+    // First scan into empty navigation transfers worker arena in O(1).
+    var arena1 = std.heap.ArenaAllocator.init(allocator);
+    const alloc1 = arena1.allocator();
+    const p1 = try alloc1.dupe(u8, "/dir1/a.jpg");
+    const paths1 = try alloc1.alloc(MediaEntry, 1);
+    paths1[0] = .{ .filesystem = .{ .path = p1 } };
+
+    try state.workers.event_queue.push(allocator, io, .{
+        .directory_scan_result = .init(0, .{
+            .arena = arena1,
+            .target_path = try alloc1.dupe(u8, "/dir1"),
+            .is_dir = true,
+            .paths = paths1,
+        }),
+    });
+    try std.testing.expect(drainWorkerEvents(&state, 100));
+    try std.testing.expectEqual(@as(usize, 1), state.viewer.navigation.count());
+    const stored1 = state.viewer.navigation.getMediaEntry(0).?.filesystem.path;
+    try std.testing.expectEqual(p1.ptr, stored1.ptr);
+
+    // Second is_dir scan into non-empty navigation falls back to duping.
+    var arena2 = std.heap.ArenaAllocator.init(allocator);
+    const alloc2 = arena2.allocator();
+    const p2 = try alloc2.dupe(u8, "/dir2/b.jpg");
+    const paths2 = try alloc2.alloc(MediaEntry, 1);
+    paths2[0] = .{ .filesystem = .{ .path = p2 } };
+
+    try state.workers.event_queue.push(allocator, io, .{
+        .directory_scan_result = .init(0, .{
+            .arena = arena2,
+            .target_path = try alloc2.dupe(u8, "/dir2"),
+            .is_dir = true,
+            .paths = paths2,
+        }),
+    });
+    try std.testing.expect(drainWorkerEvents(&state, 200));
+    try std.testing.expectEqual(@as(usize, 2), state.viewer.navigation.count());
+    try std.testing.expectEqualStrings(
+        "/dir1/a.jpg",
+        state.viewer.navigation.getMediaEntry(0).?.filesystem.path,
+    );
+    try std.testing.expectEqualStrings(
+        "/dir2/b.jpg",
+        state.viewer.navigation.getMediaEntry(1).?.filesystem.path,
     );
 }
