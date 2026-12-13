@@ -1,6 +1,6 @@
-//! TIFF, EXIF, JPEG Marker, and Camera RAW Header Probing
+//! TIFF, EXIF, JPEG Marker, and TIFF-Based Camera RAW Header Probing
 //! Parses TIFF IFDs, EXIF orientation/dimensions, embedded JPEG
-//! thumbnails, DNG/CR2/ARW preview tiers, and Fujifilm RAF headers.
+//! thumbnails, and DNG/CR2/ARW/NEF/ORF/PEF/RW2 preview tiers.
 
 const geom = @import("geom");
 const io_bytes = @import("io_bytes.zig");
@@ -984,86 +984,6 @@ pub fn probeTiffSource(
     return res;
 }
 
-/// Reads the embedded preview JPEG byte offset and length from a
-/// Fujifilm RAF file header.
-pub fn extractFujiRafPreviewLocation(
-    header_bytes: []const u8,
-) ?ThumbnailLocation {
-    if (header_bytes.len < 92) return null;
-    if (!std.mem.startsWith(u8, header_bytes, "FUJIFILM")) return null;
-    const off = std.mem.readInt(u32, header_bytes[84..88], .big);
-    const len = std.mem.readInt(u32, header_bytes[88..92], .big);
-    if (off == 0 or len == 0) return null;
-    return .{
-        .file_offset = off,
-        .length = len,
-    };
-}
-
-/// Reads the metadata block byte offset and length from a Fujifilm RAF
-/// file header.
-pub fn extractFujiRafMetadataLocation(
-    header_bytes: []const u8,
-) ?ThumbnailLocation {
-    if (header_bytes.len < 100) return null;
-    if (!std.mem.startsWith(u8, header_bytes, "FUJIFILM")) return null;
-    const off = std.mem.readInt(u32, header_bytes[92..96], .big);
-    const len = std.mem.readInt(u32, header_bytes[96..100], .big);
-    if (off == 0 or len == 0) return null;
-    return .{
-        .file_offset = off,
-        .length = len,
-    };
-}
-
-/// Parses full camera sensor dimensions from the Fujifilm RAF metadata
-/// records block.
-pub fn parseFujiRafDimensions(meta_bytes: []const u8) ?PhysicalDims {
-    if (meta_bytes.len < 4) return null;
-    const num_records = std.mem.readInt(u32, meta_bytes[0..4], .big);
-    var pos: usize = 4;
-
-    var cropped_size: ?PhysicalDims = null;
-    var image_size: ?PhysicalDims = null;
-    var full_size: ?PhysicalDims = null;
-
-    var i: usize = 0;
-    while (i < num_records) : (i += 1) {
-        if (pos + 4 > meta_bytes.len) break;
-        const tag_id = std.mem.readInt(u16, meta_bytes[pos..][0..2], .big);
-        const tag_len = std.mem.readInt(
-            u16,
-            meta_bytes[pos + 2 ..][0..2],
-            .big,
-        );
-        pos += 4;
-
-        if (pos + tag_len > meta_bytes.len) break;
-        const tag_data = meta_bytes[pos .. pos + tag_len];
-        pos += tag_len;
-
-        if (tag_len >= 4) {
-            const h = std.mem.readInt(u16, tag_data[0..2], .big);
-            const w = std.mem.readInt(u16, tag_data[2..4], .big);
-            if (w > 0 and h > 0) {
-                const dims = PhysicalDims{
-                    .w = @floatFromInt(w),
-                    .h = @floatFromInt(h),
-                };
-                if (tag_id == 0x0111) {
-                    cropped_size = dims;
-                } else if (tag_id == 0x0121) {
-                    image_size = dims;
-                } else if (tag_id == 0x0100) {
-                    full_size = dims;
-                }
-            }
-        }
-    }
-
-    return cropped_size orelse (image_size orelse full_size);
-}
-
 /// Unified header-probe result for Camera RAW containers (Fujifilm RAF and
 /// TIFF-based RAW formats such as ARW, CR2, NEF, DNG, ORF, RW2, and PEF).
 pub const RawHeaderProbe = struct {
@@ -1192,37 +1112,6 @@ pub fn buildSyntheticSubIfdArwAlloc(
     // Copy JPEG at 100
     @memcpy(tiff_buf[100 .. 100 + preview_jpeg.len], preview_jpeg);
     return tiff_buf;
-}
-
-/// Builds a synthetic Fujifilm RAF container in memory for testing.
-/// Header defines preview JPEG at offset 200 and metadata block at offset 120.
-pub fn buildSyntheticFujiRafAlloc(
-    allocator: std.mem.Allocator,
-    width: u16,
-    height: u16,
-    preview_jpeg: []const u8,
-) ![]u8 {
-    const total_len = 200 + preview_jpeg.len;
-    const raf_buf = try allocator.alloc(u8, total_len);
-    errdefer allocator.free(raf_buf);
-    @memset(raf_buf, 0);
-
-    @memcpy(raf_buf[0..8], "FUJIFILM");
-    std.mem.writeInt(u32, raf_buf[84..88], 200, .big);
-    std.mem.writeInt(u32, raf_buf[88..92], @intCast(preview_jpeg.len), .big);
-    std.mem.writeInt(u32, raf_buf[92..96], 120, .big);
-    std.mem.writeInt(u32, raf_buf[96..100], 12, .big);
-
-    // Metadata block at 120:
-    std.mem.writeInt(u32, raf_buf[120..124], 1, .big);
-    std.mem.writeInt(u16, raf_buf[124..126], 0x0111, .big);
-    std.mem.writeInt(u16, raf_buf[126..128], 4, .big);
-    std.mem.writeInt(u16, raf_buf[128..130], height, .big);
-    std.mem.writeInt(u16, raf_buf[130..132], width, .big);
-
-    // Copy preview JPEG at 200
-    @memcpy(raf_buf[200 .. 200 + preview_jpeg.len], preview_jpeg);
-    return raf_buf;
 }
 
 /// Builds a synthetic 3-tier Sony ARW container in memory for testing:
@@ -1610,45 +1499,6 @@ test "TIFF container direct parsing and extractTiffRawPreviews" {
         raw_prevs.preview.?.file_offset,
     );
     try std.testing.expectEqual(@as(u32, 2000000), raw_prevs.preview.?.length);
-}
-
-test "Fujifilm RAF header and metadata dimension parsing" {
-    var raf_header: [120]u8 = @splat(0);
-    @memcpy(raf_header[0..8], "FUJIFILM");
-
-    // Preview offset = 2048, length = 1500000
-    std.mem.writeInt(u32, raf_header[84..88], 2048, .big);
-    std.mem.writeInt(u32, raf_header[88..92], 1500000, .big);
-
-    // Metadata offset = 100, length = 40
-    std.mem.writeInt(u32, raf_header[92..96], 100, .big);
-    std.mem.writeInt(u32, raf_header[96..100], 40, .big);
-
-    const prev_loc = extractFujiRafPreviewLocation(&raf_header);
-    try std.testing.expect(prev_loc != null);
-    try std.testing.expectEqual(@as(u64, 2048), prev_loc.?.file_offset);
-    try std.testing.expectEqual(@as(u32, 1500000), prev_loc.?.length);
-
-    const meta_loc = extractFujiRafMetadataLocation(&raf_header);
-    try std.testing.expect(meta_loc != null);
-    try std.testing.expectEqual(@as(u64, 100), meta_loc.?.file_offset);
-    try std.testing.expectEqual(@as(u32, 40), meta_loc.?.length);
-
-    // Mock RAF metadata block:
-    // num_records = 1
-    // record 0: tag_id = 0x0111 (cropped), tag_len = 4,
-    // data = [height: 4160, width: 6240]
-    var meta_buf: [32]u8 = @splat(0);
-    std.mem.writeInt(u32, meta_buf[0..4], 1, .big);
-    std.mem.writeInt(u16, meta_buf[4..6], 0x0111, .big);
-    std.mem.writeInt(u16, meta_buf[6..8], 4, .big);
-    std.mem.writeInt(u16, meta_buf[8..10], 4160, .big); // height
-    std.mem.writeInt(u16, meta_buf[10..12], 6240, .big); // width
-
-    const fuji_dims = parseFujiRafDimensions(&meta_buf);
-    try std.testing.expect(fuji_dims != null);
-    try std.testing.expectEqual(@as(f32, 6240.0), fuji_dims.?.w);
-    try std.testing.expectEqual(@as(f32, 4160.0), fuji_dims.?.h);
 }
 
 test "SubIfdList capacity clamping on overflow" {

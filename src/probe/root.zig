@@ -1,7 +1,8 @@
 //! Pure Image Header, Format, EXIF, and Camera RAW Probing Module
 //! Coordinates format detection, dimension parsing, and intra-module
-//! submodules (`io_bytes`, `tiff`) with zero SDL dependencies.
+//! submodules (`fujifilm`, `io_bytes`, `tiff`) with zero SDL dependencies.
 
+const fujifilm = @import("fujifilm.zig");
 const geom = @import("geom");
 const io_bytes = @import("io_bytes.zig");
 const std = @import("std");
@@ -37,7 +38,7 @@ pub const extractValidJpegThumbnailLocation =
 /// Builds a synthetic Sony ARW SubIFD test buffer.
 pub const buildSyntheticSubIfdArwAlloc = tiff.buildSyntheticSubIfdArwAlloc;
 /// Builds a synthetic Fujifilm RAF test buffer.
-pub const buildSyntheticFujiRafAlloc = tiff.buildSyntheticFujiRafAlloc;
+pub const buildSyntheticFujiRafAlloc = fujifilm.buildSyntheticFujiRafAlloc;
 /// Builds a synthetic 3-tier Sony ARW test buffer.
 pub const buildSynthetic3TierArwAlloc = tiff.buildSynthetic3TierArwAlloc;
 
@@ -316,23 +317,7 @@ pub fn parseImageDimensions(
     mime_type: []const u8,
 ) ?PhysicalDims {
     if (isFujiRafHeader(header, mime_type)) {
-        if (tiff.extractFujiRafMetadataLocation(header)) |meta_loc| {
-            if (meta_loc.file_offset +| meta_loc.length <= header.len) {
-                const off: usize = @intCast(meta_loc.file_offset);
-                const len: usize = @intCast(meta_loc.length);
-                if (tiff.parseFujiRafDimensions(header[off .. off + len])) |d| {
-                    return d;
-                }
-            }
-        }
-        if (tiff.extractFujiRafPreviewLocation(header)) |prev_loc| {
-            if (prev_loc.file_offset +| 32 <= header.len) {
-                const off: usize = @intCast(prev_loc.file_offset);
-                if (tiff.readJpegDimensions(header[off..])) |d| {
-                    return d;
-                }
-            }
-        }
+        if (fujifilm.parseHeaderDimensions(header)) |d| return d;
     } else if (ImageFormat.fromMimeType(mime_type).isTiffBased() or
         (header.len >= 4 and ((header[0] == 0x49 and header[1] == 0x49 and
             header[2] == 0x2A and header[3] == 0x00) or
@@ -467,23 +452,6 @@ pub fn parseImageDimensions(
 /// across decode workers, CLI previews, and thumbnail precaching.
 pub const header_probe_limit: usize = 256 * 1024;
 
-fn probeFujiPreviewSlice(
-    res: *RawHeaderProbe,
-    prev_loc: ThumbnailLocation,
-    p_slice: []const u8,
-) void {
-    res.orientation = parseExifOrientation(p_slice) orelse .normal;
-    if (extractJpegThumbnailLocation(p_slice)) |j_thumb| {
-        res.thumbnail = .{
-            .file_offset = prev_loc.file_offset +| j_thumb.file_offset,
-            .length = j_thumb.length,
-        };
-    }
-    if (res.sensor_dims == null) {
-        res.sensor_dims = tiff.readJpegDimensions(p_slice);
-    }
-}
-
 /// Probes an in-memory Camera RAW buffer (Fujifilm RAF or TIFF-based RAW)
 /// for preview locations, sensor dimensions, and orientation without
 /// performing full decompression.
@@ -492,90 +460,12 @@ pub fn probeRawBuffer(
     mime_type: []const u8,
 ) RawHeaderProbe {
     if (isFujiRafHeader(raw_bytes, mime_type)) {
-        var res = RawHeaderProbe{
-            .preview = tiff.extractFujiRafPreviewLocation(raw_bytes),
-        };
-        if (tiff.extractFujiRafMetadataLocation(raw_bytes)) |mloc| {
-            if (mloc.sliceInBounds(raw_bytes)) |m_slice| {
-                res.sensor_dims = tiff.parseFujiRafDimensions(m_slice);
-            }
-        }
-        if (res.preview) |ploc| {
-            const maybe_p_slice: ?[]const u8 =
-                if (ploc.sliceInBounds(raw_bytes)) |s|
-                    s
-                else if (ploc.file_offset < raw_bytes.len)
-                    raw_bytes[@intCast(ploc.file_offset)..]
-                else
-                    null;
-            if (maybe_p_slice) |p_slice| {
-                probeFujiPreviewSlice(&res, ploc, p_slice);
-            }
-        }
-        return res;
+        return fujifilm.probeBuffer(raw_bytes);
     }
 
     var res = tiff.probeTiffSource(tiff.TiffSource.init(raw_bytes), true);
     if (res.sensor_dims == null) {
         res.sensor_dims = parseImageDimensions(raw_bytes, mime_type);
-    }
-    return res;
-}
-
-fn probeFujiRafFileHeader(
-    io: std.Io,
-    file: *std.Io.File,
-    file_size: u64,
-    header_slice: []const u8,
-) RawHeaderProbe {
-    var res = RawHeaderProbe{
-        .preview = tiff.extractFujiRafPreviewLocation(header_slice),
-    };
-    const header_n = header_slice.len;
-    if (tiff.extractFujiRafMetadataLocation(header_slice)) |meta_loc| {
-        if (meta_loc.sliceInBounds(header_slice)) |m_slice| {
-            res.sensor_dims = tiff.parseFujiRafDimensions(m_slice);
-        } else if (meta_loc.length > 0 and meta_loc.length <= 64 * 1024) {
-            const actual_size = if (file_size > 0)
-                file_size
-            else
-                (file.length(io) catch 0);
-            if (actual_size == 0 or
-                meta_loc.file_offset +| meta_loc.length <= actual_size)
-            {
-                var m_buf: [64 * 1024]u8 = undefined;
-                const read_target: usize = @intCast(
-                    @min(meta_loc.length, m_buf.len),
-                );
-                var m_slices = [_][]u8{m_buf[0..read_target]};
-                const mn = file.readPositional(
-                    io,
-                    &m_slices,
-                    meta_loc.file_offset,
-                ) catch 0;
-                if (mn >= 4) {
-                    res.sensor_dims = tiff.parseFujiRafDimensions(m_buf[0..mn]);
-                }
-            }
-        }
-    }
-    if (res.preview) |prev_loc| {
-        if (prev_loc.file_offset +| 4 * 1024 <= header_n) {
-            const p_slice =
-                header_slice[@intCast(prev_loc.file_offset)..header_n];
-            probeFujiPreviewSlice(&res, prev_loc, p_slice);
-        } else {
-            var p_hdr: [8 * 1024]u8 = undefined;
-            var p_slices = [_][]u8{&p_hdr};
-            const pn = file.readPositional(
-                io,
-                &p_slices,
-                prev_loc.file_offset,
-            ) catch 0;
-            if (pn > 0) {
-                probeFujiPreviewSlice(&res, prev_loc, p_hdr[0..pn]);
-            }
-        }
     }
     return res;
 }
@@ -618,7 +508,7 @@ pub fn probeRawFileHeader(
     mime_type: []const u8,
 ) RawHeaderProbe {
     if (isFujiRafHeader(header_slice, mime_type)) {
-        return probeFujiRafFileHeader(io, file, file_size, header_slice);
+        return fujifilm.probeFileHeader(io, file, file_size, header_slice);
     }
     return probeTiffRawFileHeader(
         io,
@@ -1255,6 +1145,7 @@ test "ImageFormat, isValid, and synthetic RAW builders" {
 }
 
 test {
+    _ = fujifilm;
     _ = io_bytes;
     _ = tiff;
 }
