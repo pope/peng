@@ -15,19 +15,10 @@ pub const AnimationChannel = enum(u8) {
 
 pub const CHANNEL_COUNT: usize =
     @typeInfo(AnimationChannel).@"enum".field_names.len;
-pub const MAX_CHANNELS: usize = 32;
 
 /// Standard animation duration constants.
-pub const DURATION_PALETTE_OPEN_MS: f32 = 140.0;
-pub const DURATION_PALETTE_CLOSE_MS: f32 = 100.0;
 pub const DURATION_THUMB_CROSSFADE_MS: f32 = 120.0;
-pub const DURATION_TITLE_OVERLAY_OPEN_MS: f32 = 140.0;
-pub const DURATION_TITLE_OVERLAY_CLOSE_MS: f32 = 200.0;
-pub const DURATION_SNACKBAR_OPEN_MS: f32 = 140.0;
-pub const DURATION_SNACKBAR_CLOSE_MS: f32 = 200.0;
 pub const DURATION_IMAGE_DISSOLVE_MS: f32 = 200.0;
-pub const DURATION_EDIT_PANEL_OPEN_MS: f32 = 180.0;
-pub const DURATION_EDIT_PANEL_CLOSE_MS: f32 = 140.0;
 pub const MIN_SLIDESHOW_DISSOLVE_INTERVAL_S: f32 = 0.5;
 
 /// Critically-damped spring angular frequencies (`omega`, rad/s) for spatial
@@ -40,106 +31,50 @@ pub const SPRING_OMEGA_SNACKBAR: f32 = 26.0;
 const SPRING_SETTLE_POS_EPS: f32 = 0.002;
 const SPRING_SETTLE_VEL_EPS: f32 = 0.01;
 
-/// Metadata describing default durations, easings, and base values for an animation channel.
-pub const ChannelDescriptor = struct {
-    default_open_duration_ms: f32,
-    default_close_duration_ms: f32,
-    open_easing: EasingType,
-    close_easing: EasingType,
-    default_value: f32 = 0.0,
-};
-
-/// Returns the configuration descriptor for the specified animation channel.
-pub fn getDescriptor(channel: AnimationChannel) ChannelDescriptor {
+fn defaultChannelValue(channel: AnimationChannel) f32 {
     return switch (channel) {
-        .palette_reveal => .{
-            .default_open_duration_ms = DURATION_PALETTE_OPEN_MS,
-            .default_close_duration_ms = DURATION_PALETTE_CLOSE_MS,
-            .open_easing = .ease_out_cubic,
-            .close_easing = .ease_out_quad,
-            .default_value = 0.0,
-        },
-        .thumb_crossfade => .{
-            .default_open_duration_ms = DURATION_THUMB_CROSSFADE_MS,
-            .default_close_duration_ms = DURATION_THUMB_CROSSFADE_MS,
-            .open_easing = .ease_out_quad,
-            .close_easing = .ease_out_quad,
-            .default_value = 1.0,
-        },
-        .title_overlay => .{
-            .default_open_duration_ms = DURATION_TITLE_OVERLAY_OPEN_MS,
-            .default_close_duration_ms = DURATION_TITLE_OVERLAY_CLOSE_MS,
-            .open_easing = .ease_out_quad,
-            .close_easing = .ease_out_quad,
-            .default_value = 0.0,
-        },
-        .snackbar => .{
-            .default_open_duration_ms = DURATION_SNACKBAR_OPEN_MS,
-            .default_close_duration_ms = DURATION_SNACKBAR_CLOSE_MS,
-            .open_easing = .ease_out_quad,
-            .close_easing = .ease_out_quad,
-            .default_value = 0.0,
-        },
-        .image_crossfade => .{
-            .default_open_duration_ms = DURATION_IMAGE_DISSOLVE_MS,
-            .default_close_duration_ms = DURATION_IMAGE_DISSOLVE_MS,
-            .open_easing = .ease_in_out_cubic,
-            .close_easing = .ease_in_out_cubic,
-            .default_value = 1.0,
-        },
-        .edit_panel => .{
-            .default_open_duration_ms = DURATION_EDIT_PANEL_OPEN_MS,
-            .default_close_duration_ms = DURATION_EDIT_PANEL_CLOSE_MS,
-            .open_easing = .ease_out_cubic,
-            .close_easing = .ease_out_quad,
-            .default_value = 0.0,
-        },
+        .thumb_crossfade, .image_crossfade => 1.0,
+        .palette_reveal, .title_overlay, .snackbar, .edit_panel => 0.0,
     };
 }
 
-/// Static descriptor table indexed by channel.
-pub const CHANNEL_DESCRIPTORS = [CHANNEL_COUNT]ChannelDescriptor{
-    getDescriptor(.palette_reveal),
-    getDescriptor(.thumb_crossfade),
-    getDescriptor(.title_overlay),
-    getDescriptor(.snackbar),
-    getDescriptor(.image_crossfade),
-    getDescriptor(.edit_panel),
-};
-
-/// Data-Oriented animation manager using flat static Structure-of-Arrays (SoA) layout.
-/// Zero heap allocations, cache-friendly contiguous parallel arrays, vectorizable ticks.
+/// Data-Oriented animation manager using flat static Structure-of-Arrays (SoA)
+/// layout. Zero heap allocations, cache-friendly contiguous parallel arrays.
 pub const AnimationState = struct {
     comptime {
-        std.debug.assert(CHANNEL_COUNT <= MAX_CHANNELS);
+        std.debug.assert(CHANNEL_COUNT <= 32);
     }
 
-    values: [MAX_CHANNELS]f32 = initValues(),
-    start_vals: [MAX_CHANNELS]f32 = initValues(),
-    target_vals: [MAX_CHANNELS]f32 = initValues(),
-    elapsed_ms: [MAX_CHANNELS]f32 = @splat(0.0),
-    durations_ms: [MAX_CHANNELS]f32 = @splat(0.0),
-    easings: [MAX_CHANNELS]EasingType = @splat(.linear),
-    velocities: [MAX_CHANNELS]f32 = @splat(0.0),
-    spring_omegas: [MAX_CHANNELS]f32 = @splat(0.0),
+    values: [CHANNEL_COUNT]f32 = initValues(),
+    start_vals: [CHANNEL_COUNT]f32 = initValues(),
+    target_vals: [CHANNEL_COUNT]f32 = initValues(),
+    elapsed_ms: [CHANNEL_COUNT]f32 = @splat(0.0),
+    durations_ms: [CHANNEL_COUNT]f32 = @splat(0.0),
+    easings: [CHANNEL_COUNT]EasingType = @splat(.linear),
+    velocities: [CHANNEL_COUNT]f32 = @splat(0.0),
+    spring_omegas: [CHANNEL_COUNT]f32 = @splat(0.0),
     active_mask: u32 = 0,
     spring_mask: u32 = 0,
 
-    fn initValues() [MAX_CHANNELS]f32 {
-        var vals: [MAX_CHANNELS]f32 = @splat(0.0);
+    fn initValues() [CHANNEL_COUNT]f32 {
+        var vals: [CHANNEL_COUNT]f32 = @splat(0.0);
         inline for (std.meta.tags(AnimationChannel)) |ch| {
-            vals[@backingInt(ch)] = getDescriptor(ch).default_value;
+            vals[@backingInt(ch)] = defaultChannelValue(ch);
         }
         return vals;
     }
 
-    /// Instant zero-branch check for AppState.isBusy() to determine if the event loop should tick.
+    /// Instant zero-branch check for AppState.isBusy() to determine if the
+    /// event loop should tick.
     pub inline fn hasActiveAnimations(self: *const AnimationState) bool {
         return self.active_mask != 0;
     }
 
     /// Direct O(1) indexed lookup of the current animated value for `channel`.
-    pub inline fn get(self: *const AnimationState, channel: AnimationChannel) f32 {
+    pub inline fn get(
+        self: *const AnimationState,
+        channel: AnimationChannel,
+    ) f32 {
         return self.values[@backingInt(channel)];
     }
 
@@ -152,18 +87,8 @@ pub const AnimationState = struct {
         return (self.active_mask & bit) != 0;
     }
 
-    /// Triggers an animation on `channel` with explicit target, duration, and easing.
-    pub fn trigger(
-        self: *AnimationState,
-        channel: AnimationChannel,
-        target: f32,
-        duration_ms: f32,
-        easing_type: EasingType,
-    ) void {
-        self.start(channel, target, duration_ms, easing_type);
-    }
-
-    /// Starts an animation on `channel`, smoothly continuing from its current value.
+    /// Starts an animation on `channel`, smoothly continuing from its current
+    /// value.
     pub fn start(
         self: *AnimationState,
         channel: AnimationChannel,
@@ -334,7 +259,7 @@ pub const AnimationState = struct {
 test "AnimationState lifecycle and static SoA layout" {
     var anim = AnimationState{};
 
-    try std.testing.expectEqual(@as(usize, MAX_CHANNELS), anim.values.len);
+    try std.testing.expectEqual(@as(usize, CHANNEL_COUNT), anim.values.len);
     try std.testing.expect(!anim.hasActiveAnimations());
     try std.testing.expectEqual(@as(f32, 0.0), anim.get(.palette_reveal));
 
@@ -470,25 +395,36 @@ test "AnimationState title_overlay channel transitions" {
     try std.testing.expectEqual(@as(f32, 0.0), anim.get(.title_overlay));
     try std.testing.expect(!anim.isActive(.title_overlay));
 
+    const open_ms: f32 = 140.0;
+    const close_ms: f32 = 200.0;
+
     // Open transition (0.0 -> 1.0)
-    anim.start(.title_overlay, 1.0, DURATION_TITLE_OVERLAY_OPEN_MS, .ease_out_quad);
+    anim.start(.title_overlay, 1.0, open_ms, .ease_out_quad);
     try std.testing.expect(anim.isActive(.title_overlay));
     try std.testing.expect(anim.hasActiveAnimations());
 
     // Advance 50%
-    anim.tick(DURATION_TITLE_OVERLAY_OPEN_MS / 2.0);
+    anim.tick(open_ms / 2.0);
     try std.testing.expect(anim.get(.title_overlay) > 0.4);
     try std.testing.expect(anim.get(.title_overlay) < 1.0);
 
     // Settle open
-    anim.tick(DURATION_TITLE_OVERLAY_OPEN_MS / 2.0);
-    try std.testing.expectApproxEqAbs(@as(f32, 1.0), anim.get(.title_overlay), 0.001);
+    anim.tick(open_ms / 2.0);
+    try std.testing.expectApproxEqAbs(
+        @as(f32, 1.0),
+        anim.get(.title_overlay),
+        0.001,
+    );
     try std.testing.expect(!anim.isActive(.title_overlay));
 
     // Close transition (1.0 -> 0.0)
-    anim.start(.title_overlay, 0.0, DURATION_TITLE_OVERLAY_CLOSE_MS, .ease_out_quad);
-    anim.tick(DURATION_TITLE_OVERLAY_CLOSE_MS);
-    try std.testing.expectApproxEqAbs(@as(f32, 0.0), anim.get(.title_overlay), 0.001);
+    anim.start(.title_overlay, 0.0, close_ms, .ease_out_quad);
+    anim.tick(close_ms);
+    try std.testing.expectApproxEqAbs(
+        @as(f32, 0.0),
+        anim.get(.title_overlay),
+        0.001,
+    );
     try std.testing.expect(!anim.hasActiveAnimations());
 }
 

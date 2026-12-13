@@ -7,7 +7,6 @@ const theme = @import("theme.zig");
 const addBatch = gpu_pkg.pass.addBatch;
 const BatchItem = gpu_pkg.render_image.BatchItem;
 const Color = theme.Color;
-const ElementTag = state.ElementTag;
 const ensureFontSizePage = gpu_pkg.pass.ensureFontSizePage;
 const ensureUiAtlasTexture = gpu_pkg.pass.ensureUiAtlasTexture;
 const FRect = geom.FRect;
@@ -27,6 +26,15 @@ const UiQuadInstance = gpu_pkg.geometry.UiQuadInstance;
 const UvRect = geom.UvRect;
 const Vertex = gpu_pkg.geometry.Vertex;
 const ViewportParams = state.ViewportParams;
+
+/// Semantic rendering tag for UI draw commands (blur split, shadow pass,
+/// dashed drop-zone border).
+pub const ElementTag = enum {
+    none,
+    drop_zone_box,
+    blurred_surface,
+    overlay_shadow,
+};
 
 /// Corner radii in logical UI points.
 pub const CornerRadius = struct {

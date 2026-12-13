@@ -98,8 +98,8 @@ test "sysUpdateAnimations palette reveal and close transition lifecycle" {
     var state = try AppState.initHeadless(allocator, io);
     defer state.deinit();
 
-    const open_half = state_pkg.DURATION_PALETTE_OPEN_MS / 2.0;
-    const close_half = state_pkg.DURATION_PALETTE_CLOSE_MS / 2.0;
+    const open_mid_tick_ms: f32 = 70.0;
+    const close_mid_tick_ms: f32 = 50.0;
 
     // 1. Open palette: starts animation to 1.0
     try state.openPalette(.actions);
@@ -115,11 +115,11 @@ test "sysUpdateAnimations palette reveal and close transition lifecycle" {
     try std.testing.expect(state.viewer.hasActiveAnimation());
     try std.testing.expect(state.isBusy());
 
-    // 2. Tick 50% through open duration
+    // 2. Tick mid-flight through open spring
     sysUpdateAnimations(.{
         .state = &state,
         .frame_allocator = allocator,
-        .delta_time_ms = open_half,
+        .delta_time_ms = open_mid_tick_ms,
     });
     try std.testing.expect(state.viewer.animations.get(.palette_reveal) > 0.4);
     try std.testing.expect(state.viewer.animations.get(.palette_reveal) < 1.0);
@@ -154,7 +154,7 @@ test "sysUpdateAnimations palette reveal and close transition lifecycle" {
     sysUpdateAnimations(.{
         .state = &state,
         .frame_allocator = allocator,
-        .delta_time_ms = close_half,
+        .delta_time_ms = close_mid_tick_ms,
     });
     switch (state.viewer.ui.palette.lifecycle) {
         .closing => {},
@@ -260,14 +260,8 @@ test "sysUpdateAnimations title_overlay auto-hide timeout and fade-out" {
 
     const now: u64 = 1000;
 
-    // Start open animation and set auto-hide timeout in the past
-    state.viewer.animations.start(
-        .title_overlay,
-        1.0,
-        state_pkg.DURATION_TITLE_OVERLAY_OPEN_MS,
-        .ease_out_quad,
-    );
-    state.viewer.animations.settleAll();
+    // Start settled open and set auto-hide timeout in the past
+    state.viewer.animations.setImmediate(.title_overlay, 1.0);
     state.viewer.ui.overlays.title_display = .{
         .transient = .{ .timeout_ms = @max(now -| 10, 1) },
     };
@@ -308,15 +302,9 @@ test "sysUpdateAnimations snackbar auto-hide timeout and fade-out" {
 
     const now: u64 = 1000;
 
-    // Start snackbar animation with message and auto-hide timeout in the past
+    // Start snackbar settled open with expired auto-hide timeout
     state.viewer.ui.snackbar.show("Filter: Lanczos3", @max(now -| 10, 1));
-    state.viewer.animations.start(
-        .snackbar,
-        1.0,
-        state_pkg.DURATION_SNACKBAR_OPEN_MS,
-        .ease_out_quad,
-    );
-    state.viewer.animations.settleAll();
+    state.viewer.animations.setImmediate(.snackbar, 1.0);
 
     sysUpdateAnimations(.{
         .state = &state,

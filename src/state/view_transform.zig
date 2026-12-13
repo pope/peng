@@ -304,15 +304,6 @@ pub const ThumbnailPadding = union(enum) {
             },
         };
     }
-
-    /// Returns the pixel margin padding applied to container boundaries.
-    pub fn getPaddingPx(self: ThumbnailPadding) f32 {
-        return switch (self) {
-            .none => 0.0,
-            .letterbox => |lb| lb.pad_px,
-            .pillarbox => |pb| pb.pad_px,
-        };
-    }
 };
 
 /// Computes normalized thumbnail padding to remove letterbox/pillarbox margins
@@ -574,7 +565,6 @@ test "computeThumbnailPadding tagged union variants" {
         },
         else => unreachable,
     }
-    try std.testing.expectEqual(@as(f32, 8.0), lb_pad.getPaddingPx());
 
     // Pillarbox test
     const pb_pad = computeThumbnailPadding(
@@ -606,7 +596,6 @@ test "computeThumbnailPadding tagged union variants" {
         false,
     );
     try std.testing.expectEqual(ThumbnailPadding.none, none_pad);
-    try std.testing.expectEqual(@as(f32, 0.0), none_pad.getPaddingPx());
 }
 
 test "computePresetZoom calculations" {

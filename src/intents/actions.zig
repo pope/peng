@@ -103,127 +103,11 @@ pub const FlatShortcut = struct {
     intent: AppIntent,
 };
 
-/// Unique identifier for each capability or action in the application.
-pub const ActionId = enum {
-    // Navigation
-    next_image,
-    prev_image,
-    first_image,
-    last_image,
-    go_to_image_dialog,
-    refresh_directory,
-
-    // Image triage & classification
-    mark_pick,
-    mark_reject,
-    unflag,
-    cycle_view_mode,
-    toggle_raw_jpeg_stacking,
-    toggle_pair_stream,
-    precache_directory,
-
-    // Overlays & UI
-    toggle_info,
-    toggle_manga_mode,
-    toggle_stats,
-    toggle_atlas,
-    toggle_edit_panel,
-    toggle_title,
-    toggle_snackbar,
-    toggle_crossfade,
-    toggle_fullscreen,
-    toggle_windowless,
-    file_finder,
-    directory_navigator,
-    toggle_debug_thumb,
-    command_palette,
-    start_slideshow_dialog,
-    stop_slideshow,
-    toggle_blur,
-
-    // Spatial & Viewport
-    zoom_in,
-    zoom_out,
-    zoom_step_in,
-    zoom_step_out,
-    reset_zoom,
-    rotate_cw,
-    rotate_ccw,
-    reset_rotation,
-
-    // Scaling Modes (individual palette items)
-    cycle_scale_mode,
-    scale_none,
-    scale_shrink,
-    scale_full,
-    scale_crop,
-    scale_fit_width,
-    scale_fit_height,
-
-    // Resampling Filters (individual palette items)
-    cycle_filter,
-    cycle_filter_prev,
-    filter_nearest,
-    filter_linear,
-    filter_pixel_art,
-    filter_mitchell,
-    filter_lanczos3,
-    filter_fsr,
-    filter_tiny_cnn,
-
-    // Color adjustments
-    increase_brightness,
-    decrease_brightness,
-    increase_contrast,
-    decrease_contrast,
-    reset_adjustments,
-    toggle_compare,
-    set_brightness_dialog,
-    set_contrast_dialog,
-    set_contrast_blend_dialog,
-    set_highlights_dialog,
-    set_shadows_dialog,
-    set_whites_dialog,
-    set_blacks_dialog,
-    set_temperature_dialog,
-    set_tint_dialog,
-    set_vibrance_dialog,
-    set_saturation_dialog,
-    set_clarity_dialog,
-    set_texture_dialog,
-
-    // Lifecycle
-    quit,
-    quit_server,
-
-    // Non-palette capabilities (CLI / IPC parameters)
-    open_config,
-    preview_config,
-    selections_config,
-    clear_selections_config,
-    scale_config,
-    zoom_config,
-    pan_config,
-    adjust_config,
-    tone_config,
-    color_config,
-    presence_config,
-    clarity_config,
-    texture_config,
-    compare_config,
-    filter_config,
-    palette_config,
-    view_config,
-    wait_load,
-    screenshot_config,
-};
-
-/// Master declaration record uniting UI metadata, shortcuts, intent, CLI flags, and IPC verbs.
+/// Master declaration record uniting UI metadata, shortcuts, intent, CLI flags,
+/// and IPC verbs.
 pub const ActionDef = struct {
-    id: ActionId,
     title: []const u8,
     shortcut_text: []const u8 = "",
-    description: []const u8 = "",
     show_in_palette: bool = true,
     gui_only: bool = false,
     shortcuts: []const KeyboardShortcut = &.{},
@@ -232,14 +116,35 @@ pub const ActionDef = struct {
     ipc: ?IpcCommandDesc = null,
 };
 
+const edit_param_prompt_actions: [types.specs.len]ActionDef = blk: {
+    var result: [types.specs.len]ActionDef = undefined;
+    for (types.specs, 0..) |spec, i| {
+        result[i] = .{
+            .title = spec.prompt_label ++ " (Type Value)...",
+            .shortcut_text = "",
+            .show_in_palette = true,
+            .shortcuts = &.{},
+            .intent = .{
+                .set_palette = .{
+                    .mode = .{
+                        .prompt = .{ .edit_param = spec.param },
+                    },
+                },
+            },
+        };
+    }
+    break :blk result;
+};
+
 /// Master unified capabilities and actions registry.
-/// Items 0..42 correspond to the standard UI Command Palette items.
-pub const actions = [_]ActionDef{
+pub const actions = base_actions_head ++
+    edit_param_prompt_actions ++
+    base_actions_tail;
+
+const base_actions_head = [_]ActionDef{
     .{
-        .id = .next_image,
         .title = "Next Image",
         .shortcut_text = "Space / n / ] / Right",
-        .description = "Advance to the next image in the active queue",
         .show_in_palette = true,
         .shortcuts = &.{
             .{ .key = .space },
@@ -251,10 +156,8 @@ pub const actions = [_]ActionDef{
         .ipc = .{ .name = "next / prev", .description = "Navigate images" },
     },
     .{
-        .id = .prev_image,
         .title = "Previous Image",
         .shortcut_text = "Backspace / p / [ / Left",
-        .description = "Return to the previous image in the active queue",
         .show_in_palette = true,
         .shortcuts = &.{
             .{ .key = .backspace },
@@ -265,19 +168,15 @@ pub const actions = [_]ActionDef{
         .intent = .prev_image,
     },
     .{
-        .id = .toggle_info,
         .title = "Toggle Image Info",
         .shortcut_text = "D",
-        .description = "Toggle image metadata and file info overlay",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_d }},
         .intent = .toggle_info,
     },
     .{
-        .id = .toggle_manga_mode,
         .title = "Toggle Manga Mode (RTL)",
         .shortcut_text = "M",
-        .description = "Toggle right-to-left manga reading mode",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_m }},
         .intent = .toggle_manga_mode,
@@ -288,10 +187,8 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .toggle_stats,
         .title = "Toggle Stats for Nerds (Performance Overlay)",
         .shortcut_text = "Shift+D",
-        .description = "Toggle rendering FPS, frame timing, and performance metrics",
         .show_in_palette = true,
         .shortcuts = &.{
             .{ .key = .char_d, .mod = .{ .shift = true } },
@@ -299,38 +196,30 @@ pub const actions = [_]ActionDef{
         .intent = .toggle_stats,
     },
     .{
-        .id = .toggle_fullscreen,
         .title = "Toggle Fullscreen",
         .shortcut_text = "F / F11",
-        .description = "Toggle borderless fullscreen mode",
         .show_in_palette = true,
         .gui_only = true,
         .shortcuts = &.{ .{ .key = .char_f }, .{ .key = .f11 } },
         .intent = .toggle_fullscreen,
     },
     .{
-        .id = .file_finder,
         .title = "Open File Finder...",
         .shortcut_text = "Ctrl+P",
-        .description = "Open fuzzy file search palette",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_p, .mod = .{ .ctrl = true } }},
         .intent = .{ .set_palette = .{ .mode = .files } },
     },
     .{
-        .id = .directory_navigator,
         .title = "Navigate Directories...",
         .shortcut_text = "Ctrl+O",
-        .description = "Open directory navigation palette",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_o, .mod = .{ .ctrl = true } }},
         .intent = .{ .set_palette = .{ .mode = .directory_navigator } },
     },
     .{
-        .id = .toggle_debug_thumb,
         .title = "Toggle Debug Thumbnail Overlay",
         .shortcut_text = "Ctrl+T",
-        .description = "Toggle embedded thumbnail preview overlay",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_t, .mod = .{ .ctrl = true } }},
         .intent = .toggle_debug_thumb,
@@ -341,10 +230,8 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .quit,
         .title = "Quit",
         .shortcut_text = "Q / Esc",
-        .description = "Exit the viewer (or hide window in server mode)",
         .show_in_palette = true,
         .shortcuts = &.{ .{ .key = .char_q }, .{ .key = .escape } },
         .intent = .quit,
@@ -354,64 +241,50 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .first_image,
         .title = "First Image",
         .shortcut_text = "Home",
-        .description = "Jump to first image in directory",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .home }},
         .intent = .first_image,
     },
     .{
-        .id = .last_image,
         .title = "Last Image",
         .shortcut_text = "End",
-        .description = "Jump to last image in directory",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .end }},
         .intent = .last_image,
     },
     .{
-        .id = .zoom_in,
         .title = "Zoom In",
         .shortcut_text = "I / = / +",
-        .description = "Zoom in by scaling viewport",
         .show_in_palette = true,
         .shortcuts = &.{ .{ .key = .char_i }, .{ .key = .equals } },
         .intent = .zoom_in,
     },
     .{
-        .id = .zoom_out,
         .title = "Zoom Out",
         .shortcut_text = "O / -",
-        .description = "Zoom out by scaling viewport",
         .show_in_palette = true,
         .shortcuts = &.{ .{ .key = .char_o }, .{ .key = .minus } },
         .intent = .zoom_out,
     },
     .{
-        .id = .zoom_step_in,
         .title = "Zoom Step In (Predefined)",
         .shortcut_text = "Shift+I",
-        .description = "Jump to the next predefined zoom level",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_i, .mod = .{ .shift = true } }},
         .intent = .zoom_step_in,
     },
     .{
-        .id = .zoom_step_out,
         .title = "Zoom Step Out (Predefined)",
         .shortcut_text = "Shift+O",
-        .description = "Jump to the previous predefined zoom level",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_o, .mod = .{ .shift = true } }},
         .intent = .zoom_step_out,
     },
     .{
-        .id = .reset_zoom,
         .title = "Reset Zoom & Pan",
         .shortcut_text = "R / 0",
-        .description = "Reset zoom factor and pan offset back to center",
         .show_in_palette = true,
         .shortcuts = &.{ .{ .key = .char_r }, .{ .key = .char_0 } },
         .intent = .reset_zoom,
@@ -421,59 +294,45 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .scale_none,
         .title = "Set Scale Mode: 100% (Actual Size)",
         .shortcut_text = "A",
-        .description = "Display image at native 1:1 pixel resolution",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_a }},
         .intent = .{ .set_scale = .none },
     },
     .{
-        .id = .scale_shrink,
         .title = "Set Scale Mode: Fit if Larger (Shrink)",
-        .description = "Downscale image to fit viewport only if larger than window",
         .show_in_palette = true,
         .shortcuts = &.{},
         .intent = .{ .set_scale = .shrink },
     },
     .{
-        .id = .scale_full,
         .title = "Set Scale Mode: Fit Window (Full)",
-        .description = "Scale image to fit within window while preserving aspect ratio",
         .show_in_palette = true,
         .shortcuts = &.{},
         .intent = .{ .set_scale = .full },
     },
     .{
-        .id = .scale_crop,
         .title = "Set Scale Mode: Fill Window (Crop)",
-        .description = "Scale image to completely fill window, cropping overflow",
         .show_in_palette = true,
         .shortcuts = &.{},
         .intent = .{ .set_scale = .crop },
     },
     .{
-        .id = .scale_fit_width,
         .title = "Set Scale Mode: Fit Width",
-        .description = "Scale image width to match window width",
         .show_in_palette = true,
         .shortcuts = &.{},
         .intent = .{ .set_scale = .fit_width },
     },
     .{
-        .id = .scale_fit_height,
         .title = "Set Scale Mode: Fit Height",
-        .description = "Scale image height to match window height",
         .show_in_palette = true,
         .shortcuts = &.{},
         .intent = .{ .set_scale = .fit_height },
     },
     .{
-        .id = .rotate_cw,
         .title = "Rotate Clockwise (90°)",
         .shortcut_text = ">",
-        .description = "Rotate viewport clockwise by 90 degrees",
         .show_in_palette = true,
         .shortcuts = &.{
             .{ .key = .greater },
@@ -482,10 +341,8 @@ pub const actions = [_]ActionDef{
         .intent = .rotate_cw,
     },
     .{
-        .id = .rotate_ccw,
         .title = "Rotate Counter-Clockwise (90°)",
         .shortcut_text = "<",
-        .description = "Rotate viewport counter-clockwise by 90 degrees",
         .show_in_palette = true,
         .shortcuts = &.{
             .{ .key = .less },
@@ -494,74 +351,56 @@ pub const actions = [_]ActionDef{
         .intent = .rotate_ccw,
     },
     .{
-        .id = .reset_rotation,
         .title = "Reset Rotation",
-        .description = "Reset rotation back to 0 degrees",
         .show_in_palette = true,
         .shortcuts = &.{},
         .intent = .reset_rotation,
     },
     .{
-        .id = .filter_nearest,
         .title = "Set Scaling Filter: Nearest Neighbor",
-        .description = "Sharp point sampling filter for pixel art",
         .show_in_palette = true,
         .shortcuts = &.{},
         .intent = .{ .set_filter = .nearest },
     },
     .{
-        .id = .filter_linear,
         .title = "Set Scaling Filter: Bilinear (Smooth)",
-        .description = "Standard bilinear hardware texture filtering",
         .show_in_palette = true,
         .shortcuts = &.{},
         .intent = .{ .set_filter = .linear },
     },
     .{
-        .id = .filter_pixel_art,
         .title = "Set Scaling Filter: Pixel Art (Crisp)",
-        .description = "Smooth pixel art scaling without blur or distortion",
         .show_in_palette = true,
         .shortcuts = &.{},
         .intent = .{ .set_filter = .pixel_art },
     },
     .{
-        .id = .filter_mitchell,
         .title = "Set Scaling Filter: Mitchell-Netravali (HQ Bicubic)",
-        .description = "High-quality cubic filter balancing sharpness and ringing",
         .show_in_palette = true,
         .shortcuts = &.{},
         .intent = .{ .set_filter = .mitchell },
     },
     .{
-        .id = .filter_lanczos3,
         .title = "Set Scaling Filter: Lanczos3 (Ultra HQ Resampler)",
-        .description = "Ultra high quality 3-lobe sinc reconstruction resampler",
         .show_in_palette = true,
         .shortcuts = &.{},
         .intent = .{ .set_filter = .lanczos3 },
     },
     .{
-        .id = .filter_fsr,
         .title = "Set Scaling Filter: AMD FSR 1.0 (EASU + RCAS)",
-        .description = "Directional edge reconstruction with contrast-adaptive sharpening",
         .show_in_palette = true,
         .shortcuts = &.{},
         .intent = .{ .set_filter = .fsr },
     },
     .{
-        .id = .filter_tiny_cnn,
         .title = "Set Scaling Filter: Tiny CNN (Neural Super-Resolution)",
-        .description = "Learned sub-pixel convolutional neural network running in GPU registers",
         .show_in_palette = true,
         .shortcuts = &.{},
         .intent = .{ .set_filter = .tiny_cnn },
     },
     .{
-        .id = .toggle_edit_panel,
         .title = "Toggle Edit Panel",
         .shortcut_text = "E",
-        .description = "Open or close image adjustments side panel",
         .show_in_palette = true,
         .gui_only = true,
         .shortcuts = &.{.{ .key = .char_e }},
@@ -573,10 +412,8 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .increase_brightness,
         .title = "Increase Brightness (+5%)",
         .shortcut_text = "B",
-        .description = "Brighten image exposure by 5%",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_b }},
         .intent = .{
@@ -586,10 +423,8 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .decrease_brightness,
         .title = "Decrease Brightness (-5%)",
         .shortcut_text = "Shift+B",
-        .description = "Darken image exposure by 5%",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_b, .mod = .{ .shift = true } }},
         .intent = .{
@@ -599,10 +434,8 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .increase_contrast,
         .title = "Increase Contrast (+5%)",
         .shortcut_text = "C",
-        .description = "Increase dynamic contrast by 5%",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_c }},
         .intent = .{
@@ -612,10 +445,8 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .decrease_contrast,
         .title = "Decrease Contrast (-5%)",
         .shortcut_text = "Shift+C",
-        .description = "Decrease dynamic contrast by 5%",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_c, .mod = .{ .shift = true } }},
         .intent = .{
@@ -625,10 +456,8 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .reset_adjustments,
         .title = "Reset Adjustments",
         .shortcut_text = "Shift+R",
-        .description = "Reset all color and tonal adjustments back to neutral defaults",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_r, .mod = .{ .shift = true } }},
         .intent = .{ .adjust = .reset_all },
@@ -638,214 +467,18 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .toggle_compare,
         .title = "Toggle Before / After (Original vs Adjusted)",
         .shortcut_text = "\\",
-        .description = "Compare original unadjusted image with current adjustments",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .backslash }},
         .intent = .{ .adjust = .toggle_compare },
     },
+};
+
+const base_actions_tail = [_]ActionDef{
     .{
-        .id = .set_brightness_dialog,
-        .title = "Set Brightness (Type Value)...",
-        .shortcut_text = "",
-        .description = "Open numeric input dialog to set brightness (-1.0 to 1.0)",
-        .show_in_palette = true,
-        .shortcuts = &.{},
-        .intent = .{
-            .set_palette = .{
-                .mode = .{
-                    .prompt = .{ .edit_param = .brightness },
-                },
-            },
-        },
-    },
-    .{
-        .id = .set_contrast_dialog,
-        .title = "Set Contrast (Type Value)...",
-        .shortcut_text = "",
-        .description = "Open numeric input dialog to set exact contrast (0.0 to 3.0)",
-        .show_in_palette = true,
-        .shortcuts = &.{},
-        .intent = .{
-            .set_palette = .{
-                .mode = .{
-                    .prompt = .{ .edit_param = .contrast },
-                },
-            },
-        },
-    },
-    .{
-        .id = .set_contrast_blend_dialog,
-        .title = "Set Contrast Blend (Type Value)...",
-        .shortcut_text = "",
-        .description = "Open numeric input dialog for contrast blend (0.0 to 1.0)",
-        .show_in_palette = true,
-        .shortcuts = &.{},
-        .intent = .{
-            .set_palette = .{
-                .mode = .{
-                    .prompt = .{ .edit_param = .contrast_blend },
-                },
-            },
-        },
-    },
-    .{
-        .id = .set_highlights_dialog,
-        .title = "Set Highlights (Type Value)...",
-        .shortcut_text = "",
-        .description = "Open numeric input dialog to set highlights (-1.0 to 1.0)",
-        .show_in_palette = true,
-        .shortcuts = &.{},
-        .intent = .{
-            .set_palette = .{
-                .mode = .{
-                    .prompt = .{ .edit_param = .highlights },
-                },
-            },
-        },
-    },
-    .{
-        .id = .set_shadows_dialog,
-        .title = "Set Shadows (Type Value)...",
-        .shortcut_text = "",
-        .description = "Open numeric input dialog to set shadows (-1.0 to 1.0)",
-        .show_in_palette = true,
-        .shortcuts = &.{},
-        .intent = .{
-            .set_palette = .{
-                .mode = .{
-                    .prompt = .{ .edit_param = .shadows },
-                },
-            },
-        },
-    },
-    .{
-        .id = .set_whites_dialog,
-        .title = "Set Whites (Type Value)...",
-        .shortcut_text = "",
-        .description = "Open numeric input dialog to set exact whites (-1.0 to 1.0)",
-        .show_in_palette = true,
-        .shortcuts = &.{},
-        .intent = .{
-            .set_palette = .{
-                .mode = .{
-                    .prompt = .{ .edit_param = .whites },
-                },
-            },
-        },
-    },
-    .{
-        .id = .set_blacks_dialog,
-        .title = "Set Blacks (Type Value)...",
-        .shortcut_text = "",
-        .description = "Open numeric input dialog to set exact blacks (-1.0 to 1.0)",
-        .show_in_palette = true,
-        .shortcuts = &.{},
-        .intent = .{
-            .set_palette = .{
-                .mode = .{
-                    .prompt = .{ .edit_param = .blacks },
-                },
-            },
-        },
-    },
-    .{
-        .id = .set_temperature_dialog,
-        .title = "Set Temperature (Type Value)...",
-        .shortcut_text = "",
-        .description = "Open numeric input dialog to set temperature (-1.0 to 1.0)",
-        .show_in_palette = true,
-        .shortcuts = &.{},
-        .intent = .{
-            .set_palette = .{
-                .mode = .{
-                    .prompt = .{ .edit_param = .temperature },
-                },
-            },
-        },
-    },
-    .{
-        .id = .set_tint_dialog,
-        .title = "Set Tint (Type Value)...",
-        .shortcut_text = "",
-        .description = "Open numeric input dialog to set exact tint (-1.0 to 1.0)",
-        .show_in_palette = true,
-        .shortcuts = &.{},
-        .intent = .{
-            .set_palette = .{
-                .mode = .{
-                    .prompt = .{ .edit_param = .tint },
-                },
-            },
-        },
-    },
-    .{
-        .id = .set_vibrance_dialog,
-        .title = "Set Vibrance (Type Value)...",
-        .shortcut_text = "",
-        .description = "Open numeric input dialog to set vibrance (-1.0 to 1.0)",
-        .show_in_palette = true,
-        .shortcuts = &.{},
-        .intent = .{
-            .set_palette = .{
-                .mode = .{
-                    .prompt = .{ .edit_param = .vibrance },
-                },
-            },
-        },
-    },
-    .{
-        .id = .set_saturation_dialog,
-        .title = "Set Saturation (Type Value)...",
-        .shortcut_text = "",
-        .description = "Open numeric input dialog to set saturation (-1.0 to 1.0)",
-        .show_in_palette = true,
-        .shortcuts = &.{},
-        .intent = .{
-            .set_palette = .{
-                .mode = .{
-                    .prompt = .{ .edit_param = .saturation },
-                },
-            },
-        },
-    },
-    .{
-        .id = .set_clarity_dialog,
-        .title = "Set Clarity (Type Value)...",
-        .shortcut_text = "",
-        .description = "Open numeric input dialog to set clarity (-1.0 to 1.0)",
-        .show_in_palette = true,
-        .shortcuts = &.{},
-        .intent = .{
-            .set_palette = .{
-                .mode = .{
-                    .prompt = .{ .edit_param = .clarity },
-                },
-            },
-        },
-    },
-    .{
-        .id = .set_texture_dialog,
-        .title = "Set Texture (Type Value)...",
-        .shortcut_text = "",
-        .description = "Open numeric input dialog to set texture (-1.0 to 1.0)",
-        .show_in_palette = true,
-        .shortcuts = &.{},
-        .intent = .{
-            .set_palette = .{
-                .mode = .{
-                    .prompt = .{ .edit_param = .texture },
-                },
-            },
-        },
-    },
-    .{
-        .id = .go_to_image_dialog,
         .title = "Go to Image...",
         .shortcut_text = "Shift+G",
-        .description = "Open numeric input dialog to jump to image number",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_g, .mod = .{ .shift = true } }},
         .intent = .{
@@ -857,10 +490,8 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .command_palette,
         .title = "Search Actions (Command Palette)",
         .shortcut_text = ": / ? / F1 / Ctrl+Shift+P",
-        .description = "Open interactive searchable command palette",
         .show_in_palette = true,
         .shortcuts = &.{
             .{ .key = .f1 },
@@ -874,9 +505,7 @@ pub const actions = [_]ActionDef{
         .intent = .{ .set_palette = .{ .mode = .actions } },
     },
     .{
-        .id = .start_slideshow_dialog,
         .title = "Start Slide Show...",
-        .description = "Open slideshow interval dialog and start automatic playback",
         .show_in_palette = true,
         .shortcuts = &.{},
         .intent = .{
@@ -888,17 +517,13 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .stop_slideshow,
         .title = "Stop Slide Show",
-        .description = "Pause or terminate automatic slideshow playback",
         .show_in_palette = true,
         .shortcuts = &.{},
         .intent = .stop_slideshow,
     },
     .{
-        .id = .toggle_blur,
         .title = "Toggle Background Blur",
-        .description = "Enable or disable glassmorphism background blur behind overlays",
         .show_in_palette = true,
         .gui_only = true,
         .shortcuts = &.{},
@@ -921,10 +546,8 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .toggle_title,
         .title = "Toggle Title Bar Overlay",
         .shortcut_text = "T",
-        .description = "Toggle floating blurred title bar overlay on top of image",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_t }},
         .intent = .toggle_title,
@@ -944,10 +567,8 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .toggle_snackbar,
         .title = "Toggle Snackbar Notifications",
         .shortcut_text = "",
-        .description = "Toggle visual notification confirmations for app actions",
         .show_in_palette = true,
         .gui_only = true,
         .shortcuts = &.{},
@@ -959,10 +580,8 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .toggle_crossfade,
         .title = "Toggle Image Crossfade",
         .shortcut_text = "",
-        .description = "Toggle smooth dissolve transitions during image navigation",
         .show_in_palette = true,
         .gui_only = true,
         .shortcuts = &.{},
@@ -974,39 +593,29 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .cycle_scale_mode,
         .title = "Cycle Scale Mode",
         .shortcut_text = "S",
-        .description = "Cycle through image scaling modes " ++
-            "(Shrink, Full, Crop, Actual, Fit Width/Height)",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_s }},
         .intent = .cycle_scale_mode,
     },
     .{
-        .id = .cycle_filter,
         .title = "Cycle Resampling Filter",
         .shortcut_text = "Shift+S",
-        .description = "Cycle through GPU resampling shaders " ++
-            "(Nearest, Linear, Mitchell, Lanczos3, etc.)",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_s, .mod = .{ .shift = true } }},
         .intent = .cycle_filter,
     },
     .{
-        .id = .cycle_filter_prev,
         .title = "Cycle Resampling Filter (Previous)",
         .shortcut_text = "Alt+Shift+S",
-        .description = "Cycle backward through GPU resampling shaders in reverse order",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_s, .mod = .{ .shift = true, .alt = true } }},
         .intent = .cycle_filter_prev,
     },
     .{
-        .id = .refresh_directory,
         .title = "Refresh Directory",
         .shortcut_text = "F5 / Ctrl+R",
-        .description = "Re-scan the current directory or archive to pick up added/removed files",
         .show_in_palette = true,
         .shortcuts = &.{
             .{ .key = .f5 },
@@ -1015,9 +624,7 @@ pub const actions = [_]ActionDef{
         .intent = .refresh_directory,
     },
     .{
-        .id = .toggle_windowless,
         .title = "Toggle Windowless Mode (Borderless)",
-        .description = "Toggle window borders and decorations",
         .show_in_palette = true,
         .gui_only = true,
         .shortcuts = &.{},
@@ -1037,49 +644,39 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .mark_pick,
         .title = "Flag as Pick",
         .shortcut_text = "z",
-        .description = "Flag current image as Pick",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_z }},
         .intent = .mark_pick,
         .ipc = .{ .name = "pick", .description = "Flag current image as Pick" },
     },
     .{
-        .id = .mark_reject,
         .title = "Flag as Reject",
         .shortcut_text = "x",
-        .description = "Flag current image as Reject",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_x }},
         .intent = .mark_reject,
         .ipc = .{ .name = "reject", .description = "Flag current image as Reject" },
     },
     .{
-        .id = .unflag,
         .title = "Unflag Image",
         .shortcut_text = "u",
-        .description = "Clear triage flag on current image",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_u }},
         .intent = .unflag,
         .ipc = .{ .name = "unflag", .description = "Clear triage flag on current image" },
     },
     .{
-        .id = .cycle_view_mode,
         .title = "Cycle View Filter",
         .shortcut_text = "v",
-        .description = "Cycle active view filter (Default, Picks, Rejects, Unflagged, All)",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_v }},
         .intent = .cycle_view_mode,
     },
     .{
-        .id = .toggle_raw_jpeg_stacking,
         .title = "Toggle RAW+JPEG Stacking",
         .shortcut_text = "Alt+J",
-        .description = "Toggle grouping of RAW and companion JPEG files",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_j, .mod = .{ .alt = true } }},
         .intent = .toggle_raw_jpeg_stacking,
@@ -1104,10 +701,8 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .toggle_pair_stream,
         .title = "Toggle RAW/JPEG Stream",
         .shortcut_text = "J",
-        .description = "Toggle active display stream between RAW preview and companion JPEG",
         .show_in_palette = true,
         .shortcuts = &.{.{ .key = .char_j }},
         .intent = .toggle_pair_stream,
@@ -1117,10 +712,8 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .precache_directory,
         .title = "Pre-cache Directory Thumbnails",
         .shortcut_text = "",
-        .description = "Pre-generate Freedesktop shared thumbnails for the current directory",
         .show_in_palette = true,
         .shortcuts = &.{},
         .intent = .precache_directory,
@@ -1130,20 +723,16 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .toggle_atlas,
         .title = "Toggle Font Atlas Debug Overlay",
         .shortcut_text = "Shift+A",
-        .description = "Toggle live GPU font atlas and shelf metrics",
         .show_in_palette = true,
         .gui_only = true,
         .shortcuts = &.{.{ .key = .char_a, .mod = .{ .shift = true } }},
         .intent = .toggle_atlas,
     },
     .{
-        .id = .quit_server,
         .title = "Quit Server",
         .shortcut_text = "Ctrl+Q",
-        .description = "Terminate Peng and stop any resident server",
         .show_in_palette = true,
         .gui_only = true,
         .shortcuts = &.{.{ .key = .char_q, .mod = .{ .ctrl = true } }},
@@ -1152,9 +741,7 @@ pub const actions = [_]ActionDef{
 
     // --- Non-Palette Capabilities (CLI flags and IPC verbs) ---
     .{
-        .id = .scale_config,
         .title = "Scale Mode Configuration",
-        .description = "Set fit mode (" ++ scale_modes_string ++ ")",
         .show_in_palette = false,
         .cli = &.{
             .{
@@ -1173,9 +760,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .zoom_config,
         .title = "Zoom Configuration",
-        .description = "Set zoom factor (0.1 - 10.0)",
         .show_in_palette = false,
         .ipc = .{
             .name = "zoom",
@@ -1184,9 +769,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .pan_config,
         .title = "Pan Configuration",
-        .description = "Set pan offset in pixels",
         .show_in_palette = false,
         .ipc = .{
             .name = "pan",
@@ -1195,9 +778,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .adjust_config,
         .title = "Color Adjustment Configuration",
-        .description = "Adjust brightness, contrast, and contrast blend",
         .show_in_palette = false,
         .ipc = .{
             .name = "adjust",
@@ -1206,9 +787,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .tone_config,
         .title = "Tone Adjustment Configuration",
-        .description = "Adjust highlights, shadows, whites, and blacks",
         .show_in_palette = false,
         .ipc = .{
             .name = "tone",
@@ -1217,9 +796,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .color_config,
         .title = "Color Balance Configuration",
-        .description = "Adjust temperature, tint, vibrance, and saturation",
         .show_in_palette = false,
         .ipc = .{
             .name = "color",
@@ -1228,9 +805,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .presence_config,
         .title = "Presence Adjustment Configuration",
-        .description = "Adjust clarity and texture",
         .show_in_palette = false,
         .ipc = .{
             .name = "presence",
@@ -1239,9 +814,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .clarity_config,
         .title = "Clarity Configuration",
-        .description = "Set midtone local contrast clarity (-1.0 to 1.0)",
         .show_in_palette = false,
         .ipc = .{
             .name = "clarity",
@@ -1250,9 +823,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .texture_config,
         .title = "Texture Configuration",
-        .description = "Set fine detail texture (-1.0 to 1.0)",
         .show_in_palette = false,
         .ipc = .{
             .name = "texture",
@@ -1261,9 +832,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .compare_config,
         .title = "Compare Mode Configuration",
-        .description = "Toggle Before/After comparison mode",
         .show_in_palette = false,
         .ipc = .{
             .name = "compare",
@@ -1272,9 +841,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .filter_config,
         .title = "Resampling Filter Configuration",
-        .description = "Apply resampling shader (" ++ filter_modes_string ++ ")",
         .show_in_palette = false,
         .ipc = .{
             .name = "filter",
@@ -1283,9 +850,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .palette_config,
         .title = "Palette Mode Toggle",
-        .description = "Open or close command/file/slideshow palette",
         .show_in_palette = false,
         .ipc = .{
             .name = "palette",
@@ -1294,9 +859,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .view_config,
         .title = "Set View Filter",
-        .description = "Set active view filter mode",
         .show_in_palette = false,
         .ipc = .{
             .name = "view",
@@ -1305,9 +868,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .open_config,
         .title = "Open Path",
-        .description = "Show window or open an image, directory, or archive",
         .show_in_palette = false,
         .ipc = .{
             .name = "open",
@@ -1316,9 +877,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .preview_config,
         .title = "Terminal Image Preview",
-        .description = "Render a fast terminal preview via Kitty graphics",
         .show_in_palette = false,
         .ipc = .{
             .name = "preview",
@@ -1327,9 +886,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .selections_config,
         .title = "List Selections",
-        .description = "Return JSON object of picked and rejected image paths",
         .show_in_palette = false,
         .ipc = .{
             .name = "selections",
@@ -1337,9 +894,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .clear_selections_config,
         .title = "Clear Selections",
-        .description = "Clear all pick and reject classifications",
         .show_in_palette = false,
         .intent = .clear_classifications,
         .ipc = .{
@@ -1348,9 +903,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .wait_load,
         .title = "Wait for Load",
-        .description = "Wait for image decoding to complete",
         .show_in_palette = false,
         .ipc = .{
             .name = "wait_load",
@@ -1358,9 +911,7 @@ pub const actions = [_]ActionDef{
         },
     },
     .{
-        .id = .screenshot_config,
         .title = "Capture Screenshot",
-        .description = "Save rendered frame to a PNG file",
         .show_in_palette = false,
         .ipc = .{
             .name = "screenshot",
@@ -1499,10 +1050,10 @@ test "actions registry projections" {
 test "actions registry invariants and consistency" {
     const testing = std.testing;
 
-    // 1. Verify ActionId uniqueness across all actions
-    for (actions, 0..) |a1, i| {
-        for (actions[i + 1 ..]) |a2| {
-            try testing.expect(a1.id != a2.id);
+    // 1. Verify title uniqueness across all palette actions
+    for (palette_action_items, 0..) |a1, i| {
+        for (palette_action_items[i + 1 ..]) |a2| {
+            try testing.expect(!std.mem.eql(u8, a1.name, a2.name));
         }
     }
 

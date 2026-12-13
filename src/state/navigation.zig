@@ -198,11 +198,6 @@ pub const NavigationState = struct {
         return self.items.items(.entry);
     }
 
-    /// Returns a contiguous slice of all image classifications.
-    pub inline fn getClassifications(self: *const NavigationState) []const Classification {
-        return self.items.items(.classification);
-    }
-
     /// Returns the `MediaEntry` at `idx` if within bounds.
     pub inline fn getMediaEntry(self: *const NavigationState, idx: usize) ?MediaEntry {
         if (idx < self.items.len) {

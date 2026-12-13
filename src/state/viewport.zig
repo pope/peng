@@ -284,18 +284,6 @@ pub const ViewportParams = struct {
         self.compare_original = false;
     }
 
-    /// Adjusts brightness by adding `delta`.
-    pub fn adjustBrightness(self: *ViewportParams, delta: f32) void {
-        self.edits.set(.brightness, self.edits.get(.brightness) + delta);
-        self.compare_original = false;
-    }
-
-    /// Adjusts contrast by adding `delta`.
-    pub fn adjustContrast(self: *ViewportParams, delta: f32) void {
-        self.edits.set(.contrast, self.edits.get(.contrast) + delta);
-        self.compare_original = false;
-    }
-
     /// Rotates the viewport clockwise by 90 degrees with 360-degree
     /// normalization.
     pub fn rotateCw(self: *ViewportParams) void {
@@ -815,7 +803,7 @@ test "ViewportParams Before/After comparison lifecycle" {
     try std.testing.expect(!vp.compare_original);
 
     // Apply adjustments
-    vp.adjustBrightness(0.2);
+    vp.setAdjustments(0.2, 1.0);
     try std.testing.expect(vp.hasAdjustments());
     try std.testing.expect(!vp.compare_original);
 
@@ -827,16 +815,10 @@ test "ViewportParams Before/After comparison lifecycle" {
     vp.toggleCompare();
     try std.testing.expect(!vp.compare_original);
 
-    // Toggle on then verify adjustBrightness resets compare_original
+    // Toggle on then verify setAdjustments resets compare_original
     vp.toggleCompare();
     try std.testing.expect(vp.compare_original);
-    vp.adjustBrightness(-0.1);
-    try std.testing.expect(!vp.compare_original);
-
-    // Toggle on then verify adjustContrast resets compare_original
-    vp.toggleCompare();
-    try std.testing.expect(vp.compare_original);
-    vp.adjustContrast(0.1);
+    vp.setAdjustments(0.1, 1.1);
     try std.testing.expect(!vp.compare_original);
 
     // Toggle on then verify setAdjustments resets compare_original

@@ -32,23 +32,10 @@ pub const DecodeTelemetry = telemetry.DecodeTelemetry;
 pub const DirectionFlags = viewport.DirectionFlags;
 pub const DragState = types.DragState;
 pub const durationToMs = telemetry.durationToMs;
-pub const DURATION_EDIT_PANEL_CLOSE_MS =
-    animation_state.DURATION_EDIT_PANEL_CLOSE_MS;
-pub const DURATION_EDIT_PANEL_OPEN_MS =
-    animation_state.DURATION_EDIT_PANEL_OPEN_MS;
 pub const DURATION_IMAGE_DISSOLVE_MS =
     animation_state.DURATION_IMAGE_DISSOLVE_MS;
-pub const DURATION_PALETTE_CLOSE_MS = animation_state.DURATION_PALETTE_CLOSE_MS;
-pub const DURATION_PALETTE_OPEN_MS = animation_state.DURATION_PALETTE_OPEN_MS;
-pub const DURATION_SNACKBAR_CLOSE_MS =
-    animation_state.DURATION_SNACKBAR_CLOSE_MS;
-pub const DURATION_SNACKBAR_OPEN_MS = animation_state.DURATION_SNACKBAR_OPEN_MS;
 pub const DURATION_THUMB_CROSSFADE_MS =
     animation_state.DURATION_THUMB_CROSSFADE_MS;
-pub const DURATION_TITLE_OVERLAY_CLOSE_MS =
-    animation_state.DURATION_TITLE_OVERLAY_CLOSE_MS;
-pub const DURATION_TITLE_OVERLAY_OPEN_MS =
-    animation_state.DURATION_TITLE_OVERLAY_OPEN_MS;
 pub const SPRING_OMEGA_EDIT_PANEL = animation_state.SPRING_OMEGA_EDIT_PANEL;
 pub const SPRING_OMEGA_PALETTE = animation_state.SPRING_OMEGA_PALETTE;
 pub const SPRING_OMEGA_SNACKBAR = animation_state.SPRING_OMEGA_SNACKBAR;
@@ -59,7 +46,6 @@ pub const EDIT_PANEL_PADDING = types.EDIT_PANEL_PADDING;
 pub const EDIT_PANEL_WIDTH = types.EDIT_PANEL_WIDTH;
 pub const EditPanelHit = interaction.EditPanelHit;
 pub const EditPanelState = types.EditPanelState;
-pub const ElementTag = types.ElementTag;
 pub const FloatingPanel = types.FloatingPanel;
 pub const FloatingPanelKind = interaction.FloatingPanelKind;
 pub const FloatingPanelRects = interaction.FloatingPanelRects;

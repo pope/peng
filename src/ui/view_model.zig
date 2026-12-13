@@ -54,7 +54,7 @@ pub const UiViewModel = struct {
     viewport: ViewportParams,
     palette: *const PaletteState,
     snackbar: SnackbarDisplay = .none,
-    anim_values: [32]f32 = @splat(0.0),
+    anim_values: [state.animation_state.CHANNEL_COUNT]f32 = @splat(0.0),
     transition: CanvasTransition = .none,
     current_time_ms: u64 = 0,
     stats: ViewerStats = .{},

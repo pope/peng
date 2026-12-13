@@ -1956,10 +1956,11 @@ test "executeIntent - set_palette directory_navigator from closing" {
         "stale_child",
     );
     app_st.closePalette();
+    const mid_close_tick_ms: f32 = 50.0;
     sysUpdateAnimations(.{
         .state = &app_st,
         .frame_allocator = allocator,
-        .delta_time_ms = state.DURATION_PALETTE_CLOSE_MS * 0.5,
+        .delta_time_ms = mid_close_tick_ms,
     });
     switch (app_st.viewer.ui.palette.lifecycle) {
         .closing => |m| switch (m) {

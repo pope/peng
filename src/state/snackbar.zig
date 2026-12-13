@@ -37,9 +37,6 @@ pub const SnackbarTrigger = enum(u8) {
     adjust = 13,
 };
 
-pub const TRIGGER_COUNT: usize =
-    @typeInfo(SnackbarTrigger).@"enum".field_names.len;
-
 /// Read-only snapshot of viewport and navigation state passed to formatters.
 pub const SnackbarContext = struct {
     viewport: *const ViewportParams,
@@ -56,11 +53,10 @@ pub const SnackbarContext = struct {
 /// Signature for declarative notification message formatters.
 pub const FormatFn = *const fn (ctx: SnackbarContext, buf: []u8) []const u8;
 
-/// Declarative schema defining what actions trigger a snack bar and how their message is formatted.
+/// Declarative schema defining what actions trigger a snack bar and how their
+/// message is formatted.
 pub const SnackbarRule = struct {
     trigger: SnackbarTrigger,
-    label: []const u8,
-    enabled: bool = true,
     duration_ms: u32 = 1800,
     intents: []const std.meta.Tag(AppIntent),
     format_fn: FormatFn,
@@ -85,24 +81,6 @@ fn formatParamWithLabel(
     var val_buf: [intents.max_edit_value_len]u8 = undefined;
     const val_str = intents.formatEditParamValue(&val_buf, spec, val);
     return std.mem.print(buf, "{s}: {s}", .{ label, val_str }) catch label;
-}
-
-fn formatBrightness(ctx: SnackbarContext, buf: []u8) []const u8 {
-    return formatParamWithLabel(
-        "Brightness",
-        intents.getSpec(.brightness),
-        ctx.viewport.edits.get(.brightness),
-        buf,
-    );
-}
-
-fn formatContrast(ctx: SnackbarContext, buf: []u8) []const u8 {
-    return formatParamWithLabel(
-        "Contrast",
-        intents.getSpec(.contrast),
-        ctx.viewport.edits.get(.contrast),
-        buf,
-    );
 }
 
 fn formatAdjustParam(ctx: SnackbarContext, buf: []u8) []const u8 {
@@ -180,48 +158,18 @@ fn formatViewMode(ctx: SnackbarContext, buf: []u8) []const u8 {
 pub const DEFAULT_SNACKBAR_RULES = [_]SnackbarRule{
     .{
         .trigger = .filter,
-        .label = "Filter",
-        .enabled = true,
         .duration_ms = 1800,
         .intents = &.{ .set_filter, .cycle_filter, .cycle_filter_prev },
         .format_fn = formatFilter,
     },
     .{
         .trigger = .scale_mode,
-        .label = "Scale Mode",
-        .enabled = true,
         .duration_ms = 1800,
         .intents = &.{ .set_scale, .cycle_scale_mode },
         .format_fn = formatScaleMode,
     },
     .{
-        .trigger = .brightness,
-        .label = "Brightness",
-        .enabled = true,
-        .duration_ms = 1800,
-        .intents = &.{},
-        .format_fn = formatBrightness,
-    },
-    .{
-        .trigger = .contrast,
-        .label = "Contrast",
-        .enabled = true,
-        .duration_ms = 1800,
-        .intents = &.{},
-        .format_fn = formatContrast,
-    },
-    .{
-        .trigger = .reset_adjustments,
-        .label = "Reset Adjustments",
-        .enabled = true,
-        .duration_ms = 1800,
-        .intents = &.{},
-        .format_fn = formatResetAdjustments,
-    },
-    .{
         .trigger = .zoom,
-        .label = "Zoom",
-        .enabled = true,
         .duration_ms = 1500,
         .intents = &.{
             .set_zoom,
@@ -235,69 +183,60 @@ pub const DEFAULT_SNACKBAR_RULES = [_]SnackbarRule{
     },
     .{
         .trigger = .rotation,
-        .label = "Rotation",
-        .enabled = true,
         .duration_ms = 1500,
         .intents = &.{ .rotate_cw, .rotate_ccw, .reset_rotation },
         .format_fn = formatRotation,
     },
     .{
         .trigger = .manga_mode,
-        .label = "Manga Mode",
-        .enabled = true,
         .duration_ms = 1800,
         .intents = &.{ .toggle_manga_mode, .set_manga_mode },
         .format_fn = formatMangaMode,
     },
     .{
         .trigger = .crossfade,
-        .label = "Crossfade",
-        .enabled = true,
         .duration_ms = 1800,
         .intents = &.{ .toggle_crossfade, .set_crossfade },
         .format_fn = formatCrossfade,
     },
     .{
-        .trigger = .compare,
-        .label = "Compare Adjustments",
-        .enabled = true,
-        .duration_ms = 1800,
-        .intents = &.{},
-        .format_fn = formatCompare,
-    },
-    .{
         .trigger = .testing,
-        .label = "Testing",
-        .enabled = true,
         .duration_ms = 1800,
         .intents = &.{ .toggle_snackbar, .set_snackbar },
         .format_fn = formatTesting,
     },
     .{
         .trigger = .classification,
-        .label = "Classification",
-        .enabled = true,
         .duration_ms = 1800,
         .intents = &.{ .mark_pick, .mark_reject, .unflag },
         .format_fn = formatClassification,
     },
     .{
         .trigger = .view_mode,
-        .label = "View Filter",
-        .enabled = true,
         .duration_ms = 1800,
         .intents = &.{ .cycle_view_mode, .set_view_mode },
         .format_fn = formatViewMode,
     },
-    .{
-        .trigger = .adjust,
-        .label = "Photo Adjustments",
-        .enabled = true,
-        .duration_ms = 1800,
-        .intents = &.{},
-        .format_fn = formatAdjustParam,
-    },
 };
+
+fn triggerForEditParam(param: EditParam) SnackbarTrigger {
+    return switch (param) {
+        .brightness => .brightness,
+        .contrast => .contrast,
+        .contrast_blend,
+        .highlights,
+        .shadows,
+        .whites,
+        .blacks,
+        .temperature,
+        .tint,
+        .vibrance,
+        .saturation,
+        .clarity,
+        .texture,
+        => .adjust,
+    };
+}
 
 /// Looks up the matching declarative snackbar rule for an executed intent.
 pub fn findRule(intent: AppIntent) ?SnackbarRule {
@@ -305,74 +244,41 @@ pub fn findRule(intent: AppIntent) ?SnackbarRule {
         .adjust => |adj| switch (adj) {
             .toggle_compare, .set_compare => return SnackbarRule{
                 .trigger = .compare,
-                .label = "Compare Adjustments",
-                .enabled = true,
                 .duration_ms = 1800,
                 .intents = &.{},
                 .format_fn = formatCompare,
             },
             .reset_all => return SnackbarRule{
                 .trigger = .reset_adjustments,
-                .label = "Reset Adjustments",
-                .enabled = true,
                 .duration_ms = 1800,
                 .intents = &.{},
                 .format_fn = formatResetAdjustments,
             },
-            .step => |s| {
-                const trigger: SnackbarTrigger = switch (s.param) {
-                    .brightness => .brightness,
-                    .contrast => .contrast,
-                    else => .adjust,
-                };
-                return SnackbarRule{
-                    .trigger = trigger,
-                    .label = "Photo Adjustments",
-                    .enabled = true,
-                    .duration_ms = 1800,
-                    .intents = &.{},
-                    .format_fn = formatAdjustParam,
-                };
+            .step => |s| return SnackbarRule{
+                .trigger = triggerForEditParam(s.param),
+                .duration_ms = 1800,
+                .intents = &.{},
+                .format_fn = formatAdjustParam,
             },
-            .set => |s| {
-                const trigger: SnackbarTrigger = switch (s.param) {
-                    .brightness => .brightness,
-                    .contrast => .contrast,
-                    else => .adjust,
-                };
-                return SnackbarRule{
-                    .trigger = trigger,
-                    .label = "Photo Adjustments",
-                    .enabled = true,
-                    .duration_ms = 1800,
-                    .intents = &.{},
-                    .format_fn = formatAdjustParam,
-                };
+            .set => |s| return SnackbarRule{
+                .trigger = triggerForEditParam(s.param),
+                .duration_ms = 1800,
+                .intents = &.{},
+                .format_fn = formatAdjustParam,
             },
-            .reset_param => |p| {
-                const trigger: SnackbarTrigger = switch (p) {
-                    .brightness => .brightness,
-                    .contrast => .contrast,
-                    else => .adjust,
-                };
-                return SnackbarRule{
-                    .trigger = trigger,
-                    .label = "Photo Adjustments",
-                    .enabled = true,
-                    .duration_ms = 1800,
-                    .intents = &.{},
-                    .format_fn = formatAdjustParam,
-                };
+            .reset_param => |p| return SnackbarRule{
+                .trigger = triggerForEditParam(p),
+                .duration_ms = 1800,
+                .intents = &.{},
+                .format_fn = formatAdjustParam,
             },
             .batch_tone, .batch_color, .batch_presence => return null,
         },
         else => {
             const intent_tag = std.meta.activeTag(intent);
             inline for (DEFAULT_SNACKBAR_RULES) |rule| {
-                if (rule.enabled) {
-                    for (rule.intents) |tag| {
-                        if (tag == intent_tag) return rule;
-                    }
+                for (rule.intents) |tag| {
+                    if (tag == intent_tag) return rule;
                 }
             }
             return null;
@@ -484,18 +390,27 @@ test "Snackbar formatters produce expected text" {
     const scale_str = formatScaleMode(.{ .viewport = &vp }, &buf);
     try std.testing.expectEqualStrings("Scale: Fill Window (Crop)", scale_str);
 
-    // Brightness positive & negative
+    // Brightness / Exposure positive & negative
     vp.edits.set(.brightness, 0.2);
-    const b_pos = formatBrightness(.{ .viewport = &vp }, &buf);
-    try std.testing.expectEqualStrings("Brightness: +20%", b_pos);
+    const b_pos = formatAdjustParam(
+        .{ .viewport = &vp, .last_param = .brightness },
+        &buf,
+    );
+    try std.testing.expectEqualStrings("Exposure: +20%", b_pos);
 
     vp.edits.set(.brightness, -0.1);
-    const b_neg = formatBrightness(.{ .viewport = &vp }, &buf);
-    try std.testing.expectEqualStrings("Brightness: -10%", b_neg);
+    const b_neg = formatAdjustParam(
+        .{ .viewport = &vp, .last_param = .brightness },
+        &buf,
+    );
+    try std.testing.expectEqualStrings("Exposure: -10%", b_neg);
 
     // Contrast
     vp.edits.set(.contrast, 1.25);
-    const c_str = formatContrast(.{ .viewport = &vp }, &buf);
+    const c_str = formatAdjustParam(
+        .{ .viewport = &vp, .last_param = .contrast },
+        &buf,
+    );
     try std.testing.expectEqualStrings("Contrast: 1.25x", c_str);
 
     // General parameter formatting

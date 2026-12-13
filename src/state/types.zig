@@ -148,31 +148,6 @@ pub const FrameInput = struct {
     }
 };
 
-/// Unique identification tags for interactive UI layout elements.
-pub const ElementTag = enum(usize) {
-    none = 0,
-    image_viewer = 1,
-    drop_zone_box = 2,
-    blurred_surface = 3,
-    overlay_shadow = 4,
-
-    /// Converts element tag enum to raw integer index.
-    pub fn toInt(self: ElementTag) usize {
-        return @backingInt(self);
-    }
-
-    /// Converts raw integer index to corresponding `ElementTag` enum variant.
-    pub fn fromInt(val: usize) ElementTag {
-        return switch (val) {
-            1 => .image_viewer,
-            2 => .drop_zone_box,
-            3 => .blurred_surface,
-            4 => .overlay_shadow,
-            else => .none,
-        };
-    }
-};
-
 /// Title display visibility modes, unifying permanent pinned display and
 /// transient auto-hide timer.
 pub const TitleDisplay = union(enum) {
@@ -599,20 +574,6 @@ test "FrameInput.pixMouseX and pixMouseY scale mouse by display scale" {
     };
     try std.testing.expectEqual(@as(f32, 300.0), input.pixMouseX());
     try std.testing.expectEqual(@as(f32, 500.0), input.pixMouseY());
-}
-
-test "ElementTag.fromInt" {
-    try std.testing.expectEqual(ElementTag.none, ElementTag.fromInt(0));
-    try std.testing.expectEqual(
-        ElementTag.drop_zone_box,
-        ElementTag.fromInt(2),
-    );
-    try std.testing.expectEqual(ElementTag.none, ElementTag.fromInt(1337));
-    try std.testing.expectEqual(ElementTag.none, ElementTag.fromInt(9999));
-    try std.testing.expectEqual(
-        ElementTag.none,
-        ElementTag.fromInt(0x7fffffffd000),
-    );
 }
 
 test "SnackbarDisplay getActive" {

@@ -19,10 +19,6 @@ pub const ZoomPreset = enum {
     fit_width,
     fit_height,
 
-    pub inline fn isFit(self: ZoomPreset) bool {
-        return self == .full;
-    }
-
     pub inline fn isFill(self: ZoomPreset) bool {
         return self == .crop;
     }
