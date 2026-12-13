@@ -210,13 +210,20 @@ fn ensureComputeStorageBuffer(
 
 fn ensureZeroUploadBuffer(
     dev: sdl.gpu.Device,
-    slot: *?sdl.gpu.TransferBuffer,
-    size: u32,
+    slot: *sdl.gpu.RetainedTransferBuffer,
+    required_size: u32,
 ) !sdl.gpu.TransferBuffer {
-    if (slot.*) |tb| return tb;
+    switch (slot.*) {
+        .allocated => |a| {
+            if (a.capacity >= required_size) return a.handle;
+            dev.releaseTransferBuffer(a.handle);
+            slot.* = .unallocated;
+        },
+        .unallocated => {},
+    }
     const tb = dev.createTransferBuffer(&sdl.gpu.TransferBufferCreateInfo{
         .usage = .upload,
-        .size = size,
+        .size = required_size,
         .props = 0,
     }) orelse {
         std.log.err(
@@ -228,17 +235,135 @@ fn ensureZeroUploadBuffer(
     errdefer dev.releaseTransferBuffer(tb);
     const ptr = dev.mapTransferBuffer(tb, false) orelse
         return error.MapBufferFailed;
-    @memset(ptr[0..size], 0);
+    @memset(ptr[0..required_size], 0);
     dev.unmapTransferBuffer(tb);
-    slot.* = tb;
+    slot.* = .{
+        .allocated = .{
+            .handle = tb,
+            .capacity = required_size,
+        },
+    };
     return tb;
 }
 
-fn ensurePngFilterZeroUpload(
+fn submitWaitAndMap(
     dev: sdl.gpu.Device,
-    slot: *?sdl.gpu.TransferBuffer,
-) !sdl.gpu.TransferBuffer {
-    return ensureZeroUploadBuffer(dev, slot, 4);
+    cmd: sdl.gpu.CommandBuffer,
+    transfer_buf: sdl.gpu.TransferBuffer,
+    cmd_consumed: *bool,
+) ![*]u8 {
+    cmd_consumed.* = true;
+    const fence = cmd.submitAndAcquireFence() orelse {
+        std.log.err(
+            "Failed to acquire GPU fence for readback: {s}",
+            .{sdl.getError()},
+        );
+        return error.FenceAcquisitionFailed;
+    };
+    defer dev.releaseFence(fence);
+    if (!dev.waitForFence(fence)) {
+        std.log.err(
+            "SDL GPU waitForFence failed for readback: {s}",
+            .{sdl.getError()},
+        );
+        return error.FenceWaitFailed;
+    }
+    return dev.mapTransferBuffer(transfer_buf, false) orelse {
+        std.log.err(
+            "SDL GPU mapTransferBuffer failed for readback: {s}",
+            .{sdl.getError()},
+        );
+        return error.MapBufferFailed;
+    };
+}
+
+const ZeroFillRegion = struct {
+    offset: u32,
+    size: u32,
+};
+
+const ComputeReadbackResult = struct {
+    transfer_buf: sdl.gpu.TransferBuffer,
+    data_ptr: [*]u8,
+};
+
+fn runComputeReadback(
+    gpu_res: *RenderResources,
+    cmd: sdl.gpu.CommandBuffer,
+    pipe: sdl.gpu.ComputePipeline,
+    texture: sdl.gpu.Texture,
+    uniform_bytes: []const u8,
+    groups_x: u32,
+    buf_bytes: u32,
+    zero_fill: ?ZeroFillRegion,
+) !ComputeReadbackResult {
+    var cmd_consumed = false;
+    errdefer if (!cmd_consumed) {
+        _ = cmd.cancel();
+    };
+
+    const dev = gpu_res.device;
+    const storage_buf = try ensureComputeStorageBuffer(
+        dev,
+        &gpu_res.compute_readback_buffer,
+        buf_bytes,
+    );
+    const transfer_buf = try ensureDownloadTransferBuffer(
+        dev,
+        &gpu_res.download_buffer,
+        buf_bytes,
+    );
+
+    if (zero_fill) |zf| {
+        const zero_tb = try ensureZeroUploadBuffer(
+            dev,
+            &gpu_res.zero_upload_buffer,
+            zf.size,
+        );
+        const zero_copy = cmd.beginCopyPass() orelse
+            return error.CopyPassCreationFailed;
+        zero_copy.uploadToBuffer(
+            &.{ .transfer_buffer = zero_tb, .offset = 0 },
+            &.{
+                .buffer = storage_buf,
+                .offset = zf.offset,
+                .size = zf.size,
+            },
+            false,
+        );
+        zero_copy.end();
+    }
+
+    const compute_pass = cmd.beginComputePass(
+        null,
+        &[_]sdl.gpu.StorageBufferReadWriteBinding{
+            .{ .buffer = storage_buf, .cycle = (zero_fill == null) },
+        },
+    ) orelse return error.ComputePassCreationFailed;
+    compute_pass.bindPipeline(pipe);
+    compute_pass.bindStorageTextures(0, &[_]sdl.gpu.Texture{texture});
+    cmd.pushComputeUniform(0, uniform_bytes);
+    compute_pass.dispatch(groups_x, 1, 1);
+    compute_pass.end();
+
+    const copy_pass = cmd.beginCopyPass() orelse
+        return error.CopyPassCreationFailed;
+    copy_pass.downloadFromBuffer(
+        &.{ .buffer = storage_buf, .offset = 0, .size = buf_bytes },
+        &.{ .transfer_buffer = transfer_buf, .offset = 0 },
+    );
+    copy_pass.end();
+
+    const data_ptr = try submitWaitAndMap(
+        dev,
+        cmd,
+        transfer_buf,
+        &cmd_consumed,
+    );
+    return .{
+        .transfer_buf = transfer_buf,
+        .data_ptr = data_ptr,
+    };
 }
 
 /// Records a GPU-to-CPU copy of `texture` (or optional pixel `region` inside
@@ -297,30 +422,12 @@ pub fn downloadTexture(
     });
     copy_pass.end();
 
-    cmd_consumed = true;
-    const fence = cmd.submitAndAcquireFence() orelse {
-        std.log.err(
-            "Failed to acquire GPU fence for texture readback: {s}",
-            .{sdl.getError()},
-        );
-        return error.FenceAcquisitionFailed;
-    };
-    defer dev.releaseFence(fence);
-    if (!dev.waitForFence(fence)) {
-        std.log.err(
-            "SDL GPU waitForFence failed for texture readback: {s}",
-            .{sdl.getError()},
-        );
-        return error.FenceWaitFailed;
-    }
-
-    const data_ptr = dev.mapTransferBuffer(transfer_buf, false) orelse {
-        std.log.err(
-            "SDL GPU mapTransferBuffer failed for texture readback: {s}",
-            .{sdl.getError()},
-        );
-        return error.MapBufferFailed;
-    };
+    const data_ptr = try submitWaitAndMap(
+        dev,
+        cmd,
+        transfer_buf,
+        &cmd_consumed,
+    );
 
     return .{
         .device = dev,
@@ -363,70 +470,41 @@ fn runPngFilterDispatch(
     filter: PngFilterType,
     rgb24: bool,
 ) !PngFilterDispatchResult {
-    var cmd_consumed = false;
-    errdefer if (!cmd_consumed) {
-        _ = cmd.cancel();
-    };
-
-    const dev = gpu_res.device;
     const bpp: u32 = if (rgb24) 3 else 4;
-    const pix_row = std.math.mul(u32, reg.w, bpp) catch
+    const pix_row = std.math.mul(u32, reg.w, bpp) catch {
+        _ = cmd.cancel();
         return error.ReadbackSizeOverflow;
-    const row_stride = std.math.add(u32, pix_row, 1) catch
+    };
+    const row_stride = std.math.add(u32, pix_row, 1) catch {
+        _ = cmd.cancel();
         return error.ReadbackSizeOverflow;
-    const total_bytes = std.math.mul(u32, row_stride, reg.h) catch
+    };
+    const total_bytes = std.math.mul(u32, row_stride, reg.h) catch {
+        _ = cmd.cancel();
         return error.ReadbackSizeOverflow;
-    const padded = std.math.add(u32, total_bytes, 3) catch
+    };
+    const padded = std.math.add(u32, total_bytes, 3) catch {
+        _ = cmd.cancel();
         return error.ReadbackSizeOverflow;
+    };
     const num_words = padded / 4;
     const total_words = std.math.add(
         u32,
         num_words,
         if (rgb24) 1 else 0,
-    ) catch return error.ReadbackSizeOverflow;
-    const buf_bytes = std.math.mul(u32, total_words, 4) catch
+    ) catch {
+        _ = cmd.cancel();
         return error.ReadbackSizeOverflow;
-    const groups_x = std.math.divCeil(u32, num_words, 256) catch
+    };
+    const buf_bytes = std.math.mul(u32, total_words, 4) catch {
+        _ = cmd.cancel();
         return error.ReadbackSizeOverflow;
+    };
+    const groups_x = std.math.divCeil(u32, num_words, 256) catch {
+        _ = cmd.cancel();
+        return error.ReadbackSizeOverflow;
+    };
 
-    const storage_buf = try ensureComputeStorageBuffer(
-        dev,
-        &gpu_res.compute_readback_buffer,
-        buf_bytes,
-    );
-    const transfer_buf = try ensureDownloadTransferBuffer(
-        dev,
-        &gpu_res.download_buffer,
-        buf_bytes,
-    );
-
-    if (rgb24) {
-        const zero_tb = try ensurePngFilterZeroUpload(
-            dev,
-            &gpu_res.png_filter_zero_upload,
-        );
-        const zero_copy = cmd.beginCopyPass() orelse
-            return error.CopyPassCreationFailed;
-        zero_copy.uploadToBuffer(
-            &.{ .transfer_buffer = zero_tb, .offset = 0 },
-            &.{
-                .buffer = storage_buf,
-                .offset = num_words * 4,
-                .size = 4,
-            },
-            false,
-        );
-        zero_copy.end();
-    }
-
-    const compute_pass = cmd.beginComputePass(
-        null,
-        &[_]sdl.gpu.StorageBufferReadWriteBinding{
-            .{ .buffer = storage_buf, .cycle = !rgb24 },
-        },
-    ) orelse return error.ComputePassCreationFailed;
-    compute_pass.bindPipeline(pipe);
-    compute_pass.bindStorageTextures(0, &[_]sdl.gpu.Texture{texture});
     const params = PngFilterParams{
         .reg_x = reg.x,
         .reg_y = reg.y,
@@ -438,34 +516,24 @@ fn runPngFilterDispatch(
         .total_bytes = total_bytes,
         .flag_word = if (rgb24) num_words else 0xFFFFFFFF,
     };
-    cmd.pushComputeUniform(0, std.mem.asBytes(&params));
-    compute_pass.dispatch(groups_x, 1, 1);
-    compute_pass.end();
-
-    const copy_pass = cmd.beginCopyPass() orelse
-        return error.CopyPassCreationFailed;
-    copy_pass.downloadFromBuffer(
-        &.{ .buffer = storage_buf, .offset = 0, .size = buf_bytes },
-        &.{ .transfer_buffer = transfer_buf, .offset = 0 },
+    const res = try runComputeReadback(
+        gpu_res,
+        cmd,
+        pipe,
+        texture,
+        std.mem.asBytes(&params),
+        groups_x,
+        buf_bytes,
+        if (rgb24) .{ .offset = num_words * 4, .size = 4 } else null,
     );
-    copy_pass.end();
-
-    cmd_consumed = true;
-    const fence = cmd.submitAndAcquireFence() orelse
-        return error.FenceAcquisitionFailed;
-    defer dev.releaseFence(fence);
-    if (!dev.waitForFence(fence)) return error.FenceWaitFailed;
-
-    const data_ptr = dev.mapTransferBuffer(transfer_buf, false) orelse
-        return error.MapBufferFailed;
     const has_alpha = if (rgb24) blk: {
-        const flag_bytes = data_ptr[num_words * 4 ..][0..4];
+        const flag_bytes = res.data_ptr[num_words * 4 ..][0..4];
         break :blk std.mem.readInt(u32, flag_bytes, .little) != 0;
     } else true;
 
     return .{
-        .transfer_buf = transfer_buf,
-        .data_ptr = data_ptr,
+        .transfer_buf = res.transfer_buf,
+        .data_ptr = res.data_ptr,
         .total_bytes = total_bytes,
         .has_alpha = has_alpha,
     };
@@ -588,38 +656,6 @@ pub fn packRgb24OrDownloadRgba(
         return error.ReadbackSizeOverflow;
 
     const dev = gpu_res.device;
-    const storage_buf = try ensureComputeStorageBuffer(
-        dev,
-        &gpu_res.compute_readback_buffer,
-        buf_bytes,
-    );
-    const transfer_buf = try ensureDownloadTransferBuffer(
-        dev,
-        &gpu_res.download_buffer,
-        buf_bytes,
-    );
-
-    const zero_tb = try ensurePngFilterZeroUpload(
-        dev,
-        &gpu_res.png_filter_zero_upload,
-    );
-    const zero_copy = cmd.beginCopyPass() orelse
-        return error.CopyPassCreationFailed;
-    zero_copy.uploadToBuffer(
-        &.{ .transfer_buffer = zero_tb, .offset = 0 },
-        &.{ .buffer = storage_buf, .offset = flag_word * 4, .size = 4 },
-        false,
-    );
-    zero_copy.end();
-
-    const compute_pass = cmd.beginComputePass(
-        null,
-        &[_]sdl.gpu.StorageBufferReadWriteBinding{
-            .{ .buffer = storage_buf, .cycle = false },
-        },
-    ) orelse return error.ComputePassCreationFailed;
-    compute_pass.bindPipeline(pipe);
-    compute_pass.bindStorageTextures(0, &[_]sdl.gpu.Texture{texture});
     const params = PackRgb24Params{
         .reg_x = reg.x,
         .reg_y = reg.y,
@@ -627,43 +663,34 @@ pub fn packRgb24OrDownloadRgba(
         .total_pixels = total_pixels,
         .flag_word = flag_word,
     };
-    cmd.pushComputeUniform(0, std.mem.asBytes(&params));
-    compute_pass.dispatch(groups_x, 1, 1);
-    compute_pass.end();
-
-    const copy_pass = cmd.beginCopyPass() orelse
-        return error.CopyPassCreationFailed;
-    copy_pass.downloadFromBuffer(
-        &.{ .buffer = storage_buf, .offset = 0, .size = buf_bytes },
-        &.{ .transfer_buffer = transfer_buf, .offset = 0 },
-    );
-    copy_pass.end();
-
     cmd_consumed = true;
-    const fence = cmd.submitAndAcquireFence() orelse
-        return error.FenceAcquisitionFailed;
-    defer dev.releaseFence(fence);
-    if (!dev.waitForFence(fence)) return error.FenceWaitFailed;
-
-    const data_ptr = dev.mapTransferBuffer(transfer_buf, false) orelse
-        return error.MapBufferFailed;
+    const res = try runComputeReadback(
+        gpu_res,
+        cmd,
+        pipe,
+        texture,
+        std.mem.asBytes(&params),
+        groups_x,
+        buf_bytes,
+        .{ .offset = flag_word * 4, .size = 4 },
+    );
     const has_alpha = std.mem.readInt(
         u32,
-        data_ptr[flag_word * 4 ..][0..4],
+        res.data_ptr[flag_word * 4 ..][0..4],
         .little,
     );
     if (has_alpha == 0) {
         return .{
             .rgb24 = .{
                 .device = dev,
-                .transfer_buf = transfer_buf,
-                .rgb_pixels = data_ptr[0..total_bytes],
+                .transfer_buf = res.transfer_buf,
+                .rgb_pixels = res.data_ptr[0..total_bytes],
                 .dims = .{ .w = reg.w, .h = reg.h },
             },
         };
     }
 
-    dev.unmapTransferBuffer(transfer_buf);
+    dev.unmapTransferBuffer(res.transfer_buf);
     const retry_cmd = dev.acquireCommandBuffer() orelse
         return error.CommandBufferAcquisitionFailed;
     return .{
@@ -728,43 +755,6 @@ pub fn quantizeSixelAndDownloadTexture(
         return error.ReadbackSizeOverflow;
 
     const dev = gpu_res.device;
-    const storage_buf = try ensureComputeStorageBuffer(
-        dev,
-        &gpu_res.compute_readback_buffer,
-        buf_bytes,
-    );
-    const transfer_buf = try ensureDownloadTransferBuffer(
-        dev,
-        &gpu_res.download_buffer,
-        buf_bytes,
-    );
-
-    const zero_tb = try ensureZeroUploadBuffer(
-        dev,
-        &gpu_res.sixel_hist_zero_upload,
-        sixel_hist_bytes,
-    );
-    const zero_copy = cmd.beginCopyPass() orelse
-        return error.CopyPassCreationFailed;
-    zero_copy.uploadToBuffer(
-        &.{ .transfer_buffer = zero_tb, .offset = 0 },
-        &.{
-            .buffer = storage_buf,
-            .offset = hist_byte_offset,
-            .size = sixel_hist_bytes,
-        },
-        false,
-    );
-    zero_copy.end();
-
-    const compute_pass = cmd.beginComputePass(
-        null,
-        &[_]sdl.gpu.StorageBufferReadWriteBinding{
-            .{ .buffer = storage_buf, .cycle = false },
-        },
-    ) orelse return error.ComputePassCreationFailed;
-    compute_pass.bindPipeline(pipe);
-    compute_pass.bindStorageTextures(0, &[_]sdl.gpu.Texture{texture});
     const params = SixelQuantParams{
         .reg_x = reg.x,
         .reg_y = reg.y,
@@ -775,31 +765,22 @@ pub fn quantizeSixelAndDownloadTexture(
             total_pixels >= sixel_hist_subsample_threshold,
         ),
     };
-    cmd.pushComputeUniform(0, std.mem.asBytes(&params));
-    compute_pass.dispatch(groups_x, 1, 1);
-    compute_pass.end();
-
-    const copy_pass = cmd.beginCopyPass() orelse
-        return error.CopyPassCreationFailed;
-    copy_pass.downloadFromBuffer(
-        &.{ .buffer = storage_buf, .offset = 0, .size = buf_bytes },
-        &.{ .transfer_buffer = transfer_buf, .offset = 0 },
-    );
-    copy_pass.end();
-
     cmd_consumed = true;
-    const fence = cmd.submitAndAcquireFence() orelse
-        return error.FenceAcquisitionFailed;
-    defer dev.releaseFence(fence);
-    if (!dev.waitForFence(fence)) return error.FenceWaitFailed;
-
-    const data_ptr = dev.mapTransferBuffer(transfer_buf, false) orelse
-        return error.MapBufferFailed;
+    const res = try runComputeReadback(
+        gpu_res,
+        cmd,
+        pipe,
+        texture,
+        std.mem.asBytes(&params),
+        groups_x,
+        buf_bytes,
+        .{ .offset = hist_byte_offset, .size = sixel_hist_bytes },
+    );
     return .{
         .device = dev,
-        .transfer_buf = transfer_buf,
-        .keys_le_bytes = data_ptr[0..total_bytes],
-        .hist_le_bytes = data_ptr[hist_byte_offset..][0..sixel_hist_bytes],
+        .transfer_buf = res.transfer_buf,
+        .keys_le_bytes = res.data_ptr[0..total_bytes],
+        .hist_le_bytes = res.data_ptr[hist_byte_offset..][0..sixel_hist_bytes],
         .dims = .{ .w = reg.w, .h = reg.h },
     };
 }

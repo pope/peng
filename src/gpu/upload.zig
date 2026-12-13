@@ -450,19 +450,25 @@ fn computeTextureVramBytes(u_w: usize, u_h: usize, num_levels: u32) usize {
     return if (num_levels > 1) (base_bytes * 4) / 3 else base_bytes;
 }
 
-/// Uploads a CPU surface into an SDL GPU texture with automatic mipmap pyramid
-/// generation, using an optional compute pipeline for fast RGB24/BGR24 unpack
-/// and optional staging buffer reuse.
-pub fn uploadSurfaceToGpu(
+const CreatedUploadTexture = struct {
+    gpu_tex: sdl.gpu.Texture,
+    current_surf: sdl.Surface,
+    scaled_surf: ?sdl.Surface,
+    img_w: i32,
+    img_h: i32,
+    num_levels: u32,
+    comp_pipeline: ?sdl.gpu.ComputePipeline,
+    mode: UploadMode,
+};
+
+fn createTextureWithFallback(
     io: std.Io,
     dev: sdl.gpu.Device,
     surf: sdl.Surface,
     comp_pipeline: ?sdl.gpu.ComputePipeline,
-    staging: ?*UploadStagingBuffer,
-) ?GpuUploadResult {
-    const start_upload = std.Io.Clock.awake.now(io);
+    caller_name: []const u8,
+) ?CreatedUploadTexture {
     var current_surf = surf;
-
     const src_fmt = current_surf.format();
     const gpu_format: sdl.gpu.TextureFormat = switch (src_fmt) {
         sdl.PixelFormat.bgra32,
@@ -477,366 +483,6 @@ pub fn uploadSurfaceToGpu(
     };
 
     var scaled_surf: ?sdl.Surface = null;
-    defer if (scaled_surf) |s| s.destroy();
-
-    var img_w = current_surf.w();
-    var img_h = current_surf.h();
-    if (img_w <= 0 or img_h <= 0) return null;
-    var tex: ?sdl.gpu.Texture = null;
-    var num_levels: u32 = computeMipLevels(img_w, img_h);
-    var was_fallback: bool = false;
-    var fallback_time_ms: f64 = 0.0;
-
-    const comp_pipeline_opt: ?sdl.gpu.ComputePipeline =
-        if (src_fmt == sdl.PixelFormat.rgb24 or
-        src_fmt == sdl.PixelFormat.bgr24)
-            comp_pipeline
-        else
-            null;
-
-    var tex_usage =
-        sdl.gpu.TextureUsage.sampler | sdl.gpu.TextureUsage.color_target;
-    if (comp_pipeline_opt != null) {
-        tex_usage |= sdl.gpu.TextureUsage.compute_storage_write;
-    }
-
-    var img_tex_info = sdl.gpu.TextureCreateInfo{
-        .type = .type_2d,
-        .format = gpu_format,
-        .usage = tex_usage,
-        .width = @intCast(img_w),
-        .height = @intCast(img_h),
-        .layer_count_or_depth = 1,
-        .num_levels = num_levels,
-        .sample_count = .count_1,
-        .props = 0,
-    };
-    tex = dev.createTexture(&img_tex_info);
-
-    if (tex == null) {
-        const start_fb = std.Io.Clock.awake.now(io);
-        was_fallback = true;
-        var try_max_dim: i32 = 8192;
-        while (try_max_dim >= 2048) : (try_max_dim = @divTrunc(
-            try_max_dim,
-            2,
-        )) {
-            if (computeFallbackScaleDims(img_w, img_h, try_max_dim)) |fb| {
-                const new_scale = current_surf.scale(fb.w, fb.h, .linear);
-                if (new_scale) |ns| {
-                    if (scaled_surf) |s| s.destroy();
-                    scaled_surf = ns;
-                    current_surf = ns;
-                    img_w = fb.w;
-                    img_h = fb.h;
-                    num_levels = fb.num_levels;
-
-                    img_tex_info.width = @intCast(img_w);
-                    img_tex_info.height = @intCast(img_h);
-                    img_tex_info.num_levels = num_levels;
-                    tex = dev.createTexture(&img_tex_info);
-                    if (tex != null) break;
-                } else {
-                    std.log.err(
-                        "uploadSurfaceToGpu: SDL_ScaleSurface failed: {s}",
-                        .{sdl.getError()},
-                    );
-                    break;
-                }
-            }
-        }
-        fallback_time_ms = state_pkg.durationToMs(
-            start_fb.untilNow(io, .awake),
-        );
-    }
-
-    const gpu_tex = tex orelse return null;
-    const u_w: usize = @intCast(img_w);
-    const u_h: usize = @intCast(img_h);
-    const cur_fmt = current_surf.format();
-
-    if (comp_pipeline_opt) |pipeline_handle| {
-        const src_pitch: usize = @intCast(current_surf.pitch());
-        const pixels: [*]const u8 = current_surf.pixels();
-        const raw_bytes_len = src_pitch * u_h;
-        const storage_buf_size = std.mem.alignForward(usize, raw_bytes_len, 4);
-
-        const is_staged = (staging != null);
-        const transfer_buf = if (staging) |st|
-            st.getOrCreateTransferBuffer(dev, raw_bytes_len) orelse {
-                dev.releaseTexture(gpu_tex);
-                return null;
-            }
-        else
-            dev.createTransferBuffer(&sdl.gpu.TransferBufferCreateInfo{
-                .usage = .upload,
-                .size = @intCast(raw_bytes_len),
-                .props = 0,
-            }) orelse {
-                dev.releaseTexture(gpu_tex);
-                return null;
-            };
-        defer if (!is_staged) dev.releaseTransferBuffer(transfer_buf);
-
-        const mapped = dev.mapTransferBuffer(transfer_buf, is_staged) orelse {
-            dev.releaseTexture(gpu_tex);
-            return null;
-        };
-        @memcpy(mapped[0..raw_bytes_len], pixels[0..raw_bytes_len]);
-        dev.unmapTransferBuffer(transfer_buf);
-
-        const storage_buf = if (staging) |st|
-            st.getOrCreateStorageBuffer(dev, storage_buf_size) orelse {
-                dev.releaseTexture(gpu_tex);
-                return null;
-            }
-        else
-            dev.createBuffer(&sdl.gpu.BufferCreateInfo{
-                .usage = sdl.gpu.BufferUsage.compute_storage_read,
-                .size = @intCast(storage_buf_size),
-                .props = 0,
-            }) orelse {
-                dev.releaseTexture(gpu_tex);
-                return null;
-            };
-        defer if (!is_staged) dev.releaseBuffer(storage_buf);
-
-        const cmd_wrapper = dev.acquireCommandBuffer() orelse {
-            dev.releaseTexture(gpu_tex);
-            return null;
-        };
-
-        const copy_pass = cmd_wrapper.beginCopyPass() orelse {
-            _ = cmd_wrapper.cancel();
-            dev.releaseTexture(gpu_tex);
-            return null;
-        };
-        // Cycle `storage_buf` when shared across staged uploads (`is_staged`)
-        // to avoid GPU WAR/WAW hazards with in-flight compute unpack passes.
-        copy_pass.uploadToBuffer(&sdl.gpu.TransferBufferLocation{
-            .transfer_buffer = transfer_buf,
-            .offset = 0,
-        }, &sdl.gpu.BufferRegion{
-            .buffer = storage_buf,
-            .offset = 0,
-            .size = @intCast(raw_bytes_len),
-        }, is_staged);
-        copy_pass.end();
-
-        const compute_pass = cmd_wrapper.beginComputePass(
-            &[_]sdl.gpu.StorageTextureReadWriteBinding{
-                .{
-                    .texture = gpu_tex,
-                    .mip_level = 0,
-                    .layer = 0,
-                    .cycle = false,
-                },
-            },
-            null,
-        ) orelse {
-            _ = cmd_wrapper.cancel();
-            dev.releaseTexture(gpu_tex);
-            return null;
-        };
-
-        const Params = extern struct {
-            width: u32,
-            height: u32,
-            is_bgr: u32,
-            src_pitch: u32,
-        };
-        const params = Params{
-            .width = @intCast(img_w),
-            .height = @intCast(img_h),
-            .is_bgr = if (cur_fmt == sdl.PixelFormat.bgr24) 1 else 0,
-            .src_pitch = @intCast(src_pitch),
-        };
-        cmd_wrapper.pushComputeUniform(0, std.mem.asBytes(&params));
-
-        compute_pass.bindPipeline(pipeline_handle);
-        compute_pass.bindStorageBuffers(0, &[_]sdl.gpu.Buffer{storage_buf});
-        const group_x: u32 = @intCast(@divCeil(u_w, 16));
-        const group_y: u32 = @intCast(@divCeil(u_h, 16));
-        compute_pass.dispatch(group_x, group_y, 1);
-        compute_pass.end();
-
-        var mipmap_time_ms: f64 = 0.0;
-        if (num_levels > 1) {
-            const start_mip = std.Io.Clock.awake.now(io);
-            cmd_wrapper.generateMipmaps(gpu_tex);
-            mipmap_time_ms = state_pkg.durationToMs(
-                start_mip.untilNow(io, .awake),
-            );
-        }
-
-        _ = cmd_wrapper.submit();
-
-        const upload_time_ms = state_pkg.durationToMs(
-            start_upload.untilNow(io, .awake),
-        );
-
-        const memory_size_bytes = computeTextureVramBytes(
-            u_w,
-            u_h,
-            num_levels,
-        );
-
-        return .{
-            .gpu_texture = gpu_tex,
-            .w = @floatFromInt(img_w),
-            .h = @floatFromInt(img_h),
-            .ingest = .{
-                .upload_time_ms = upload_time_ms,
-                .memory_size_bytes = memory_size_bytes,
-                .mode = UploadMode.init(
-                    was_fallback,
-                    fallback_time_ms,
-                ),
-                .mipmaps = MipmapTelemetry.init(
-                    num_levels,
-                    mipmap_time_ms,
-                ),
-            },
-        };
-    }
-
-    const cmd_wrapper = dev.acquireCommandBuffer() orelse {
-        dev.releaseTexture(gpu_tex);
-        return null;
-    };
-
-    const dst_pitch: usize = u_w * 4;
-    const size = dst_pitch * u_h;
-
-    const is_staged = (staging != null);
-    const transfer_buf = if (staging) |st|
-        st.getOrCreateTransferBuffer(dev, size) orelse {
-            _ = cmd_wrapper.cancel();
-            dev.releaseTexture(gpu_tex);
-            return null;
-        }
-    else
-        dev.createTransferBuffer(&sdl.gpu.TransferBufferCreateInfo{
-            .usage = .upload,
-            .size = @intCast(size),
-            .props = 0,
-        }) orelse {
-            _ = cmd_wrapper.cancel();
-            dev.releaseTexture(gpu_tex);
-            return null;
-        };
-    defer if (!is_staged) dev.releaseTransferBuffer(transfer_buf);
-
-    const mapped = dev.mapTransferBuffer(transfer_buf, is_staged) orelse {
-        _ = cmd_wrapper.cancel();
-        dev.releaseTexture(gpu_tex);
-        return null;
-    };
-
-    _ = stageSurfaceToRgba32(
-        io,
-        current_surf,
-        mapped[0..size],
-        u_w,
-        u_h,
-        dst_pitch,
-        cur_fmt,
-    ) orelse {
-        dev.unmapTransferBuffer(transfer_buf);
-        _ = cmd_wrapper.cancel();
-        dev.releaseTexture(gpu_tex);
-        return null;
-    };
-
-    dev.unmapTransferBuffer(transfer_buf);
-
-    const copy_pass = cmd_wrapper.beginCopyPass() orelse {
-        _ = cmd_wrapper.cancel();
-        dev.releaseTexture(gpu_tex);
-        return null;
-    };
-
-    copy_pass.uploadToTexture(&sdl.gpu.TextureTransferInfo{
-        .transfer_buffer = transfer_buf,
-        .offset = 0,
-        .pixels_per_row = @intCast(u_w),
-        .rows_per_layer = @intCast(u_h),
-    }, &sdl.gpu.TextureRegion{
-        .texture = gpu_tex,
-        .w = @intCast(img_w),
-        .h = @intCast(img_h),
-        .d = 1,
-    }, false);
-    copy_pass.end();
-
-    var mipmap_time_ms: f64 = 0.0;
-    if (num_levels > 1) {
-        const start_mip = std.Io.Clock.awake.now(io);
-        cmd_wrapper.generateMipmaps(gpu_tex);
-        mipmap_time_ms = state_pkg.durationToMs(
-            start_mip.untilNow(io, .awake),
-        );
-    }
-
-    _ = cmd_wrapper.submit();
-
-    const upload_time_ms = state_pkg.durationToMs(
-        start_upload.untilNow(io, .awake),
-    );
-
-    const memory_size_bytes = computeTextureVramBytes(
-        u_w,
-        u_h,
-        num_levels,
-    );
-
-    return .{
-        .gpu_texture = gpu_tex,
-        .w = @floatFromInt(img_w),
-        .h = @floatFromInt(img_h),
-        .ingest = .{
-            .upload_time_ms = upload_time_ms,
-            .memory_size_bytes = memory_size_bytes,
-            .mode = UploadMode.init(
-                was_fallback,
-                fallback_time_ms,
-            ),
-            .mipmaps = MipmapTelemetry.init(
-                num_levels,
-                mipmap_time_ms,
-            ),
-        },
-    };
-}
-
-/// Phase 1 (main thread) of the 2-phase async GPU upload pipeline.
-/// Creates the destination GPU texture, acquires and maps the staging transfer
-/// buffer, and returns both the main-thread `PreparedGpuUpload` state and a
-/// pure-CPU `StagedTransferJob` to run on a background worker thread.
-pub fn beginAsyncUpload(
-    io: std.Io,
-    dev: sdl.gpu.Device,
-    surface: SurfaceOwnership,
-    comp_pipeline: ?sdl.gpu.ComputePipeline,
-    staging: *UploadStagingBuffer,
-) ?BeginAsyncUploadResult {
-    const start_upload = std.Io.Clock.awake.now(io);
-    var current_surf = surface.handle();
-    const src_fmt = current_surf.format();
-    const gpu_format: sdl.gpu.TextureFormat = switch (src_fmt) {
-        sdl.PixelFormat.bgra32,
-        sdl.PixelFormat.xrgb8888,
-        sdl.PixelFormat.bgrx8888,
-        => .bgra8_unorm,
-        sdl.PixelFormat.rgba32,
-        sdl.PixelFormat.xbgr8888,
-        sdl.PixelFormat.rgbx8888,
-        => .rgba8_unorm,
-        else => .rgba8_unorm,
-    };
-
-    var scaled_surf: ?sdl.Surface = null;
-
     var img_w = current_surf.w();
     var img_h = current_surf.h();
     if (img_w <= 0 or img_h <= 0) return null;
@@ -895,8 +541,8 @@ pub fn beginAsyncUpload(
                     if (tex != null) break;
                 } else {
                     std.log.err(
-                        "beginAsyncUpload: SDL_ScaleSurface failed: {s}",
-                        .{sdl.getError()},
+                        "{s}: SDL_ScaleSurface failed: {s}",
+                        .{ caller_name, sdl.getError() },
                     );
                     break;
                 }
@@ -911,114 +557,24 @@ pub fn beginAsyncUpload(
         if (scaled_surf) |s| s.destroy();
         return null;
     };
-    const u_w: usize = @intCast(img_w);
-    const u_h: usize = @intCast(img_h);
-    const cur_fmt = current_surf.format();
-    const src_pitch: usize = @intCast(current_surf.pitch());
-    const upload_mode = UploadMode.init(was_fallback, fallback_time_ms);
-
-    if (comp_pipeline_opt) |pipeline_handle| {
-        const raw_bytes_len = src_pitch * u_h;
-        const storage_buf_size = std.mem.alignForward(usize, raw_bytes_len, 4);
-        const transfer_buf = staging.getOrCreateTransferBuffer(
-            dev,
-            raw_bytes_len,
-        ) orelse {
-            if (scaled_surf) |s| s.destroy();
-            dev.releaseTexture(gpu_tex);
-            return null;
-        };
-        const storage_buf = staging.getOrCreateStorageBuffer(
-            dev,
-            storage_buf_size,
-        ) orelse {
-            if (scaled_surf) |s| s.destroy();
-            dev.releaseTexture(gpu_tex);
-            return null;
-        };
-        const mapped = dev.mapTransferBuffer(transfer_buf, true) orelse {
-            if (scaled_surf) |s| s.destroy();
-            dev.releaseTexture(gpu_tex);
-            return null;
-        };
-        return .{
-            .prepared = .{
-                .gpu_tex = gpu_tex,
-                .transfer_buf = transfer_buf,
-                .path = .{
-                    .compute_unpack = .{
-                        .storage_buf = storage_buf,
-                        .pipeline = pipeline_handle,
-                        .is_bgr = (cur_fmt == sdl.PixelFormat.bgr24),
-                        .src_pitch = src_pitch,
-                    },
-                },
-                .img_w = img_w,
-                .img_h = img_h,
-                .num_levels = num_levels,
-                .mode = upload_mode,
-                .start_upload = start_upload,
-            },
-            .job = .{
-                .surface = surface,
-                .scaled_surf = scaled_surf,
-                .mapped = mapped[0..raw_bytes_len],
-                .u_w = u_w,
-                .u_h = u_h,
-                .mode = .{ .raw_memcpy = src_pitch },
-            },
-        };
-    }
-
-    const size = u_w * 4 * u_h;
-    const transfer_buf = staging.getOrCreateTransferBuffer(dev, size) orelse {
-        if (scaled_surf) |s| s.destroy();
-        dev.releaseTexture(gpu_tex);
-        return null;
-    };
-    const mapped = dev.mapTransferBuffer(transfer_buf, true) orelse {
-        if (scaled_surf) |s| s.destroy();
-        dev.releaseTexture(gpu_tex);
-        return null;
-    };
     return .{
-        .prepared = .{
-            .gpu_tex = gpu_tex,
-            .transfer_buf = transfer_buf,
-            .path = .direct_texture,
-            .img_w = img_w,
-            .img_h = img_h,
-            .num_levels = num_levels,
-            .mode = upload_mode,
-            .start_upload = start_upload,
-        },
-        .job = .{
-            .surface = surface,
-            .scaled_surf = scaled_surf,
-            .mapped = mapped[0..size],
-            .u_w = u_w,
-            .u_h = u_h,
-            .mode = .{ .convert_rgba32 = cur_fmt },
-        },
+        .gpu_tex = gpu_tex,
+        .current_surf = current_surf,
+        .scaled_surf = scaled_surf,
+        .img_w = img_w,
+        .img_h = img_h,
+        .num_levels = num_levels,
+        .comp_pipeline = comp_pipeline_opt,
+        .mode = UploadMode.init(was_fallback, fallback_time_ms),
     };
 }
 
-/// Phase 2 (main thread) of the 2-phase async GPU upload pipeline.
-/// Unmaps `prepared.transfer_buf` and, if `conversion_time_ms_opt` is
-/// non-null, submits the GPU copy, optional compute unpack, and mipmap
-/// generation command buffer.
-pub fn finishAsyncUpload(
+fn submitPreparedUpload(
     io: std.Io,
     dev: sdl.gpu.Device,
     prepared: PreparedGpuUpload,
-    conversion_time_ms_opt: ?f64,
+    cycle_storage_buf: bool,
 ) ?GpuUploadResult {
-    dev.unmapTransferBuffer(prepared.transfer_buf);
-    if (conversion_time_ms_opt == null) {
-        dev.releaseTexture(prepared.gpu_tex);
-        return null;
-    }
-
     const u_w: usize = @intCast(prepared.img_w);
     const u_h: usize = @intCast(prepared.img_h);
     const cmd_wrapper = dev.acquireCommandBuffer() orelse {
@@ -1035,6 +591,8 @@ pub fn finishAsyncUpload(
     switch (prepared.path) {
         .compute_unpack => |cu| {
             const raw_bytes_len = cu.src_pitch * u_h;
+            // Cycle `storage_buf` when shared across staged uploads to avoid
+            // GPU WAR/WAW hazards with in-flight compute unpack passes.
             copy_pass.uploadToBuffer(&sdl.gpu.TransferBufferLocation{
                 .transfer_buffer = prepared.transfer_buf,
                 .offset = 0,
@@ -1042,7 +600,7 @@ pub fn finishAsyncUpload(
                 .buffer = cu.storage_buf,
                 .offset = 0,
                 .size = @intCast(raw_bytes_len),
-            }, true);
+            }, cycle_storage_buf);
             copy_pass.end();
 
             const compute_pass = cmd_wrapper.beginComputePass(
@@ -1134,6 +692,274 @@ pub fn finishAsyncUpload(
             ),
         },
     };
+}
+
+/// Uploads a CPU surface into an SDL GPU texture with automatic mipmap pyramid
+/// generation, using an optional compute pipeline for fast RGB24/BGR24 unpack
+/// and optional staging buffer reuse.
+pub fn uploadSurfaceToGpu(
+    io: std.Io,
+    dev: sdl.gpu.Device,
+    surf: sdl.Surface,
+    comp_pipeline: ?sdl.gpu.ComputePipeline,
+    staging: ?*UploadStagingBuffer,
+) ?GpuUploadResult {
+    const start_upload = std.Io.Clock.awake.now(io);
+    const created = createTextureWithFallback(
+        io,
+        dev,
+        surf,
+        comp_pipeline,
+        "uploadSurfaceToGpu",
+    ) orelse return null;
+    defer if (created.scaled_surf) |s| s.destroy();
+
+    const u_w: usize = @intCast(created.img_w);
+    const u_h: usize = @intCast(created.img_h);
+    const cur_fmt = created.current_surf.format();
+    const is_staged = (staging != null);
+
+    if (created.comp_pipeline) |pipeline_handle| {
+        const src_pitch: usize = @intCast(created.current_surf.pitch());
+        const pixels: [*]const u8 = created.current_surf.pixels();
+        const raw_bytes_len = src_pitch * u_h;
+        const storage_buf_size = std.mem.alignForward(usize, raw_bytes_len, 4);
+
+        const transfer_buf = if (staging) |st|
+            st.getOrCreateTransferBuffer(dev, raw_bytes_len) orelse {
+                dev.releaseTexture(created.gpu_tex);
+                return null;
+            }
+        else
+            dev.createTransferBuffer(&sdl.gpu.TransferBufferCreateInfo{
+                .usage = .upload,
+                .size = @intCast(raw_bytes_len),
+                .props = 0,
+            }) orelse {
+                dev.releaseTexture(created.gpu_tex);
+                return null;
+            };
+        defer if (!is_staged) dev.releaseTransferBuffer(transfer_buf);
+
+        const mapped = dev.mapTransferBuffer(transfer_buf, is_staged) orelse {
+            dev.releaseTexture(created.gpu_tex);
+            return null;
+        };
+        @memcpy(mapped[0..raw_bytes_len], pixels[0..raw_bytes_len]);
+        dev.unmapTransferBuffer(transfer_buf);
+
+        const storage_buf = if (staging) |st|
+            st.getOrCreateStorageBuffer(dev, storage_buf_size) orelse {
+                dev.releaseTexture(created.gpu_tex);
+                return null;
+            }
+        else
+            dev.createBuffer(&sdl.gpu.BufferCreateInfo{
+                .usage = sdl.gpu.BufferUsage.compute_storage_read,
+                .size = @intCast(storage_buf_size),
+                .props = 0,
+            }) orelse {
+                dev.releaseTexture(created.gpu_tex);
+                return null;
+            };
+        defer if (!is_staged) dev.releaseBuffer(storage_buf);
+
+        return submitPreparedUpload(io, dev, .{
+            .gpu_tex = created.gpu_tex,
+            .transfer_buf = transfer_buf,
+            .path = .{
+                .compute_unpack = .{
+                    .storage_buf = storage_buf,
+                    .pipeline = pipeline_handle,
+                    .is_bgr = (cur_fmt == sdl.PixelFormat.bgr24),
+                    .src_pitch = src_pitch,
+                },
+            },
+            .img_w = created.img_w,
+            .img_h = created.img_h,
+            .num_levels = created.num_levels,
+            .mode = created.mode,
+            .start_upload = start_upload,
+        }, is_staged);
+    }
+
+    const dst_pitch: usize = u_w * 4;
+    const size = dst_pitch * u_h;
+    const transfer_buf = if (staging) |st|
+        st.getOrCreateTransferBuffer(dev, size) orelse {
+            dev.releaseTexture(created.gpu_tex);
+            return null;
+        }
+    else
+        dev.createTransferBuffer(&sdl.gpu.TransferBufferCreateInfo{
+            .usage = .upload,
+            .size = @intCast(size),
+            .props = 0,
+        }) orelse {
+            dev.releaseTexture(created.gpu_tex);
+            return null;
+        };
+    defer if (!is_staged) dev.releaseTransferBuffer(transfer_buf);
+
+    const mapped = dev.mapTransferBuffer(transfer_buf, is_staged) orelse {
+        dev.releaseTexture(created.gpu_tex);
+        return null;
+    };
+
+    _ = stageSurfaceToRgba32(
+        io,
+        created.current_surf,
+        mapped[0..size],
+        u_w,
+        u_h,
+        dst_pitch,
+        cur_fmt,
+    ) orelse {
+        dev.unmapTransferBuffer(transfer_buf);
+        dev.releaseTexture(created.gpu_tex);
+        return null;
+    };
+    dev.unmapTransferBuffer(transfer_buf);
+
+    return submitPreparedUpload(io, dev, .{
+        .gpu_tex = created.gpu_tex,
+        .transfer_buf = transfer_buf,
+        .path = .direct_texture,
+        .img_w = created.img_w,
+        .img_h = created.img_h,
+        .num_levels = created.num_levels,
+        .mode = created.mode,
+        .start_upload = start_upload,
+    }, is_staged);
+}
+
+/// Phase 1 (main thread) of the 2-phase async GPU upload pipeline.
+/// Creates the destination GPU texture, acquires and maps the staging transfer
+/// buffer, and returns both the main-thread `PreparedGpuUpload` state and a
+/// pure-CPU `StagedTransferJob` to run on a background worker thread.
+pub fn beginAsyncUpload(
+    io: std.Io,
+    dev: sdl.gpu.Device,
+    surface: SurfaceOwnership,
+    comp_pipeline: ?sdl.gpu.ComputePipeline,
+    staging: *UploadStagingBuffer,
+) ?BeginAsyncUploadResult {
+    const start_upload = std.Io.Clock.awake.now(io);
+    const created = createTextureWithFallback(
+        io,
+        dev,
+        surface.handle(),
+        comp_pipeline,
+        "beginAsyncUpload",
+    ) orelse return null;
+
+    const u_w: usize = @intCast(created.img_w);
+    const u_h: usize = @intCast(created.img_h);
+    const cur_fmt = created.current_surf.format();
+    const src_pitch: usize = @intCast(created.current_surf.pitch());
+
+    if (created.comp_pipeline) |pipeline_handle| {
+        const raw_bytes_len = src_pitch * u_h;
+        const storage_buf_size = std.mem.alignForward(usize, raw_bytes_len, 4);
+        const transfer_buf = staging.getOrCreateTransferBuffer(
+            dev,
+            raw_bytes_len,
+        ) orelse {
+            if (created.scaled_surf) |s| s.destroy();
+            dev.releaseTexture(created.gpu_tex);
+            return null;
+        };
+        const storage_buf = staging.getOrCreateStorageBuffer(
+            dev,
+            storage_buf_size,
+        ) orelse {
+            if (created.scaled_surf) |s| s.destroy();
+            dev.releaseTexture(created.gpu_tex);
+            return null;
+        };
+        const mapped = dev.mapTransferBuffer(transfer_buf, true) orelse {
+            if (created.scaled_surf) |s| s.destroy();
+            dev.releaseTexture(created.gpu_tex);
+            return null;
+        };
+        return .{
+            .prepared = .{
+                .gpu_tex = created.gpu_tex,
+                .transfer_buf = transfer_buf,
+                .path = .{
+                    .compute_unpack = .{
+                        .storage_buf = storage_buf,
+                        .pipeline = pipeline_handle,
+                        .is_bgr = (cur_fmt == sdl.PixelFormat.bgr24),
+                        .src_pitch = src_pitch,
+                    },
+                },
+                .img_w = created.img_w,
+                .img_h = created.img_h,
+                .num_levels = created.num_levels,
+                .mode = created.mode,
+                .start_upload = start_upload,
+            },
+            .job = .{
+                .surface = surface,
+                .scaled_surf = created.scaled_surf,
+                .mapped = mapped[0..raw_bytes_len],
+                .u_w = u_w,
+                .u_h = u_h,
+                .mode = .{ .raw_memcpy = src_pitch },
+            },
+        };
+    }
+
+    const size = u_w * 4 * u_h;
+    const transfer_buf = staging.getOrCreateTransferBuffer(dev, size) orelse {
+        if (created.scaled_surf) |s| s.destroy();
+        dev.releaseTexture(created.gpu_tex);
+        return null;
+    };
+    const mapped = dev.mapTransferBuffer(transfer_buf, true) orelse {
+        if (created.scaled_surf) |s| s.destroy();
+        dev.releaseTexture(created.gpu_tex);
+        return null;
+    };
+    return .{
+        .prepared = .{
+            .gpu_tex = created.gpu_tex,
+            .transfer_buf = transfer_buf,
+            .path = .direct_texture,
+            .img_w = created.img_w,
+            .img_h = created.img_h,
+            .num_levels = created.num_levels,
+            .mode = created.mode,
+            .start_upload = start_upload,
+        },
+        .job = .{
+            .surface = surface,
+            .scaled_surf = created.scaled_surf,
+            .mapped = mapped[0..size],
+            .u_w = u_w,
+            .u_h = u_h,
+            .mode = .{ .convert_rgba32 = cur_fmt },
+        },
+    };
+}
+
+/// Phase 2 (main thread) of the 2-phase async GPU upload pipeline.
+/// Unmaps `prepared.transfer_buf` and, if `conversion_time_ms_opt` is
+/// non-null, submits the GPU copy, optional compute unpack, and mipmap
+/// generation command buffer.
+pub fn finishAsyncUpload(
+    io: std.Io,
+    dev: sdl.gpu.Device,
+    prepared: PreparedGpuUpload,
+    conversion_time_ms_opt: ?f64,
+) ?GpuUploadResult {
+    dev.unmapTransferBuffer(prepared.transfer_buf);
+    if (conversion_time_ms_opt == null) {
+        dev.releaseTexture(prepared.gpu_tex);
+        return null;
+    }
+    return submitPreparedUpload(io, dev, prepared, true);
 }
 
 /// Cancels an in-flight `PreparedGpuUpload` after its worker has joined,

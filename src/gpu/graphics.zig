@@ -689,8 +689,7 @@ pub const RenderResources = struct {
     offscreen_target: OffscreenTarget = .unallocated,
     download_buffer: sdl.gpu.RetainedTransferBuffer = .unallocated,
     compute_readback_buffer: sdl.gpu.RetainedBuffer = .unallocated,
-    png_filter_zero_upload: ?sdl.gpu.TransferBuffer = null,
-    sixel_hist_zero_upload: ?sdl.gpu.TransferBuffer = null,
+    zero_upload_buffer: sdl.gpu.RetainedTransferBuffer = .unallocated,
 
     // Persistent double-buffered vertex and transfer staging buffers
     vertex_buffers: [2]sdl.gpu.RetainedBuffer = .{
@@ -870,12 +869,27 @@ pub const RenderResources = struct {
         return pipe;
     }
 
-    /// Lazily compiles and caches the RGB24/BGR24 compute unpack pipeline on
-    /// first demand. Latches `.failed` to avoid retry churn.
-    pub fn ensureUnpackComputePipeline(
+    const ComputePipelineSpec = struct {
+        name: []const u8,
+        fallback_label: []const u8,
+        spv: []const u8,
+        msl: []const u8,
+        ro_textures: u32 = 0,
+        ro_buffers: u32 = 0,
+        rw_textures: u32 = 0,
+        rw_buffers: u32 = 0,
+        uniform_buffers: u32 = 1,
+        threadcount_x: u32,
+        threadcount_y: u32 = 1,
+        threadcount_z: u32 = 1,
+    };
+
+    fn ensureComputePipeline(
         self: *RenderResources,
+        slot: *LazyPipeline(sdl.gpu.ComputePipeline),
+        spec: ComputePipelineSpec,
     ) ?sdl.gpu.ComputePipeline {
-        switch (self.unpack_compute_pipeline) {
+        switch (slot.*) {
             .ready => |pipe| return pipe,
             .failed => return null,
             .uninitialized => {},
@@ -883,41 +897,67 @@ pub const RenderResources = struct {
 
         const dev = self.device;
         const shader_formats = dev.getShaderFormats();
-        const comp_code_spv = @embedFile("shaders/unpack_rgb.spv");
-        const comp_code_msl = @embedFile("shaders/unpack_rgb.msl");
+        const is_spirv = (shader_formats & sdl.gpu.ShaderFormat.spirv) != 0;
+        const is_msl = (shader_formats & sdl.gpu.ShaderFormat.msl) != 0;
+        if (!is_spirv and !is_msl) {
+            std.log.warn(
+                "No supported shader format for {s} compute pipeline " ++
+                    "(will fallback to {s})",
+                .{ spec.name, spec.fallback_label },
+            );
+            slot.* = .failed;
+            return null;
+        }
 
-        const is_comp_spirv =
-            (shader_formats & sdl.gpu.ShaderFormat.spirv) != 0;
-        const comp_code = if (is_comp_spirv) comp_code_spv else comp_code_msl;
-        const comp_fmt = if (is_comp_spirv)
+        const comp_code = if (is_spirv) spec.spv else spec.msl;
+        const comp_fmt = if (is_spirv)
             sdl.gpu.ShaderFormat.spirv
         else
             sdl.gpu.ShaderFormat.msl;
-        const comp_entry = if (is_comp_spirv) "main" else "main0";
+        const comp_entry = if (is_spirv) "main" else "main0";
 
-        const comp_pipeline_info = sdl.gpu.ComputePipelineCreateInfo{
+        const info = sdl.gpu.ComputePipelineCreateInfo{
             .code_size = comp_code.len,
             .code = comp_code.ptr,
             .entrypoint = comp_entry,
             .format = comp_fmt,
-            .num_readonly_storage_buffers = 1,
-            .num_readwrite_storage_textures = 1,
-            .num_uniform_buffers = 1,
-            .threadcount_x = 16,
-            .threadcount_y = 16,
-            .threadcount_z = 1,
+            .num_readonly_storage_textures = spec.ro_textures,
+            .num_readonly_storage_buffers = spec.ro_buffers,
+            .num_readwrite_storage_textures = spec.rw_textures,
+            .num_readwrite_storage_buffers = spec.rw_buffers,
+            .num_uniform_buffers = spec.uniform_buffers,
+            .threadcount_x = spec.threadcount_x,
+            .threadcount_y = spec.threadcount_y,
+            .threadcount_z = spec.threadcount_z,
         };
-        const pipe = dev.createComputePipeline(&comp_pipeline_info) orelse {
+        const pipe = dev.createComputePipeline(&info) orelse {
             std.log.warn(
-                "Failed to create unpack compute pipeline " ++
-                    "(will fallback to SIMD): {s}",
-                .{sdl.getError()},
+                "Failed to create {s} compute pipeline " ++
+                    "(will fallback to {s}): {s}",
+                .{ spec.name, spec.fallback_label, sdl.getError() },
             );
-            self.unpack_compute_pipeline = .failed;
+            slot.* = .failed;
             return null;
         };
-        self.unpack_compute_pipeline = .{ .ready = pipe };
+        slot.* = .{ .ready = pipe };
         return pipe;
+    }
+
+    /// Lazily compiles and caches the RGB24/BGR24 compute unpack pipeline on
+    /// first demand. Latches `.failed` to avoid retry churn.
+    pub fn ensureUnpackComputePipeline(
+        self: *RenderResources,
+    ) ?sdl.gpu.ComputePipeline {
+        return self.ensureComputePipeline(&self.unpack_compute_pipeline, .{
+            .name = "unpack",
+            .fallback_label = "SIMD",
+            .spv = @embedFile("shaders/unpack_rgb.spv"),
+            .msl = @embedFile("shaders/unpack_rgb.msl"),
+            .ro_buffers = 1,
+            .rw_textures = 1,
+            .threadcount_x = 16,
+            .threadcount_y = 16,
+        });
     }
 
     /// Lazily compiles `png_filter.comp` for GPU-side PNG row filtering on
@@ -925,49 +965,15 @@ pub const RenderResources = struct {
     pub fn ensurePngFilterComputePipeline(
         self: *RenderResources,
     ) ?sdl.gpu.ComputePipeline {
-        switch (self.png_filter_compute_pipeline) {
-            .ready => |pipe| return pipe,
-            .failed => return null,
-            .uninitialized => {},
-        }
-
-        const dev = self.device;
-        const shader_formats = dev.getShaderFormats();
-        const comp_code_spv = @embedFile("shaders/png_filter.spv");
-        const comp_code_msl = @embedFile("shaders/png_filter.msl");
-
-        const is_comp_spirv =
-            (shader_formats & sdl.gpu.ShaderFormat.spirv) != 0;
-        const comp_code = if (is_comp_spirv) comp_code_spv else comp_code_msl;
-        const comp_fmt = if (is_comp_spirv)
-            sdl.gpu.ShaderFormat.spirv
-        else
-            sdl.gpu.ShaderFormat.msl;
-        const comp_entry = if (is_comp_spirv) "main" else "main0";
-
-        const comp_pipeline_info = sdl.gpu.ComputePipelineCreateInfo{
-            .code_size = comp_code.len,
-            .code = comp_code.ptr,
-            .entrypoint = comp_entry,
-            .format = comp_fmt,
-            .num_readonly_storage_textures = 1,
-            .num_readwrite_storage_buffers = 1,
-            .num_uniform_buffers = 1,
+        return self.ensureComputePipeline(&self.png_filter_compute_pipeline, .{
+            .name = "png_filter",
+            .fallback_label = "CPU",
+            .spv = @embedFile("shaders/png_filter.spv"),
+            .msl = @embedFile("shaders/png_filter.msl"),
+            .ro_textures = 1,
+            .rw_buffers = 1,
             .threadcount_x = 256,
-            .threadcount_y = 1,
-            .threadcount_z = 1,
-        };
-        const pipe = dev.createComputePipeline(&comp_pipeline_info) orelse {
-            std.log.warn(
-                "Failed to create png_filter compute pipeline " ++
-                    "(will fallback to CPU): {s}",
-                .{sdl.getError()},
-            );
-            self.png_filter_compute_pipeline = .failed;
-            return null;
-        };
-        self.png_filter_compute_pipeline = .{ .ready = pipe };
-        return pipe;
+        });
     }
 
     /// Lazily compiles `pack_rgb24.comp` for GPU-side speculative RGBA32 ->
@@ -976,49 +982,15 @@ pub const RenderResources = struct {
     pub fn ensurePackRgb24ComputePipeline(
         self: *RenderResources,
     ) ?sdl.gpu.ComputePipeline {
-        switch (self.pack_rgb24_compute_pipeline) {
-            .ready => |pipe| return pipe,
-            .failed => return null,
-            .uninitialized => {},
-        }
-
-        const dev = self.device;
-        const shader_formats = dev.getShaderFormats();
-        const comp_code_spv = @embedFile("shaders/pack_rgb24.spv");
-        const comp_code_msl = @embedFile("shaders/pack_rgb24.msl");
-
-        const is_comp_spirv =
-            (shader_formats & sdl.gpu.ShaderFormat.spirv) != 0;
-        const comp_code = if (is_comp_spirv) comp_code_spv else comp_code_msl;
-        const comp_fmt = if (is_comp_spirv)
-            sdl.gpu.ShaderFormat.spirv
-        else
-            sdl.gpu.ShaderFormat.msl;
-        const comp_entry = if (is_comp_spirv) "main" else "main0";
-
-        const comp_pipeline_info = sdl.gpu.ComputePipelineCreateInfo{
-            .code_size = comp_code.len,
-            .code = comp_code.ptr,
-            .entrypoint = comp_entry,
-            .format = comp_fmt,
-            .num_readonly_storage_textures = 1,
-            .num_readwrite_storage_buffers = 1,
-            .num_uniform_buffers = 1,
+        return self.ensureComputePipeline(&self.pack_rgb24_compute_pipeline, .{
+            .name = "pack_rgb24",
+            .fallback_label = "CPU",
+            .spv = @embedFile("shaders/pack_rgb24.spv"),
+            .msl = @embedFile("shaders/pack_rgb24.msl"),
+            .ro_textures = 1,
+            .rw_buffers = 1,
             .threadcount_x = 256,
-            .threadcount_y = 1,
-            .threadcount_z = 1,
-        };
-        const pipe = dev.createComputePipeline(&comp_pipeline_info) orelse {
-            std.log.warn(
-                "Failed to create pack_rgb24 compute pipeline " ++
-                    "(will fallback to CPU): {s}",
-                .{sdl.getError()},
-            );
-            self.pack_rgb24_compute_pipeline = .failed;
-            return null;
-        };
-        self.pack_rgb24_compute_pipeline = .{ .ready = pipe };
-        return pipe;
+        });
     }
 
     /// Lazily compiles `sixel_quant.comp` for GPU-side Sixel Bayer dithering
@@ -1027,49 +999,15 @@ pub const RenderResources = struct {
     pub fn ensureSixelQuantComputePipeline(
         self: *RenderResources,
     ) ?sdl.gpu.ComputePipeline {
-        switch (self.sixel_quant_compute_pipeline) {
-            .ready => |pipe| return pipe,
-            .failed => return null,
-            .uninitialized => {},
-        }
-
-        const dev = self.device;
-        const shader_formats = dev.getShaderFormats();
-        const comp_code_spv = @embedFile("shaders/sixel_quant.spv");
-        const comp_code_msl = @embedFile("shaders/sixel_quant.msl");
-
-        const is_comp_spirv =
-            (shader_formats & sdl.gpu.ShaderFormat.spirv) != 0;
-        const comp_code = if (is_comp_spirv) comp_code_spv else comp_code_msl;
-        const comp_fmt = if (is_comp_spirv)
-            sdl.gpu.ShaderFormat.spirv
-        else
-            sdl.gpu.ShaderFormat.msl;
-        const comp_entry = if (is_comp_spirv) "main" else "main0";
-
-        const comp_pipeline_info = sdl.gpu.ComputePipelineCreateInfo{
-            .code_size = comp_code.len,
-            .code = comp_code.ptr,
-            .entrypoint = comp_entry,
-            .format = comp_fmt,
-            .num_readonly_storage_textures = 1,
-            .num_readwrite_storage_buffers = 1,
-            .num_uniform_buffers = 1,
+        return self.ensureComputePipeline(&self.sixel_quant_compute_pipeline, .{
+            .name = "sixel_quant",
+            .fallback_label = "CPU",
+            .spv = @embedFile("shaders/sixel_quant.spv"),
+            .msl = @embedFile("shaders/sixel_quant.msl"),
+            .ro_textures = 1,
+            .rw_buffers = 1,
             .threadcount_x = 256,
-            .threadcount_y = 1,
-            .threadcount_z = 1,
-        };
-        const pipe = dev.createComputePipeline(&comp_pipeline_info) orelse {
-            std.log.warn(
-                "Failed to create sixel_quant compute pipeline " ++
-                    "(will fallback to CPU): {s}",
-                .{sdl.getError()},
-            );
-            self.sixel_quant_compute_pipeline = .failed;
-            return null;
-        };
-        self.sixel_quant_compute_pipeline = .{ .ready = pipe };
-        return pipe;
+        });
     }
 
     /// Snapshots UI vertex/batch counts and live font-atlas metrics for HUD
@@ -1222,15 +1160,13 @@ pub const RenderResources = struct {
                 released = true;
             },
         }
-        if (self.png_filter_zero_upload) |tb| {
-            self.device.releaseTransferBuffer(tb);
-            self.png_filter_zero_upload = null;
-            released = true;
-        }
-        if (self.sixel_hist_zero_upload) |tb| {
-            self.device.releaseTransferBuffer(tb);
-            self.sixel_hist_zero_upload = null;
-            released = true;
+        switch (self.zero_upload_buffer) {
+            .unallocated => {},
+            .allocated => |a| {
+                self.device.releaseTransferBuffer(a.handle);
+                self.zero_upload_buffer = .unallocated;
+                released = true;
+            },
         }
         for (&self.vertex_buffers) |*slot| {
             switch (slot.*) {
