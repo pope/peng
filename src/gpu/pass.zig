@@ -545,13 +545,11 @@ pub fn getOrRasterizeGlyph(
 }
 
 /// Data-driven render packet holding geometry vertices, instanced SDF UI
-/// quads, batch draw calls, and transfer buffer offsets for 2-pass UI frame
-/// rendering.
+/// quads, and batch draw calls for 2-pass UI frame rendering.
 pub const RenderPacket = struct {
     vertices: std.ArrayList(Vertex) = .empty,
     instances: std.ArrayList(UiQuadInstance) = .empty,
     batches: std.ArrayList(BatchItem) = .empty,
-    tb_offset: usize = 0,
 
     /// Releases vertex, instance, and batch command memory.
     pub fn deinit(self: *RenderPacket, allocator: std.mem.Allocator) void {
@@ -574,7 +572,6 @@ fn uploadFrameGeometry(
     temp_buffers: *std.ArrayList(sdl.gpu.TransferBuffer),
     vertex_items: []const Vertex,
     instance_items: []const UiQuadInstance,
-    tb_offset: usize,
 ) !?FrameGeometryBuffer {
     const dev = gpu_res.device;
     const vert_bytes = vertex_items.len * @sizeOf(Vertex);
@@ -591,12 +588,9 @@ fn uploadFrameGeometry(
         needed_size,
     ) orelse return error.GPUVertexBufferCreationFailed;
 
-    const vert_offset = std.mem.alignForward(usize, tb_offset, 512);
-    const total_tb_needed = vert_offset + needed_size;
-
     const tb_acq = gpu_res.ensureFrameTransferBuffer(
         frame_idx,
-        total_tb_needed,
+        needed_size,
         4 * 1024,
         frame_allocator,
         temp_buffers,
@@ -605,20 +599,18 @@ fn uploadFrameGeometry(
     const vb = vb_acq.handle;
     const tb = tb_acq.handle;
 
-    const cycle_tb = shouldCycleFrameBuffer(tb_acq.reallocated, vert_offset);
+    const cycle_tb = shouldCycleFrameBuffer(tb_acq.reallocated, 0);
     const mapped_raw: [*]u8 = dev.mapTransferBuffer(
         tb,
         cycle_tb,
     ) orelse return error.GPUMapFailed;
     if (vert_bytes > 0) {
-        const mapped_v: [*]Vertex = @ptrCast(
-            @alignCast(mapped_raw + vert_offset),
-        );
+        const mapped_v: [*]Vertex = @ptrCast(@alignCast(mapped_raw));
         @memcpy(mapped_v[0..vertex_items.len], vertex_items);
     }
     if (inst_bytes > 0) {
         const mapped_i: [*]UiQuadInstance = @ptrCast(
-            @alignCast(mapped_raw + vert_offset + inst_offset),
+            @alignCast(mapped_raw + inst_offset),
         );
         @memcpy(mapped_i[0..instance_items.len], instance_items);
     }
@@ -627,7 +619,7 @@ fn uploadFrameGeometry(
     const cycle_vb = shouldCycleFrameBuffer(vb_acq.reallocated, 0);
     copy_pass.uploadToBuffer(&sdl.gpu.TransferBufferLocation{
         .transfer_buffer = tb,
-        .offset = @intCast(vert_offset),
+        .offset = 0,
     }, &sdl.gpu.BufferRegion{
         .buffer = vb,
         .offset = 0,
@@ -1245,7 +1237,6 @@ fn executeRenderPacket(
         temp_buffers,
         packet.vertices.items,
         packet.instances.items,
-        packet.tb_offset,
     );
 
     copy_pass.end();

@@ -142,7 +142,6 @@ fn acceptIpcConnections(
             client_stream.close(io);
             break;
         }
-        errdefer client_stream.close(io);
         configureSocketSendTimeout(client_stream.socket);
 
         var read_buf: [8 * 1024]u8 = undefined;

@@ -379,31 +379,6 @@ fn filterRowPaethRgb24FromRgba(
     }
 }
 
-/// Encodes a strided RGBA32 image (`dims.w x dims.h`, byte stride `pitch`)
-/// into a valid in-memory PNG byte slice allocated with `allocator`.
-///
-/// Uses PNG `Sub` row filtering + `std.compress.flate.Compress.Huffman`
-/// (fast Huffman-only zlib, zero LZ77 lookup table). When `opaque_rgb24` is
-/// `true`, strips the alpha channel on the fly and writes an 8-bit RGB
-/// (`color_type = 2`) PNG; otherwise writes an 8-bit RGBA (`color_type = 6`)
-/// PNG.
-pub fn encodeFastPngAlloc(
-    allocator: std.mem.Allocator,
-    pixels: []const u8,
-    pitch: usize,
-    dims: PositiveDimsU32,
-    opaque_rgb24: bool,
-) ![]u8 {
-    return encodeFastPngWithBackendAlloc(
-        allocator,
-        pixels,
-        pitch,
-        dims,
-        opaque_rgb24,
-        null,
-    );
-}
-
 fn writePngHeaderAndIhdr(
     png: *std.ArrayList(u8),
     allocator: std.mem.Allocator,
@@ -908,7 +883,7 @@ test "packRgbaToRgb24 strips alpha and respects padded pitch" {
     );
 }
 
-test "encodeFastPngAlloc roundtrips RGB24 and RGBA32 via flate.Decompress" {
+test "encodeFastPngWithBackendAlloc roundtrips RGB24 and RGBA32" {
     const allocator = std.testing.allocator;
     const pixels = [_]u8{
         10, 20, 30, 255, 40, 50, 60, 255, 70,  80,  90,  255,
@@ -916,12 +891,13 @@ test "encodeFastPngAlloc roundtrips RGB24 and RGBA32 via flate.Decompress" {
     };
 
     inline for (.{ true, false }) |opaque_rgb| {
-        const png = try encodeFastPngAlloc(
+        const png = try encodeFastPngWithBackendAlloc(
             allocator,
             &pixels,
             3 * 4,
             .{ .w = 3, .h = 2 },
             opaque_rgb,
+            null,
         );
         defer allocator.free(png);
 
@@ -986,18 +962,19 @@ test "encodeFastPngAlloc roundtrips RGB24 and RGBA32 via flate.Decompress" {
     }
 }
 
-test "encodeFastPngAlloc respects padded pitch on opaque RGB24" {
+test "encodeFastPngWithBackendAlloc respects padded pitch on opaque RGB24" {
     const allocator = std.testing.allocator;
     const padded = [_]u8{
         10, 20, 30, 255, 40, 50, 60, 255, 99, 99, 99, 99,
         70, 80, 90, 255, 1,  2,  3,  255, 88, 88, 88, 88,
     };
-    const png = try encodeFastPngAlloc(
+    const png = try encodeFastPngWithBackendAlloc(
         allocator,
         &padded,
         12,
         .{ .w = 2, .h = 2 },
         true,
+        null,
     );
     defer allocator.free(png);
 
@@ -1128,12 +1105,13 @@ test "encodeFastPngParallelAlloc roundtrips multi-worker huffman and level_1" {
         }
     }
 
-    const expected_png = try encodeFastPngAlloc(
+    const expected_png = try encodeFastPngWithBackendAlloc(
         allocator,
         pixels,
         pitch,
         .{ .w = w, .h = h },
         true,
+        null,
     );
     defer allocator.free(expected_png);
     const exp_idat_len = std.mem.readInt(u32, expected_png[33..37], .big);

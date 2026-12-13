@@ -126,7 +126,7 @@ pub const options = blk: {
 
 /// Centralized declarative registry of common IPC control commands.
 /// Projected directly from the unified action registry.
-pub const ipc_commands = intents.actions.ipc_commands;
+const ipc_commands = intents.actions.ipc_commands;
 
 /// Finds a registered CliOption matching the provided argument string for a specific target scope.
 pub fn findOptionFor(arg: []const u8, scope: intents.CliTarget) ?intents.CliOption {

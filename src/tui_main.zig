@@ -406,51 +406,6 @@ const GpuOffscreenRenderer = struct {
     }
 };
 
-/// Closed tagged union abstracting offscreen image rendering so a future CPU
-/// software backend can be added without virtual dispatch or GPU overhead.
-const FrameRenderer = union(enum) {
-    gpu: GpuOffscreenRenderer,
-
-    fn deinit(self: *FrameRenderer, gpa: std.mem.Allocator) void {
-        switch (self.*) {
-            .gpu => |*r| r.deinit(gpa),
-        }
-    }
-
-    fn gpuDevice(self: *const FrameRenderer) ?sdl.gpu.Device {
-        return switch (self.*) {
-            .gpu => |r| r.device,
-        };
-    }
-
-    fn ensureUnpackPipeline(self: *FrameRenderer) ?sdl.gpu.ComputePipeline {
-        return switch (self.*) {
-            .gpu => |*r| r.resources.ensureUnpackComputePipeline(),
-        };
-    }
-
-    fn renderTermReadback(
-        self: *FrameRenderer,
-        gpa: std.mem.Allocator,
-        frame_allocator: std.mem.Allocator,
-        quad: ImageQuadContext,
-        dims: PositiveDimsU32,
-        readback_region: ?ReadbackRegion,
-        mode: TermReadbackMode,
-    ) !gpu.pass.OffscreenTermReadbackResult {
-        return switch (self.*) {
-            .gpu => |*r| r.renderTermReadback(
-                gpa,
-                frame_allocator,
-                quad,
-                dims,
-                readback_region,
-                mode,
-            ),
-        };
-    }
-};
-
 const TextureLayer = enum {
     primary,
     thumbnail,
@@ -1445,9 +1400,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
     try gpu.graphics.initSdlCore(true);
     defer gpu.graphics.quitSdlCore();
 
-    var renderer: FrameRenderer = .{
-        .gpu = try GpuOffscreenRenderer.init(io),
-    };
+    var renderer = try GpuOffscreenRenderer.init(io);
     defer renderer.deinit(gpa);
 
     var tty_buf: [64 * 1024]u8 = undefined;
@@ -1498,10 +1451,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
             .stack_raw_jpeg = cli.stack_raw_jpeg,
         },
         .visibility = .visible,
-        .gpu = if (renderer.gpuDevice()) |dev|
-            .{ .ready = dev }
-        else
-            .disabled,
+        .gpu = .{ .ready = renderer.device },
         .waker = .{
             .callback = .{
                 .ctx = &loop,
@@ -2653,7 +2603,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
         if (!unpack_warmed and (frame_presented or image_changed)) {
             unpack_warmed = true;
             app_state.gpu_state.setUnpackPipeline(
-                renderer.ensureUnpackPipeline(),
+                renderer.resources.ensureUnpackComputePipeline(),
             );
         }
     }

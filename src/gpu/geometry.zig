@@ -78,20 +78,6 @@ pub inline fn packRgba255(color: [4]f32) u32 {
     return ur | (ug << 8) | (ub << 16) | (ua << 24);
 }
 
-/// Clamps and packs normalized float RGBA channels (0.0–1.0) into a 32-bit
-/// color word.
-pub inline fn packRgbaF(r: f32, g: f32, b: f32, a: f32) u32 {
-    const ur: u32 =
-        @intFromFloat(@round(std.math.clamp(r * 255.0, 0.0, 255.0)));
-    const ug: u32 =
-        @intFromFloat(@round(std.math.clamp(g * 255.0, 0.0, 255.0)));
-    const ub: u32 =
-        @intFromFloat(@round(std.math.clamp(b * 255.0, 0.0, 255.0)));
-    const ua: u32 =
-        @intFromFloat(@round(std.math.clamp(a * 255.0, 0.0, 255.0)));
-    return ur | (ug << 8) | (ub << 16) | (ua << 24);
-}
-
 /// 2D point expressed in Normalized Device Coordinates [-1.0, 1.0].
 pub const NdcPoint = struct {
     x: f32,
@@ -107,18 +93,10 @@ pub inline fn toNdc(x: f32, y: f32, win_dims: PhysicalDims) NdcPoint {
     };
 }
 
-test "packRgba and packRgbaF packing and clamping" {
+test "packRgba and packRgba255 packing" {
     // Exact byte packing
     const c1 = packRgba(0x12, 0x34, 0x56, 0x78);
     try std.testing.expectEqual(@as(u32, 0x78563412), c1);
-
-    // Float packing (0.0 - 1.0)
-    const c2 = packRgbaF(1.0, 0.0, 0.5, 1.0);
-    try std.testing.expectEqual(@as(u32, 0xFF8000FF), c2);
-
-    // Clamping behavior (< 0.0 clamped to 0, > 1.0 clamped to 255)
-    const c_clamped = packRgbaF(-0.5, 2.0, 0.0, 1.0);
-    try std.testing.expectEqual(@as(u32, 0xFF00FF00), c_clamped);
 
     // RGBA 255 color packing (0.0 - 255.0)
     const c_255 = packRgba255(.{ 255.0, 128.0, 64.0, 255.0 });

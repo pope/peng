@@ -939,11 +939,6 @@ pub const AppState = struct {
         self.viewer.clearRotationMap(self.allocator);
     }
 
-    /// Resets current viewport zoom and pan offsets to default fit values.
-    pub fn resetZoomPan(self: *AppState) void {
-        self.viewer.resetZoomPan();
-    }
-
     fn deductDockedEditPanel(
         self: *const AppState,
         raw_dims: PhysicalDims,
@@ -1579,7 +1574,6 @@ pub const AppState = struct {
             .allocator = self.allocator,
             .io = self.io,
             .key = key,
-            .job_id = ticket.job_id,
             .job_epoch = ticket.epoch,
             .current_job_epoch = &self.cache.job_epochs[ticket.job_id],
             .entry = dup_entry,

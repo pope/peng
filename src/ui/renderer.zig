@@ -231,29 +231,6 @@ pub const UiDrawList = struct {
         });
     }
 
-    /// Appends a filled rectangle and border in one call.
-    pub fn addBox(
-        self: *UiDrawList,
-        rect: FRect,
-        bg_color: Color,
-        corner_radius: CornerRadius,
-        border_color: Color,
-        border_width: BorderWidth,
-        tag: ElementTag,
-    ) !void {
-        try self.addRect(rect, .{
-            .background_color = bg_color,
-            .corner_radius = corner_radius,
-            .tag = tag,
-        });
-        try self.addBorder(rect, .{
-            .color = border_color,
-            .width = border_width,
-            .corner_radius = corner_radius,
-            .tag = tag,
-        });
-    }
-
     /// Appends a single-color text command.
     pub fn addText(
         self: *UiDrawList,

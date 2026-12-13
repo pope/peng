@@ -50,7 +50,6 @@ pub const DecodeArgs = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     key: ImageCacheKey,
-    job_id: u8 = 0,
     job_epoch: u32 = 0,
     current_job_epoch: ?*const std.atomic.Value(u32) = null,
     entry: MediaEntry,

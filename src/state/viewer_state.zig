@@ -170,11 +170,6 @@ pub const ViewerState = struct {
         return self.animations.hasActiveAnimations();
     }
 
-    /// Resets pan offsets and zoom level to default viewport framing.
-    pub fn resetZoomPan(self: *ViewerState) void {
-        self.viewport.reset();
-    }
-
     /// Associates an override rotation angle with an image file path in the
     /// rotation map.
     pub fn putRotation(

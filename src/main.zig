@@ -27,8 +27,6 @@ const LibViewer = struct {
     generation: u64 = 0,
     temp_path_buf: [64]u8 = undefined,
     temp_path_len: usize = 0,
-    load_assets: *const fn () callconv(.c) void,
-    unload_assets: *const fn () callconv(.c) void,
     update: *const fn (
         app_state: *app.state.AppState,
         window: sdl.Window,
@@ -100,14 +98,6 @@ const LibViewer = struct {
             .generation = generation,
             .temp_path_buf = temp_path_buf,
             .temp_path_len = temp_path.len,
-            .load_assets = handle.lookup(
-                @FieldType(LibViewer, "load_assets"),
-                "viewer_load_assets",
-            ) orelse return error.SymbolNotFound,
-            .unload_assets = handle.lookup(
-                @FieldType(LibViewer, "unload_assets"),
-                "viewer_unload_assets",
-            ) orelse return error.SymbolNotFound,
             .update = handle.lookup(
                 @FieldType(LibViewer, "update"),
                 "viewer_update",
@@ -117,7 +107,6 @@ const LibViewer = struct {
 
     fn deinit(self: *LibViewer, io: std.Io) void {
         if (self.is_valid) {
-            self.unload_assets();
             self.handle.close();
             self.is_valid = false;
         }
@@ -141,7 +130,6 @@ const LibViewer = struct {
         self.generation = next_gen;
         const new_viewer = try LibViewer.initGeneration(io, next_gen);
         self.* = new_viewer;
-        self.load_assets();
     }
 
     fn safeReload(self: *LibViewer, io: std.Io) bool {
@@ -722,8 +710,6 @@ fn runMainLoop(ctx: *AppGraphicsAndState) !void {
         var lib_viewer: LibViewer = try .init(ctx.io);
         defer lib_viewer.deinit(ctx.io);
 
-        lib_viewer.load_assets();
-
         while (ctx.state.viewer.running) {
             defer _ = frame_arena.reset(.retain_capacity);
             _ = try ctx.tryCompleteAsyncGpuInit();
@@ -772,9 +758,6 @@ fn runMainLoop(ctx: *AppGraphicsAndState) !void {
             }
         }
     } else {
-        try viewer.loadAssets();
-        defer viewer.unloadAssets();
-
         while (ctx.state.viewer.running) {
             defer _ = frame_arena.reset(.retain_capacity);
             _ = try ctx.tryCompleteAsyncGpuInit();
@@ -904,7 +887,6 @@ test "hot-reload LibViewer init and reload" {
     try std.testing.expect(lib_viewer.is_valid);
     try std.testing.expectEqual(@as(u64, 0), lib_viewer.generation);
     try cwd.access(io, first_path, .{});
-    lib_viewer.load_assets();
     try std.testing.expect(!try lib_viewer.check_outdated(io));
 
     try lib_viewer.updateLib(io);

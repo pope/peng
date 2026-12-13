@@ -15,7 +15,6 @@ pub const manager = @import("manager.zig");
 pub const palette_scan = @import("palette_scan.zig");
 pub const path_scan = @import("path_scan.zig");
 pub const preview = @import("preview.zig");
-const sdl = @import("sdl");
 const std = @import("std");
 pub const stdin = @import("stdin.zig");
 

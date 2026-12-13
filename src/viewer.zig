@@ -14,12 +14,6 @@ const SoftwarePresenter = sdl.SoftwarePresenter;
 const UiViewModel = ui.UiViewModel;
 const VisibleState = state_pkg.VisibleState;
 
-/// Entry point for loading dynamic UI resources / assets.
-pub fn loadAssets() !void {}
-
-/// Entry point for unloading dynamic UI resources / assets upon library reload.
-pub fn unloadAssets() void {}
-
 /// Main frame update function encapsulated within the hot-reloadable
 /// viewer library.
 pub fn updateFrame(
@@ -623,18 +617,6 @@ fn buildUiViewModel(
 
 //////////////////////////////////////////////////////////////////////////////
 // C Exports for Hot Reloading Dynamic Library Boundary
-
-/// Loads font and texture assets across dynamic library boundaries.
-export fn viewer_load_assets() callconv(.c) void {
-    loadAssets() catch |err| {
-        std.log.err("Failed to load assets: {}", .{err});
-    };
-}
-
-/// Unloads all font and texture assets upon module deinitialization.
-export fn viewer_unload_assets() callconv(.c) void {
-    unloadAssets();
-}
 
 /// Core exported frame loop entrypoint called per tick by the hot-reloading
 /// host.
