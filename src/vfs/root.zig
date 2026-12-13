@@ -430,65 +430,95 @@ fn consolidateRawJpegPairs(
 ) void {
     if (!stack_enabled or entries.items.len < 2) return;
 
-    var i: usize = 0;
-    while (i < entries.items.len) {
-        const item = entries.items[i];
+    var write_idx: usize = 0;
+    var read_idx: usize = 0;
+    while (read_idx < entries.items.len) {
+        const item = entries.items[read_idx];
         const p = switch (item) {
             .filesystem => |f| f.path,
-            else => {
-                i += 1;
+            .pair, .archive_entry => {
+                if (write_idx != read_idx) {
+                    entries.items[write_idx] = item;
+                }
+                write_idx += 1;
+                read_idx += 1;
                 continue;
             },
         };
         const stem = getPathStem(p);
 
-        // Find the extent of the contiguous block of entries sharing this stem
-        var end = i + 1;
+        // Find the extent of the contiguous block of entries sharing this stem.
+        var end = read_idx + 1;
         while (end < entries.items.len) {
-            const next_item = entries.items[end];
-            const next_p = switch (next_item) {
+            const next_p = switch (entries.items[end]) {
                 .filesystem => |f| f.path,
-                else => break,
+                .pair, .archive_entry => break,
             };
             if (!std.ascii.eqlIgnoreCase(stem, getPathStem(next_p))) break;
             end += 1;
         }
 
-        // Within entries[i .. end], find a RAW file and a JPEG file
-        var raw_idx: ?usize = null;
-        var jpeg_idx: ?usize = null;
-        for (entries.items[i..end], i..) |cand_item, cand_idx| {
-            const cand_p = cand_item.filesystem.path;
-            if (raw_idx == null and isRawFile(cand_p)) {
-                raw_idx = cand_idx;
-            } else if (jpeg_idx == null and isJpegFile(cand_p)) {
-                jpeg_idx = cand_idx;
+        // Pair RAW + JPEG entries within this local stem group [read_idx..end]
+        // so removals only shift the small stem group instead of the full list.
+        var group_len = end - read_idx;
+        while (group_len >= 2) {
+            const group = entries.items[read_idx .. read_idx + group_len];
+            var raw_idx: ?usize = null;
+            var jpeg_idx: ?usize = null;
+            for (group, 0..) |cand_item, cand_idx| {
+                const cand_p = switch (cand_item) {
+                    .filesystem => |f| f.path,
+                    .pair, .archive_entry => continue,
+                };
+                if (raw_idx == null and isRawFile(cand_p)) {
+                    raw_idx = cand_idx;
+                } else if (jpeg_idx == null and isJpegFile(cand_p)) {
+                    jpeg_idx = cand_idx;
+                }
+                if (raw_idx != null and jpeg_idx != null) break;
+            }
+
+            if (raw_idx != null and jpeg_idx != null) {
+                const r_idx = raw_idx.?;
+                const j_idx = jpeg_idx.?;
+                const raw_p = group[r_idx].filesystem.path;
+                const jpeg_p = group[j_idx].filesystem.path;
+
+                const primary_idx = @min(r_idx, j_idx);
+                const secondary_idx = @max(r_idx, j_idx);
+
+                group[primary_idx] = .{
+                    .pair = .{
+                        .raw_path = raw_p,
+                        .jpeg_path = jpeg_p,
+                    },
+                };
+                const tail_start = secondary_idx + 1;
+                if (tail_start < group_len) {
+                    std.mem.copyForwards(
+                        MediaEntry,
+                        group[secondary_idx .. group_len - 1],
+                        group[tail_start..group_len],
+                    );
+                }
+                group_len -= 1;
+            } else {
+                break;
             }
         }
 
-        if (raw_idx != null and jpeg_idx != null) {
-            const r_idx = raw_idx.?;
-            const j_idx = jpeg_idx.?;
-            const raw_p = entries.items[r_idx].filesystem.path;
-            const jpeg_p = entries.items[j_idx].filesystem.path;
-
-            const primary_idx = @min(r_idx, j_idx);
-            const secondary_idx = @max(r_idx, j_idx);
-
-            entries.items[primary_idx] = .{
-                .pair = .{
-                    .raw_path = raw_p,
-                    .jpeg_path = jpeg_p,
-                },
-            };
-            _ = entries.orderedRemove(secondary_idx);
-            // Re-examine the same group in case multiple pairs share the stem
-            continue;
+        if (write_idx != read_idx) {
+            std.mem.copyForwards(
+                MediaEntry,
+                entries.items[write_idx .. write_idx + group_len],
+                entries.items[read_idx .. read_idx + group_len],
+            );
         }
-
-        // No more pairs can be formed in this stem group; advance to next group
-        i = end;
+        write_idx += group_len;
+        read_idx = end;
     }
+
+    entries.shrinkRetainingCapacity(write_idx);
 }
 
 /// Holds parsed components of an archive entry virtual path
@@ -1876,6 +1906,49 @@ test "consolidateRawJpegPairs - disabled stacking leaves entries unchanged" {
     try std.testing.expectEqual(@as(usize, 2), list.items.len);
     try std.testing.expect(!list.items[0].isPair());
     try std.testing.expect(!list.items[1].isPair());
+}
+
+test "consolidateRawJpegPairs - multi-pair stem and compacted tail" {
+    const allocator = std.testing.allocator;
+
+    var list: std.ArrayList(MediaEntry) = .empty;
+    defer {
+        for (list.items) |item| item.deinit(allocator);
+        list.deinit(allocator);
+    }
+
+    const paths = [_][]const u8{
+        "A.bmp",
+        "A.ARW",
+        "A.DNG",
+        "A.JPEG",
+        "A.JPG",
+        "B.RAF",
+        "B.JPG",
+        "C.png",
+    };
+    for (paths) |p| {
+        const dup = try allocator.dupe(u8, p);
+        try list.append(allocator, .{ .filesystem = .{ .path = dup } });
+    }
+
+    consolidateRawJpegPairs(&list, true);
+
+    // A: [A.bmp, pair(A.ARW, A.JPEG), pair(A.DNG, A.JPG)]
+    // B: [pair(B.RAF, B.JPG)]
+    // C: [C.png]
+    try std.testing.expectEqual(@as(usize, 5), list.items.len);
+    try std.testing.expectEqualStrings("A.bmp", list.items[0].getPath());
+    try std.testing.expect(list.items[1].isPair());
+    try std.testing.expectEqualStrings("A.ARW", list.items[1].getRawPath().?);
+    try std.testing.expectEqualStrings("A.JPEG", list.items[1].getJpegPath().?);
+    try std.testing.expect(list.items[2].isPair());
+    try std.testing.expectEqualStrings("A.DNG", list.items[2].getRawPath().?);
+    try std.testing.expectEqualStrings("A.JPG", list.items[2].getJpegPath().?);
+    try std.testing.expect(list.items[3].isPair());
+    try std.testing.expectEqualStrings("B.RAF", list.items[3].getRawPath().?);
+    try std.testing.expectEqualStrings("B.JPG", list.items[3].getJpegPath().?);
+    try std.testing.expectEqualStrings("C.png", list.items[4].getPath());
 }
 
 test "scanFolderContents and mapScanError classify errors and corrupt CBZ" {
