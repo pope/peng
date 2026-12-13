@@ -303,35 +303,6 @@ pub fn isFujiRafHeader(
             std.mem.startsWith(u8, header_slice, "FUJIFILM"));
 }
 
-/// Returns true when `header_slice` or `mime_type` represents a Camera RAW
-/// container (Fujifilm RAF or TIFF-based Camera RAW format).
-pub inline fn isRawContainer(
-    header_slice: []const u8,
-    mime_type: []const u8,
-) bool {
-    return isFujiRafHeader(header_slice, mime_type) or
-        ImageFormat.fromMimeType(mime_type).isRaw();
-}
-
-/// Advances past a ZIP `LocalFileHeader` (plus variable-length filename
-/// and extra fields) at the start of `buf` if present, returning the
-/// remaining payload slice or `null` when `buf` is empty or truncated.
-pub fn skipZipLocalFileHeader(buf: []const u8) ?[]const u8 {
-    if (buf.len == 0) return null;
-    var data_offset: usize = 0;
-    if (buf.len >= @sizeOf(std.zip.LocalFileHeader) and
-        std.mem.eql(u8, buf[0..4], &std.zip.local_file_header_sig))
-    {
-        const filename_len = std.mem.readInt(u16, buf[26..28], .little);
-        const extra_len = std.mem.readInt(u16, buf[28..30], .little);
-        data_offset = @sizeOf(std.zip.LocalFileHeader) +|
-            @as(usize, filename_len) +|
-            @as(usize, extra_len);
-    }
-    if (buf.len <= data_offset) return null;
-    return buf[data_offset..];
-}
-
 /// Parses full image width and height directly from image container headers
 /// (JPEG, PNG, GIF, WebP, BMP, TIFF, RAW) in < 0.05ms without decompression.
 ///
@@ -1779,14 +1750,6 @@ pub const RawHeaderProbe = struct {
     thumbnail: ?ThumbnailLocation = null,
     sensor_dims: ?PhysicalDims = null,
     orientation: Orientation = .normal,
-
-    /// Returns true when any embedded preview or thumbnail bitstream was
-    /// located in the container header.
-    pub inline fn hasAnyPreview(self: RawHeaderProbe) bool {
-        return self.thumbnail != null or
-            self.medium != null or
-            self.preview != null;
-    }
 
     /// Selects the best placeholder thumbnail candidate (embedded thumbnail or
     /// medium preview) based on `thumb_only` and bounds-checked against
@@ -3736,42 +3699,6 @@ test "detectMimeType - magic bytes and extension fallback" {
     );
 }
 
-test "skipZipLocalFileHeader - valid, pass-through, truncated, empty" {
-    // 1. Valid stored ZIP local file header with filename and extra field
-    var zip_buf: [64]u8 = @splat(0);
-    @memcpy(zip_buf[0..4], &std.zip.local_file_header_sig);
-    const fname_len: u16 = 8;
-    const extra_len: u16 = 4;
-    std.mem.writeInt(u16, zip_buf[26..28], fname_len, .little);
-    std.mem.writeInt(u16, zip_buf[28..30], extra_len, .little);
-    const payload_start = @sizeOf(std.zip.LocalFileHeader) +
-        fname_len + extra_len;
-    @memcpy(zip_buf[payload_start .. payload_start + 5], "IMAGE");
-
-    const skipped = skipZipLocalFileHeader(zip_buf[0 .. payload_start + 5]);
-    try std.testing.expect(skipped != null);
-    try std.testing.expectEqualStrings("IMAGE", skipped.?);
-
-    // 2. Non-ZIP raw payload pass-through
-    const raw_jpg = "\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x00\x00\x01";
-    const pass_thru = skipZipLocalFileHeader(raw_jpg);
-    try std.testing.expect(pass_thru != null);
-    try std.testing.expectEqualStrings(raw_jpg, pass_thru.?);
-
-    // 3. Truncated local file header (payload smaller than header + lengths)
-    const truncated_hdr = zip_buf[0..payload_start];
-    try std.testing.expectEqual(
-        @as(?[]const u8, null),
-        skipZipLocalFileHeader(truncated_hdr),
-    );
-
-    // 4. Empty buffer
-    try std.testing.expectEqual(
-        @as(?[]const u8, null),
-        skipZipLocalFileHeader(""),
-    );
-}
-
 test "isFujiRafHeader and ThumbnailLocation.sliceInBounds" {
     try std.testing.expect(isFujiRafHeader("test", "image/x-fuji-raf"));
     try std.testing.expect(isFujiRafHeader("FUJIFILM\x00\x00", "unknown"));
@@ -3835,7 +3762,7 @@ test "probeRawBuffer - Fuji RAF and TIFF RAW containers" {
     std.mem.writeInt(u16, raf_buf[137..139], 300, .big); // w
 
     const raf_res = probeRawBuffer(&raf_buf, "image/x-fuji-raf");
-    try std.testing.expect(raf_res.hasAnyPreview());
+    try std.testing.expect(raf_res.preview != null);
     try std.testing.expectEqual(@as(u64, 128), raf_res.preview.?.file_offset);
     try std.testing.expectEqual(@as(u32, 64), raf_res.preview.?.length);
     try std.testing.expectEqual(@as(f32, 6000.0), raf_res.sensor_dims.?.w);
@@ -3878,7 +3805,7 @@ test "probeRawBuffer - Fuji RAF and TIFF RAW containers" {
     std.mem.writeInt(u32, tiff_buf[72..76], 120000, .little);
 
     const tiff_res = probeRawBuffer(&tiff_buf, "image/x-sony-arw");
-    try std.testing.expect(tiff_res.hasAnyPreview());
+    try std.testing.expect(tiff_res.preview != null);
     try std.testing.expectEqual(Orientation.rotate_90, tiff_res.orientation);
     try std.testing.expectEqual(@as(f32, 7952.0), tiff_res.sensor_dims.?.w);
     try std.testing.expectEqual(@as(f32, 5304.0), tiff_res.sensor_dims.?.h);
@@ -3920,7 +3847,7 @@ test "probeRawFileHeader - Fuji RAF and TIFF RAW file streaming" {
         raf_buf[0..100],
         "image/x-fuji-raf",
     );
-    try std.testing.expect(raf_res.hasAnyPreview());
+    try std.testing.expect(raf_res.preview != null);
     try std.testing.expectEqual(@as(u64, 128), raf_res.preview.?.file_offset);
     try std.testing.expectEqual(@as(u32, 64), raf_res.preview.?.length);
     try std.testing.expectEqual(@as(f32, 6000.0), raf_res.sensor_dims.?.w);
@@ -3972,7 +3899,7 @@ test "probeRawFileHeader - Fuji RAF and TIFF RAW file streaming" {
         &tiff_buf,
         "image/x-sony-arw",
     );
-    try std.testing.expect(tiff_res.hasAnyPreview());
+    try std.testing.expect(tiff_res.preview != null);
     try std.testing.expectEqual(Orientation.rotate_90, tiff_res.orientation);
     try std.testing.expectEqual(@as(f32, 7952.0), tiff_res.sensor_dims.?.w);
     try std.testing.expectEqual(@as(f32, 5304.0), tiff_res.sensor_dims.?.h);
@@ -4022,13 +3949,14 @@ test "RawMetadata tagged union invariants and constructor" {
     try std.testing.expect(none_meta.getSensorDims() == null);
 }
 
-test "isRawContainer, isValid, and synthetic RAW builders" {
-    // 1. isRawContainer & ImageFormat (.tga must NOT be treated as RAW)
-    try std.testing.expect(isRawContainer("FUJIFILM\x00\x00", "unknown"));
-    try std.testing.expect(isRawContainer("", "image/x-sony-arw"));
-    try std.testing.expect(!isRawContainer("", "image/x-tga"));
-    try std.testing.expect(!isRawContainer("", "image/jpeg"));
-    try std.testing.expect(!isRawContainer("", "image/png"));
+test "ImageFormat, isValid, and synthetic RAW builders" {
+    // 1. ImageFormat (.tga must NOT be treated as RAW)
+    try std.testing.expect(
+        ImageFormat.fromMimeType("image/x-sony-arw").isRaw(),
+    );
+    try std.testing.expect(!ImageFormat.fromMimeType("image/x-tga").isRaw());
+    try std.testing.expect(!ImageFormat.fromMimeType("image/jpeg").isRaw());
+    try std.testing.expect(!ImageFormat.fromMimeType("image/png").isRaw());
     try std.testing.expectEqual(
         ImageFormat.tga,
         ImageFormat.detect(&.{}, "sprite.TGA"),
@@ -4176,7 +4104,7 @@ test "isRawContainer, isValid, and synthetic RAW builders" {
     );
     defer alloc.free(arw);
     const arw_probe = probeRawBuffer(arw, "image/x-sony-arw");
-    try std.testing.expect(arw_probe.hasAnyPreview());
+    try std.testing.expect(arw_probe.preview != null);
     try std.testing.expectEqual(Orientation.rotate_90, arw_probe.orientation);
     try std.testing.expect(arw_probe.sensor_dims != null);
     try std.testing.expectEqual(@as(f32, 4000), arw_probe.sensor_dims.?.w);
@@ -4190,7 +4118,7 @@ test "isRawContainer, isValid, and synthetic RAW builders" {
     );
     defer alloc.free(raf);
     const raf_probe = probeRawBuffer(raf, "image/x-fuji-raf");
-    try std.testing.expect(raf_probe.hasAnyPreview());
+    try std.testing.expect(raf_probe.preview != null);
     try std.testing.expect(raf_probe.sensor_dims != null);
     try std.testing.expectEqual(@as(f32, 6000), raf_probe.sensor_dims.?.w);
     const mock_thumb = "\xFF\xD8\xFF\xD9" ++ "0123456789";

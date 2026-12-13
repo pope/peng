@@ -604,52 +604,7 @@ fn renderDirectoryScanBadges(
                 measure_data,
             );
         },
-        .partial_counted => |p| {
-            const yellow_style =
-                crustBadgeStyle(theme.yellow, theme.yellow, progress);
-            if (entry == .archive_file) {
-                const count_str = try frame_allocator.print(
-                    "{}+ pages",
-                    .{p.image_count},
-                );
-                cur_right -= try widgets.renderPillBadgeRight(
-                    list,
-                    cur_right,
-                    badge_y,
-                    count_str,
-                    yellow_style,
-                    measure_data,
-                );
-            } else {
-                const sub_str = try frame_allocator.print(
-                    "{}+ subfolders",
-                    .{p.subdir_count},
-                );
-                cur_right -= try widgets.renderPillBadgeRight(
-                    list,
-                    cur_right,
-                    badge_y,
-                    sub_str,
-                    yellow_style,
-                    measure_data,
-                );
-
-                cur_right -= 6.0;
-                const count_str = try frame_allocator.print(
-                    "{}+ images",
-                    .{p.image_count},
-                );
-                cur_right -= try widgets.renderPillBadgeRight(
-                    list,
-                    cur_right,
-                    badge_y,
-                    count_str,
-                    yellow_style,
-                    measure_data,
-                );
-            }
-        },
-        .scanned, .cached => |s| {
+        .scanned => |s| {
             if (entry == .archive_file) {
                 const s_suffix = if (s.image_count == 1) "" else "s";
                 const count_str = try frame_allocator.print(
@@ -768,11 +723,7 @@ fn renderDirectoryListItem(
     const badge_text, const badge_color = switch (entry) {
         .parent => .{ "UP", theme.subtext0 },
         .directory => .{ "DIR", theme.blue },
-        .archive_file => |arch| switch (arch.archive_type) {
-            .cbz => .{ "CBZ", theme.peach },
-            .zip => .{ "ZIP", theme.peach },
-        },
-        .image_file => .{ "IMG", theme.green },
+        .archive_file => .{ "CBZ", theme.peach },
     };
     const badge_w = try widgets.renderPillBadge(
         list,
@@ -1082,7 +1033,6 @@ fn renderSelectionList(
         resolved_scroll_y,
         viewport_height,
         item_stride,
-        4.0,
     );
 
     const visible_indices =

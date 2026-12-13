@@ -819,16 +819,6 @@ pub const ImageCache = struct {
         self.current_image_cache_hit = false;
     }
 
-    /// Clears all slots without releasing underlying capacity.
-    pub fn clearRetainingCapacity(self: *ImageCache) void {
-        self.cancelAllJobs();
-        self.slots.clearRetainingCapacity();
-        self.vram_capped_neighbors = null;
-        self.vram_capped_prev_index = null;
-        self.max_prefetch_dist = 2;
-        self.current_image_cache_hit = false;
-    }
-
     /// Finds the dense array index of the slot matching `key`, or null if not
     /// found.
     pub fn getIndex(self: *const ImageCache, key: ImageCacheKey) ?usize {
@@ -2057,10 +2047,6 @@ test "ImageCache resets current_image_cache_hit across lifecycle methods" {
 
     cache.current_image_cache_hit = true;
     cache.clear(null);
-    try std.testing.expect(!cache.current_image_cache_hit);
-
-    cache.current_image_cache_hit = true;
-    cache.clearRetainingCapacity();
     try std.testing.expect(!cache.current_image_cache_hit);
 
     cache.current_image_cache_hit = true;

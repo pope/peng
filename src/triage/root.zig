@@ -358,6 +358,12 @@ fn peekPrevVisible(
     return null;
 }
 
+/// Direction of user navigation travel across the image list.
+pub const NavDirection = enum {
+    forward,
+    backward,
+};
+
 /// Visible neighbor indices around `current` at steps ±1 and ±2 in the active
 /// `ViewMode`.
 pub const VisibleNeighbors = struct {
@@ -435,16 +441,11 @@ pub const VisibleNeighbors = struct {
         return null;
     }
 
-    /// Returns `true` if `index` is within the visible ±2 neighborhood.
-    pub fn contains(self: VisibleNeighbors, index: usize) bool {
-        return self.stepDistance(index) != null;
-    }
-
     /// Populates `out` with unique visible indices ordered by `direction` and
     /// capped by `max_step_dist` (`0..2`), returning the active slice.
     pub fn collectUnique(
         self: VisibleNeighbors,
-        direction: anytype,
+        direction: NavDirection,
         max_step_dist: usize,
         out: *[5]usize,
     ) []const usize {
@@ -452,20 +453,20 @@ pub const VisibleNeighbors = struct {
         var count: usize = 1;
 
         const Candidate = struct { idx: usize, dist: usize };
-        const candidates = if (direction == .backward)
-            [_]Candidate{
+        const candidates = switch (direction) {
+            .backward => [_]Candidate{
                 .{ .idx = self.prev_1, .dist = 1 },
                 .{ .idx = self.next_1, .dist = 1 },
                 .{ .idx = self.prev_2, .dist = 2 },
                 .{ .idx = self.next_2, .dist = 2 },
-            }
-        else
-            [_]Candidate{
+            },
+            .forward => [_]Candidate{
                 .{ .idx = self.next_1, .dist = 1 },
                 .{ .idx = self.prev_1, .dist = 1 },
                 .{ .idx = self.next_2, .dist = 2 },
                 .{ .idx = self.prev_2, .dist = 2 },
-            };
+            },
+        };
 
         for (candidates) |cand| {
             if (cand.dist > max_step_dist) continue;
@@ -1309,7 +1310,7 @@ test "triage - TriageMap writeSelectionsJson output format and escaping" {
     try std.testing.expectEqualStrings(reject_path, rejects.items[0].string);
 }
 
-test "triage - VisibleNeighbors fromRawIndex, stepDistance, and contains" {
+test "triage - VisibleNeighbors fromRawIndex and stepDistance" {
     const vn = VisibleNeighbors.fromRawIndex(2, 5);
     try std.testing.expectEqual(@as(usize, 2), vn.current);
     try std.testing.expectEqual(@as(usize, 3), vn.next_1);
@@ -1318,19 +1319,12 @@ test "triage - VisibleNeighbors fromRawIndex, stepDistance, and contains" {
     try std.testing.expectEqual(@as(usize, 0), vn.prev_2);
 
     try std.testing.expectEqual(@as(?usize, 0), vn.stepDistance(2));
-    try std.testing.expect(vn.contains(2));
     try std.testing.expectEqual(@as(?usize, 1), vn.stepDistance(3));
-    try std.testing.expect(vn.contains(3));
     try std.testing.expectEqual(@as(?usize, 1), vn.stepDistance(1));
-    try std.testing.expect(vn.contains(1));
     try std.testing.expectEqual(@as(?usize, 2), vn.stepDistance(4));
-    try std.testing.expect(vn.contains(4));
     try std.testing.expectEqual(@as(?usize, 2), vn.stepDistance(0));
-    try std.testing.expect(vn.contains(0));
     try std.testing.expectEqual(@as(?usize, null), vn.stepDistance(5));
-    try std.testing.expect(!vn.contains(5));
     try std.testing.expectEqual(@as(?usize, null), vn.stepDistance(99));
-    try std.testing.expect(!vn.contains(99));
 
     // Single item list
     const vn1 = VisibleNeighbors.fromRawIndex(0, 1);
@@ -1340,9 +1334,7 @@ test "triage - VisibleNeighbors fromRawIndex, stepDistance, and contains" {
     try std.testing.expectEqual(@as(usize, 0), vn1.next_2);
     try std.testing.expectEqual(@as(usize, 0), vn1.prev_2);
     try std.testing.expectEqual(@as(?usize, 0), vn1.stepDistance(0));
-    try std.testing.expect(vn1.contains(0));
     try std.testing.expectEqual(@as(?usize, null), vn1.stepDistance(1));
-    try std.testing.expect(!vn1.contains(1));
 
     // Two item list
     const vn2 = VisibleNeighbors.fromRawIndex(0, 2);
@@ -1354,20 +1346,19 @@ test "triage - VisibleNeighbors fromRawIndex, stepDistance, and contains" {
 }
 
 test "triage - VisibleNeighbors collectUnique ordering and deduplication" {
-    const Direction = enum { forward, backward };
     var out_buf: [5]usize = undefined;
 
     // 1. 5-item list, current = 2 (unique neighbors: 2, 3, 1, 4, 0)
     const vn5 = VisibleNeighbors.fromRawIndex(2, 5);
 
     // .forward ordering: [current, next_1, prev_1, next_2, prev_2]
-    const fwd_0 = vn5.collectUnique(Direction.forward, 0, &out_buf);
+    const fwd_0 = vn5.collectUnique(.forward, 0, &out_buf);
     try std.testing.expectEqualSlices(usize, &[_]usize{2}, fwd_0);
 
-    const fwd_1 = vn5.collectUnique(Direction.forward, 1, &out_buf);
+    const fwd_1 = vn5.collectUnique(.forward, 1, &out_buf);
     try std.testing.expectEqualSlices(usize, &[_]usize{ 2, 3, 1 }, fwd_1);
 
-    const fwd_2 = vn5.collectUnique(Direction.forward, 2, &out_buf);
+    const fwd_2 = vn5.collectUnique(.forward, 2, &out_buf);
     try std.testing.expectEqualSlices(
         usize,
         &[_]usize{ 2, 3, 1, 4, 0 },
@@ -1375,13 +1366,13 @@ test "triage - VisibleNeighbors collectUnique ordering and deduplication" {
     );
 
     // .backward ordering: [current, prev_1, next_1, prev_2, next_2]
-    const bwd_0 = vn5.collectUnique(Direction.backward, 0, &out_buf);
+    const bwd_0 = vn5.collectUnique(.backward, 0, &out_buf);
     try std.testing.expectEqualSlices(usize, &[_]usize{2}, bwd_0);
 
-    const bwd_1 = vn5.collectUnique(Direction.backward, 1, &out_buf);
+    const bwd_1 = vn5.collectUnique(.backward, 1, &out_buf);
     try std.testing.expectEqualSlices(usize, &[_]usize{ 2, 1, 3 }, bwd_1);
 
-    const bwd_2 = vn5.collectUnique(Direction.backward, 2, &out_buf);
+    const bwd_2 = vn5.collectUnique(.backward, 2, &out_buf);
     try std.testing.expectEqualSlices(
         usize,
         &[_]usize{ 2, 1, 3, 0, 4 },
@@ -1392,24 +1383,24 @@ test "triage - VisibleNeighbors collectUnique ordering and deduplication" {
     // next_1=1, prev_1=1, next_2=0, prev_2=0)
     const vn2 = VisibleNeighbors.fromRawIndex(0, 2);
 
-    const fwd2_0 = vn2.collectUnique(Direction.forward, 0, &out_buf);
+    const fwd2_0 = vn2.collectUnique(.forward, 0, &out_buf);
     try std.testing.expectEqualSlices(usize, &[_]usize{0}, fwd2_0);
 
-    const fwd2_1 = vn2.collectUnique(Direction.forward, 1, &out_buf);
+    const fwd2_1 = vn2.collectUnique(.forward, 1, &out_buf);
     try std.testing.expectEqualSlices(usize, &[_]usize{ 0, 1 }, fwd2_1);
 
-    const fwd2_2 = vn2.collectUnique(Direction.forward, 2, &out_buf);
+    const fwd2_2 = vn2.collectUnique(.forward, 2, &out_buf);
     try std.testing.expectEqualSlices(usize, &[_]usize{ 0, 1 }, fwd2_2);
 
-    const bwd2_1 = vn2.collectUnique(Direction.backward, 1, &out_buf);
+    const bwd2_1 = vn2.collectUnique(.backward, 1, &out_buf);
     try std.testing.expectEqualSlices(usize, &[_]usize{ 0, 1 }, bwd2_1);
 
-    const bwd2_2 = vn2.collectUnique(Direction.backward, 2, &out_buf);
+    const bwd2_2 = vn2.collectUnique(.backward, 2, &out_buf);
     try std.testing.expectEqualSlices(usize, &[_]usize{ 0, 1 }, bwd2_2);
 
     // 3. 1-item list, current = 0 (all neighbors index 0)
     const vn1 = VisibleNeighbors.fromRawIndex(0, 1);
-    const fwd1_2 = vn1.collectUnique(Direction.forward, 2, &out_buf);
+    const fwd1_2 = vn1.collectUnique(.forward, 2, &out_buf);
     try std.testing.expectEqualSlices(usize, &[_]usize{0}, fwd1_2);
 }
 

@@ -329,7 +329,6 @@ pub const PreviewFormat = enum {
 /// Parameters for a terminal or file preview request (`preview`).
 pub const PreviewRequest = struct {
     max_dims: PositiveDimsU32 = .{ .w = 800, .h = 600 },
-    clear_first: bool = false,
     format: PreviewFormat = .rgba,
     output_path: ?[]const u8 = null,
     path: []const u8,
@@ -739,7 +738,7 @@ pub const IpcCommand = union(enum) {
             }
             return .{ .open = filepath };
         } else if (isPreviewVerb(cmd)) {
-            return parsePreviewCommand(cmd, it.rest());
+            return parsePreviewCommand(it.rest());
         } else if (std.mem.eql(u8, cmd, "screenshot")) {
             const filepath = std.mem.trim(u8, it.rest(), " \t\r\n");
             if (filepath.len == 0) return error.MissingArgument;
@@ -761,8 +760,7 @@ pub const IpcCommand = union(enum) {
         }
     }
 
-    fn parsePreviewCommand(cmd: []const u8, raw_rest: []const u8) !IpcCommand {
-        var clear_first = isPreviewClearVerb(cmd);
+    fn parsePreviewCommand(raw_rest: []const u8) !IpcCommand {
         var max_dims: PositiveDimsU32 = .{ .w = 800, .h = 600 };
         var has_flag_size = false;
         var saw_end_of_options = false;
@@ -781,14 +779,12 @@ pub const IpcCommand = union(enum) {
             if (std.mem.eql(u8, tok, "--clear") or
                 std.mem.eql(u8, tok, "-c"))
             {
-                clear_first = true;
                 rest = std.mem.trim(u8, probe, " \t\r\n");
                 continue;
             }
             if (std.mem.eql(u8, tok, "clear")) {
                 const after = std.mem.trim(u8, probe, " \t\r\n");
                 if (after.len > 0) {
-                    clear_first = true;
                     rest = after;
                     continue;
                 }
@@ -873,7 +869,6 @@ pub const IpcCommand = union(enum) {
         return .{
             .preview = .{
                 .max_dims = max_dims,
-                .clear_first = clear_first,
                 .format = format,
                 .output_path = output_path,
                 .path = filepath,
@@ -1605,7 +1600,6 @@ test "IpcCommand parsing" {
         @as(u32, 600),
         cmd_preview_default.preview.max_dims.h,
     );
-    try std.testing.expect(!cmd_preview_default.preview.clear_first);
     try std.testing.expectEqualStrings(
         "/tmp/my photos/IMG 0001.JPG",
         cmd_preview_default.preview.path,
@@ -1623,7 +1617,6 @@ test "IpcCommand parsing" {
         @as(u32, 240),
         cmd_preview_dims.preview.max_dims.h,
     );
-    try std.testing.expect(!cmd_preview_dims.preview.clear_first);
     try std.testing.expectEqualStrings(
         "/tmp/my photos/IMG 0001.JPG",
         cmd_preview_dims.preview.path,
@@ -1632,7 +1625,6 @@ test "IpcCommand parsing" {
     const cmd_preview_clear_flag = try IpcCommand.parse(
         "preview --clear 320 240 /tmp/my photos/IMG 0001.JPG\n",
     );
-    try std.testing.expect(cmd_preview_clear_flag.preview.clear_first);
     try std.testing.expectEqual(
         @as(u32, 320),
         cmd_preview_clear_flag.preview.max_dims.w,
@@ -1645,7 +1637,6 @@ test "IpcCommand parsing" {
     const cmd_preview_clear_alias = try IpcCommand.parse(
         "clear-and-preview /tmp/my photos/IMG 0001.JPG\n",
     );
-    try std.testing.expect(cmd_preview_clear_alias.preview.clear_first);
     try std.testing.expectEqualStrings(
         "/tmp/my photos/IMG 0001.JPG",
         cmd_preview_clear_alias.preview.path,
@@ -1916,7 +1907,6 @@ test "ipc - Parser supports preview --size, --format, and --output" {
     const cmd_enc = try IpcCommand.parse(
         "preview -c --format encoded --size 320x240 /tmp/a.jpg",
     );
-    try std.testing.expect(cmd_enc.preview.clear_first);
     try std.testing.expectEqual(PreviewFormat.encoded, cmd_enc.preview.format);
     try std.testing.expectEqual(@as(u32, 320), cmd_enc.preview.max_dims.w);
     try std.testing.expectEqual(@as(u32, 240), cmd_enc.preview.max_dims.h);

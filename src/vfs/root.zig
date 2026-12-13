@@ -153,14 +153,6 @@ pub const MediaEntry = union(enum) {
         return self == .pair;
     }
 
-    /// Returns the raw file path if this is a pair, or null.
-    pub fn getRawPath(self: MediaEntry) ?[]const u8 {
-        return switch (self) {
-            .pair => |p| p.raw_path,
-            .filesystem, .archive_entry => null,
-        };
-    }
-
     /// Returns the companion JPEG file path if this is a pair, or null.
     pub fn getJpegPath(self: MediaEntry) ?[]const u8 {
         return switch (self) {
@@ -246,22 +238,12 @@ pub const EntryScanCounts = struct {
 pub const EntryScanState = union(enum) {
     /// Entry has not yet been scanned.
     unscanned,
-    /// Partial count available during incremental background scanning.
-    partial_counted: EntryScanCounts,
     /// Background scan finished with complete image and subdirectory counts.
     scanned: EntryScanCounts,
-    /// Counts retrieved from in-memory or on-disk metadata cache.
-    cached: EntryScanCounts,
     /// Background scan failed due to I/O or decode error.
     failed,
     /// Background scan failed due to filesystem permissions.
     permission_denied,
-};
-
-/// Supported comic / compressed container formats for directory navigation.
-pub const ArchiveType = enum {
-    cbz,
-    zip,
 };
 
 /// Tagged union representing a single item in directory navigator listings.
@@ -279,11 +261,6 @@ pub const DirectoryEntry = union(enum) {
         name: []const u8,
         full_path: []const u8 = "",
         scan: EntryScanState = .unscanned,
-        archive_type: ArchiveType = .cbz,
-    },
-    image_file: struct {
-        name: []const u8,
-        full_path: []const u8 = "",
     },
 
     /// Returns the display basename of this directory item.
@@ -292,7 +269,6 @@ pub const DirectoryEntry = union(enum) {
             .parent => |p| p.name,
             .directory => |d| d.name,
             .archive_file => |a| a.name,
-            .image_file => |f| f.name,
         };
     }
 
@@ -302,11 +278,10 @@ pub const DirectoryEntry = union(enum) {
             .parent => |p| p.full_path,
             .directory => |d| d.full_path,
             .archive_file => |a| a.full_path,
-            .image_file => |f| f.full_path,
         };
     }
 
-    /// Returns `true` if this entry represents an archive file (e.g. CBZ/ZIP).
+    /// Returns `true` if this entry represents an archive file (e.g. CBZ).
     pub fn isArchive(self: DirectoryEntry) bool {
         return self == .archive_file;
     }
@@ -317,7 +292,7 @@ pub const DirectoryEntry = union(enum) {
         return switch (self) {
             .directory => |d| d.scan,
             .archive_file => |a| a.scan,
-            .parent, .image_file => null,
+            .parent => null,
         };
     }
 };
@@ -1255,7 +1230,6 @@ pub fn scanDirectoryEntries(
                         .name = name,
                         .full_path = full_path,
                         .scan = .unscanned,
-                        .archive_type = .cbz,
                     },
                 });
             } else {
@@ -1804,7 +1778,7 @@ test "consolidateRawJpegPairs - bidirectional pairing and unmatched isolation" {
     try std.testing.expect(list.items[0].isPair());
     try std.testing.expectEqualStrings(
         "DSC00941.ARW",
-        list.items[0].getRawPath().?,
+        list.items[0].pair.raw_path,
     );
     try std.testing.expectEqualStrings(
         "DSC00941.JPG",
@@ -1815,7 +1789,7 @@ test "consolidateRawJpegPairs - bidirectional pairing and unmatched isolation" {
     try std.testing.expect(list.items[1].isPair());
     try std.testing.expectEqualStrings(
         "DSC_0002.NEF",
-        list.items[1].getRawPath().?,
+        list.items[1].pair.raw_path,
     );
     try std.testing.expectEqualStrings(
         "DSC_0002.JPG",
@@ -1851,7 +1825,7 @@ test "vfs consolidateRawJpegPairs case insensitivity" {
     try std.testing.expect(list.items[0].isPair());
     try std.testing.expectEqualStrings(
         "img.CR2",
-        list.items[0].getRawPath().?,
+        list.items[0].pair.raw_path,
     );
     try std.testing.expectEqualStrings(
         "img.jpg",
@@ -1883,7 +1857,7 @@ test "consolidateRawJpegPairs - interleaved formats with identical stem" {
     try std.testing.expect(list.items[0].isPair());
     try std.testing.expectEqualStrings(
         "DSC001.ARW",
-        list.items[0].getRawPath().?,
+        list.items[0].pair.raw_path,
     );
     try std.testing.expectEqualStrings(
         "DSC001.JPG",
@@ -1947,13 +1921,13 @@ test "consolidateRawJpegPairs - multi-pair stem and compacted tail" {
     try std.testing.expectEqual(@as(usize, 5), list.items.len);
     try std.testing.expectEqualStrings("A.bmp", list.items[0].getPath());
     try std.testing.expect(list.items[1].isPair());
-    try std.testing.expectEqualStrings("A.ARW", list.items[1].getRawPath().?);
+    try std.testing.expectEqualStrings("A.ARW", list.items[1].pair.raw_path);
     try std.testing.expectEqualStrings("A.JPEG", list.items[1].getJpegPath().?);
     try std.testing.expect(list.items[2].isPair());
-    try std.testing.expectEqualStrings("A.DNG", list.items[2].getRawPath().?);
+    try std.testing.expectEqualStrings("A.DNG", list.items[2].pair.raw_path);
     try std.testing.expectEqualStrings("A.JPG", list.items[2].getJpegPath().?);
     try std.testing.expect(list.items[3].isPair());
-    try std.testing.expectEqualStrings("B.RAF", list.items[3].getRawPath().?);
+    try std.testing.expectEqualStrings("B.RAF", list.items[3].pair.raw_path);
     try std.testing.expectEqualStrings("B.JPG", list.items[3].getJpegPath().?);
     try std.testing.expectEqualStrings("C.png", list.items[4].getPath());
 }
@@ -2118,7 +2092,7 @@ test "MediaEntry - pair dupe, deinit, and accessors" {
     );
     try std.testing.expectEqualStrings(
         "photos/DSC00941.ARW",
-        entry.getRawPath().?,
+        entry.pair.raw_path,
     );
     try std.testing.expectEqualStrings(
         "photos/DSC00941.JPG",
@@ -2131,7 +2105,7 @@ test "MediaEntry - pair dupe, deinit, and accessors" {
     try std.testing.expect(duped.isPair());
     try std.testing.expectEqualStrings(
         "photos/DSC00941.ARW",
-        duped.getRawPath().?,
+        duped.pair.raw_path,
     );
     try std.testing.expectEqualStrings(
         "photos/DSC00941.JPG",
@@ -2193,13 +2167,6 @@ test "DirectoryEntry accessors and scan state" {
     try std.testing.expectEqualStrings("comic.cbz", a.getName());
     try std.testing.expect(a.isArchive());
     try std.testing.expectEqual(EntryScanState.unscanned, a.getScanState().?);
-
-    const f = DirectoryEntry{
-        .image_file = .{ .name = "img.png", .full_path = "/img.png" },
-    };
-    try std.testing.expectEqualStrings("img.png", f.getName());
-    try std.testing.expect(!f.isArchive());
-    try std.testing.expect(f.getScanState() == null);
 }
 
 test "vfs scanDirectoryMediaEntries and scanTargetMediaEntries" {
@@ -2305,12 +2272,6 @@ test "collectUnscannedDirectoryTargets - no unscanned entries returns null" {
     const items = [_]DirectoryEntry{
         .{ .parent = .{ .name = "..", .full_path = "/path/to/parent" } },
         .{
-            .image_file = .{
-                .name = "pic.jpg",
-                .full_path = "/path/to/pic.jpg",
-            },
-        },
-        .{
             .directory = .{
                 .name = "scanned_dir",
                 .full_path = "/path/to/scanned_dir",
@@ -2350,12 +2311,6 @@ test "collectUnscannedDirectoryTargets - unscanned dirs and archives" {
             },
         },
         .{
-            .image_file = .{
-                .name = "pic.png",
-                .full_path = "/a/pic.png",
-            },
-        },
-        .{
             .archive_file = .{
                 .name = "book.cbz",
                 .full_path = "/a/book.cbz",
@@ -2381,7 +2336,7 @@ test "collectUnscannedDirectoryTargets - unscanned dirs and archives" {
     try std.testing.expectEqual(@as(usize, 2), targets.len);
     try std.testing.expectEqual(@as(usize, 1), targets[0].entry_index);
     try std.testing.expectEqualStrings("/a/sub1", targets[0].path);
-    try std.testing.expectEqual(@as(usize, 3), targets[1].entry_index);
+    try std.testing.expectEqual(@as(usize, 2), targets[1].entry_index);
     try std.testing.expectEqualStrings("/a/book.cbz", targets[1].path);
 }
 

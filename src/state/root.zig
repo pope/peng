@@ -77,7 +77,6 @@ pub const MediaItemSlice = navigation.MediaItemSlice;
 pub const MipmapTelemetry = telemetry.MipmapTelemetry;
 pub const MIN_SLIDESHOW_DISSOLVE_INTERVAL_S =
     animation_state.MIN_SLIDESHOW_DISSOLVE_INTERVAL_S;
-pub const NavDirection = navigation.NavDirection;
 pub const NavigationState = navigation.NavigationState;
 pub const OverlayState = types.OverlayState;
 pub const PaletteClickHit = interaction.PaletteClickHit;

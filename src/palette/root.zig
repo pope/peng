@@ -37,12 +37,11 @@ pub const ScoredMatch = struct {
     score: i32,
 };
 
-/// Normalized target directory, scan generation, and child preselection
-/// metadata returned by `PaletteState.beginDirectoryLoad`.
+/// Normalized target directory and scan generation metadata returned by
+/// `PaletteState.beginDirectoryLoad`.
 pub const DirectoryLoadSpec = struct {
     target_dir: []const u8,
     generation: usize,
-    preselect_child: ?[]const u8,
     needs_child_resolve: bool = false,
 };
 
@@ -595,10 +594,6 @@ pub const PaletteState = struct {
         return .{
             .target_dir = self.current_nav_dir.items,
             .generation = generation,
-            .preselect_child = if (self.last_child_dir.items.len > 0)
-                self.last_child_dir.items
-            else
-                null,
             .needs_child_resolve = needs_child_resolve,
         };
     }
@@ -831,7 +826,7 @@ pub const PaletteState = struct {
         switch (self.dir_items.items[entry_index]) {
             .directory => |*d| d.scan = scan,
             .archive_file => |*a| a.scan = scan,
-            .parent, .image_file => return false,
+            .parent => return false,
         }
         self.selection_dirty = true;
         return true;
@@ -1133,30 +1128,23 @@ pub fn getPaletteConfig(mode: ActivePaletteMode) PaletteConfig {
 }
 
 /// Virtualized window computation for large palette item lists.
-/// Calculates the visible index range and spacer element heights to restrict
-/// UI element allocations to only items currently visible in the scroll
-/// viewport.
+/// Calculates the visible index range to restrict UI element allocations to
+/// only items currently visible in the scroll viewport.
 pub const VirtualWindow = struct {
     start_idx: usize,
     end_idx: usize,
-    top_spacer_h: f32,
-    bottom_spacer_h: f32,
 
-    /// Computes visible start/end item indices and top/bottom spacer heights
-    /// for virtualized scrolling.
+    /// Computes visible start/end item indices for virtualized scrolling.
     pub fn compute(
         total_items: usize,
         scroll_offset_y: f32,
         viewport_height: f32,
         item_height: f32,
-        gap: f32,
     ) VirtualWindow {
         if (total_items == 0) {
             return .{
                 .start_idx = 0,
                 .end_idx = 0,
-                .top_spacer_h = 0,
-                .bottom_spacer_h = 0,
             };
         }
 
@@ -1178,21 +1166,9 @@ pub const VirtualWindow = struct {
         if (end_idx > total_items) end_idx = total_items;
         if (start_idx > end_idx) start_idx = end_idx;
 
-        const top_spacer_h = if (start_idx > 0)
-            @as(f32, @floatFromInt(start_idx)) * item_height - gap
-        else
-            0.0;
-
-        const bottom_spacer_h = if (total_items - end_idx > 0)
-            @as(f32, @floatFromInt(total_items - end_idx)) * item_height - gap
-        else
-            0.0;
-
         return .{
             .start_idx = start_idx,
             .end_idx = end_idx,
-            .top_spacer_h = top_spacer_h,
-            .bottom_spacer_h = bottom_spacer_h,
         };
     }
 };
@@ -1513,7 +1489,6 @@ test "beginDirectoryLoad preserves root path '/' on upward nav" {
 
     try std.testing.expectEqualStrings("/", spec.target_dir);
     try std.testing.expectEqual(@as(usize, 1), spec.generation);
-    try std.testing.expectEqualStrings("home", spec.preselect_child.?);
     try std.testing.expect(!spec.needs_child_resolve);
     try std.testing.expectEqualStrings("/", palette.current_nav_dir.items);
     try std.testing.expectEqualStrings("/", palette.last_nav_dir.items);
@@ -1539,7 +1514,10 @@ test "beginDirectoryLoad normalizes paths, aliases, and signals dot resolve" {
     );
     try std.testing.expectEqualStrings("/comics", spec1.target_dir);
     try std.testing.expectEqual(@as(usize, 1), spec1.generation);
-    try std.testing.expectEqualStrings("vol1.cbz", spec1.preselect_child.?);
+    try std.testing.expectEqualStrings(
+        "vol1.cbz",
+        palette.last_child_dir.items,
+    );
     try std.testing.expect(!spec1.needs_child_resolve);
     try std.testing.expectEqual(@as(usize, 0), palette.matches.items.len);
     try std.testing.expectEqual(@as(usize, 0), palette.current_dir_image_count);
@@ -1554,7 +1532,6 @@ test "beginDirectoryLoad normalizes paths, aliases, and signals dot resolve" {
     );
     try std.testing.expectEqualStrings("/comics", spec2.target_dir);
     try std.testing.expectEqual(@as(usize, 2), spec2.generation);
-    try std.testing.expect(spec2.preselect_child == null);
     try std.testing.expectEqual(
         @as(usize, 0),
         palette.last_child_dir.items.len,
@@ -1567,7 +1544,10 @@ test "beginDirectoryLoad normalizes paths, aliases, and signals dot resolve" {
     try std.testing.expectEqualStrings("..", spec3.target_dir);
     try std.testing.expectEqual(@as(usize, 3), spec3.generation);
     try std.testing.expect(spec3.needs_child_resolve);
-    try std.testing.expect(spec3.preselect_child == null);
+    try std.testing.expectEqual(
+        @as(usize, 0),
+        palette.last_child_dir.items.len,
+    );
 
     // beginClose increments dir_scan_generation to cancel active workers
     palette.beginClose();
@@ -1679,7 +1659,6 @@ test "beginDirectoryLoad and applyLoadedDirectory handle subslice aliasing" {
         p.last_child_dir.items[0..5],
     );
     try std.testing.expectEqualStrings("/root/parent", spec.target_dir);
-    try std.testing.expectEqualStrings("child", spec.preselect_child.?);
     try std.testing.expectEqualStrings("/root/parent", p.current_nav_dir.items);
     try std.testing.expectEqualStrings("/root/parent", p.last_nav_dir.items);
     try std.testing.expectEqualStrings("child", p.last_child_dir.items);
@@ -2141,25 +2120,19 @@ test "partitionHighlightedText multi-byte UTF-8 character boundary safety" {
 test "VirtualWindow compute calculations and edge cases" {
     const item_height: f32 = 50.0;
     const viewport_h: f32 = 320.0;
-    const gap: f32 = 4.0;
 
     // Case 1: Empty list
-    const w0 = VirtualWindow.compute(0, 0.0, viewport_h, item_height, gap);
+    const w0 = VirtualWindow.compute(0, 0.0, viewport_h, item_height);
     try std.testing.expectEqual(@as(usize, 0), w0.start_idx);
     try std.testing.expectEqual(@as(usize, 0), w0.end_idx);
-    try std.testing.expectEqual(@as(f32, 0.0), w0.top_spacer_h);
-    try std.testing.expectEqual(@as(f32, 0.0), w0.bottom_spacer_h);
 
     // Case 2: At top of 100-item list (scroll = 0)
     // visible top = 0, visible bottom = 320.
     // floor(0/50) = 0, ceil(320/50) = 7.
     // overscan: start = 0, end = 8.
-    const w1 = VirtualWindow.compute(100, 0.0, viewport_h, item_height, gap);
+    const w1 = VirtualWindow.compute(100, 0.0, viewport_h, item_height);
     try std.testing.expectEqual(@as(usize, 0), w1.start_idx);
     try std.testing.expectEqual(@as(usize, 8), w1.end_idx);
-    try std.testing.expectEqual(@as(f32, 0.0), w1.top_spacer_h);
-    // bottom spacer = (100 - 8) * 50 - 4 = 4600 - 4 = 4596
-    try std.testing.expectEqual(@as(f32, 4596.0), w1.bottom_spacer_h);
 
     // Case 3: Middle of list (scroll = -500.0, 10 items scrolled off-screen)
     // visible top = 500, visible bottom = 820.
@@ -2170,14 +2143,9 @@ test "VirtualWindow compute calculations and edge cases" {
         -500.0,
         viewport_h,
         item_height,
-        gap,
     );
     try std.testing.expectEqual(@as(usize, 9), w2.start_idx);
     try std.testing.expectEqual(@as(usize, 18), w2.end_idx);
-    // top spacer = 9 * 50 - 4 = 446.0
-    try std.testing.expectEqual(@as(f32, 446.0), w2.top_spacer_h);
-    // bottom spacer = (100 - 18) * 50 - 4 = 82 * 50 - 4 = 4096.0
-    try std.testing.expectEqual(@as(f32, 4096.0), w2.bottom_spacer_h);
 }
 
 test "PaletteState - selection navigation and paging" {

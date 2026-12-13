@@ -6,6 +6,7 @@ const vfs = @import("vfs");
 const Classification = triage.Classification;
 const MediaEntry = vfs.MediaEntry;
 const MediaId = vfs.MediaId;
+const NavDirection = triage.NavDirection;
 const ScrollCadence = types.ScrollCadence;
 const SlideshowMode = types.SlideshowMode;
 const TriageMap = triage.TriageMap;
@@ -21,12 +22,6 @@ pub const MediaItem = struct {
 
 /// Slice view of MultiArrayList(MediaItem) stored in SoA layout.
 pub const MediaItemSlice = std.MultiArrayList(MediaItem).Slice;
-
-/// Direction of user navigation travel across the image list.
-pub const NavDirection = enum {
-    forward,
-    backward,
-};
 
 /// Maximum memory bytes retained across directory arena resets (256 KiB).
 const MAX_RETAINED_DIR_ARENA_BYTES: usize = 256 * 1024;

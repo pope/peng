@@ -190,7 +190,6 @@ fn dirEntryLabel(
             const clean = infobar.sanitizeUtf8(allocator, a.name);
             break :blk allocator.print("[ZIP] {s}", .{clean}) catch clean;
         },
-        .image_file => |f| infobar.sanitizeUtf8(allocator, f.name),
     };
 }
 
