@@ -402,6 +402,26 @@ pub fn encodeFastPngAlloc(
     );
 }
 
+fn writePngHeaderAndIhdr(
+    png: *std.ArrayList(u8),
+    allocator: std.mem.Allocator,
+    dims: PositiveDimsU32,
+    opaque_rgb24: bool,
+    crc32_fn: *const fn (*const [4]u8, []const u8) u32,
+) !void {
+    png.appendSliceAssumeCapacity(&png_signature);
+
+    var ihdr: [13]u8 = undefined;
+    std.mem.writeInt(u32, ihdr[0..4], dims.w, .big);
+    std.mem.writeInt(u32, ihdr[4..8], dims.h, .big);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = if (opaque_rgb24) 2 else 6; // RGB or RGBA
+    ihdr[10] = 0; // deflate compression
+    ihdr[11] = 0; // adaptive filter method
+    ihdr[12] = 0; // non-interlaced
+    try writeChunk(png, allocator, "IHDR", &ihdr, crc32_fn);
+}
+
 fn assemblePngAlloc(
     allocator: std.mem.Allocator,
     dims: PositiveDimsU32,
@@ -413,17 +433,7 @@ fn assemblePngAlloc(
     errdefer png.deinit(allocator);
     try png.ensureTotalCapacity(allocator, 8 + 25 + 12 + idat_bytes.len + 12);
 
-    png.appendSliceAssumeCapacity(&png_signature);
-
-    var ihdr: [13]u8 = undefined;
-    std.mem.writeInt(u32, ihdr[0..4], dims.w, .big);
-    std.mem.writeInt(u32, ihdr[4..8], dims.h, .big);
-    ihdr[8] = 8; // bit depth
-    ihdr[9] = if (opaque_rgb24) 2 else 6; // RGB or RGBA
-    ihdr[10] = 0; // deflate compression
-    ihdr[11] = 0; // adaptive filter method
-    ihdr[12] = 0; // non-interlaced
-    try writeChunk(&png, allocator, "IHDR", &ihdr, crc32_fn);
+    try writePngHeaderAndIhdr(&png, allocator, dims, opaque_rgb24, crc32_fn);
     try writeChunk(&png, allocator, "IDAT", idat_bytes, crc32_fn);
     try writeChunk(&png, allocator, "IEND", &.{}, crc32_fn);
 
@@ -542,7 +552,7 @@ fn compressFlateStrip(
     slice: []const u8,
     mode: FastPngMode,
     is_last: bool,
-) ![]u8 {
+) !std.ArrayList(u8) {
     const flate_buf = try allocator.alloc(
         u8,
         std.compress.flate.max_window_len,
@@ -584,7 +594,7 @@ fn compressFlateStrip(
             }
         },
     }
-    return aw.toOwnedSlice();
+    return aw.toArrayList();
 }
 
 /// Encodes a strided RGBA32 image into a valid in-memory PNG using parallel
@@ -757,20 +767,19 @@ pub fn encodeFilteredPngParallelAlloc(
         }
     }
 
-    var strip_outs: [parallel.default_max_workers]?[]u8 = @splat(null);
+    var strip_outs: [parallel.default_max_workers]std.ArrayList(u8) =
+        @splat(.empty);
     var strip_adlers: [parallel.default_max_workers]u32 = @splat(1);
     var strip_lens: [parallel.default_max_workers]usize = @splat(0);
     var strip_errs: [parallel.default_max_workers]?anyerror = @splat(null);
-    defer for (strip_outs) |opt| {
-        if (opt) |s| allocator.free(s);
-    };
+    defer for (&strip_outs) |*s| s.deinit(allocator);
 
     const FlateCtx = struct {
         alloc: std.mem.Allocator,
         src: []const u8,
         png_mode: FastPngMode,
         total_workers: usize,
-        outs: *[parallel.default_max_workers]?[]u8,
+        outs: *[parallel.default_max_workers]std.ArrayList(u8),
         adlers: *[parallel.default_max_workers]u32,
         lens: *[parallel.default_max_workers]usize,
         errs: *[parallel.default_max_workers]?anyerror,
@@ -820,20 +829,31 @@ pub fn encodeFilteredPngParallelAlloc(
     }
 
     var idat_len: usize = 2 + 4;
-    for (strip_outs[0..num_w]) |s_opt| {
-        idat_len += s_opt.?.len;
+    for (strip_outs[0..num_w]) |s| {
+        idat_len += s.items.len;
     }
-    const idat = try allocator.alloc(u8, idat_len);
-    defer allocator.free(idat);
+    const idat_len_u32 = std.math.cast(u32, idat_len) orelse
+        return error.PayloadTooLarge;
 
-    idat[0] = 0x78;
-    idat[1] = 0x01;
-    var pos: usize = 2;
+    var png: std.ArrayList(u8) = .empty;
+    errdefer png.deinit(allocator);
+    try png.ensureTotalCapacityPrecise(
+        allocator,
+        8 + 25 + 12 + idat_len + 12,
+    );
+
+    try writePngHeaderAndIhdr(&png, allocator, dims, opaque_rgb24, crc_fn);
+
+    var len_be: [4]u8 = undefined;
+    std.mem.writeInt(u32, &len_be, idat_len_u32, .big);
+    png.appendSliceAssumeCapacity(&len_be);
+    png.appendSliceAssumeCapacity("IDAT");
+
+    const idat_start = png.items.len;
+    png.appendSliceAssumeCapacity(&.{ 0x78, 0x01 });
     var combined_adler: u32 = strip_adlers[0];
     for (0..num_w) |i| {
-        const s = strip_outs[i].?;
-        @memcpy(idat[pos .. pos + s.len], s);
-        pos += s.len;
+        png.appendSliceAssumeCapacity(strip_outs[i].items);
         if (i > 0) {
             combined_adler = adler32Combine(
                 combined_adler,
@@ -842,15 +862,21 @@ pub fn encodeFilteredPngParallelAlloc(
             );
         }
     }
-    std.mem.writeInt(u32, idat[pos..][0..4], combined_adler, .big);
+    var adler_be: [4]u8 = undefined;
+    std.mem.writeInt(u32, &adler_be, combined_adler, .big);
+    png.appendSliceAssumeCapacity(&adler_be);
 
-    return assemblePngAlloc(
-        allocator,
-        dims,
-        opaque_rgb24,
-        idat,
-        crc_fn,
+    var crc_be: [4]u8 = undefined;
+    std.mem.writeInt(
+        u32,
+        &crc_be,
+        crc_fn("IDAT", png.items[idat_start..]),
+        .big,
     );
+    png.appendSliceAssumeCapacity(&crc_be);
+
+    try writeChunk(&png, allocator, "IEND", &.{}, crc_fn);
+    return png.toOwnedSlice(allocator);
 }
 
 test "isRgbaOpaque detects opaque vs transparent pixels across SIMD tails" {

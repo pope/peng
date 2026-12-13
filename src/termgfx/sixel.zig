@@ -319,33 +319,44 @@ fn buildPaletteMedianCut(
     hist: []const HistEntry,
     lut: []u16,
 ) !Palette {
-    var non_empty: usize = 0;
-    for (hist) |e| {
-        if (e.count > 0) non_empty += 1;
-    }
-    var pal: Palette = .{};
-    if (non_empty == 0) {
-        pal.len = 1;
-        return pal;
-    }
+    var buckets: std.ArrayList(Bucket) = .empty;
+    defer buckets.deinit(allocator);
+    try buckets.ensureTotalCapacity(allocator, 512);
 
-    const buckets = try allocator.alloc(Bucket, non_empty);
-    defer allocator.free(buckets);
-
-    var idx: usize = 0;
     for (hist, 0..) |e, k| {
         if (e.count == 0) continue;
-        buckets[idx] = .{
+        try buckets.append(allocator, .{
             .key = @intCast(k),
             .count = e.count,
             .r = @intCast((@as(u64, e.r_sum) + e.count / 2) / e.count),
             .g = @intCast((@as(u64, e.g_sum) + e.count / 2) / e.count),
             .b = @intCast((@as(u64, e.b_sum) + e.count / 2) / e.count),
-        };
-        idx += 1;
+        });
     }
 
-    return buildPaletteFromBuckets(buckets, hist, lut);
+    if (buckets.items.len == 0) {
+        var pal: Palette = .{};
+        pal.len = 1;
+        return pal;
+    }
+
+    return buildPaletteFromBuckets(buckets.items, hist, lut);
+}
+
+fn appendKeyCountBucket(
+    buckets: *std.ArrayList(Bucket),
+    allocator: std.mem.Allocator,
+    bin: usize,
+    count: u32,
+) !void {
+    const center = lutKeyCenter(@intCast(bin));
+    try buckets.append(allocator, .{
+        .key = @intCast(bin),
+        .count = count,
+        .r = @intCast(center[0]),
+        .g = @intCast(center[1]),
+        .b = @intCast(center[2]),
+    });
 }
 
 fn buildPaletteFromKeyCounts(
@@ -354,63 +365,76 @@ fn buildPaletteFromKeyCounts(
     lut: []u16,
 ) !Palette {
     const Vec8 = @Vector(8, u32);
-    const zero_v: Vec8 = @splat(0);
 
-    var non_empty: usize = 0;
-    var k_scan: usize = 0;
-    while (k_scan + 8 <= counts.len) : (k_scan += 8) {
-        const chunk: Vec8 = counts[k_scan..][0..8].*;
-        if (@reduce(.Or, chunk) == 0) continue;
-        non_empty += @popCount(@as(u8, @bitCast(chunk != zero_v)));
-    }
-    while (k_scan < counts.len) : (k_scan += 1) {
-        if (counts[k_scan] > 0) non_empty += 1;
-    }
+    var buckets: std.ArrayList(Bucket) = .empty;
+    defer buckets.deinit(allocator);
+    try buckets.ensureTotalCapacity(allocator, 512);
 
-    var pal: Palette = .{};
-    if (non_empty == 0) {
-        pal.len = 1;
-        return pal;
-    }
-
-    const buckets = try allocator.alloc(Bucket, non_empty);
-    defer allocator.free(buckets);
-
-    var idx: usize = 0;
     var k: usize = 0;
     while (k + 8 <= counts.len) : (k += 8) {
         const chunk: Vec8 = counts[k..][0..8].*;
         if (@reduce(.Or, chunk) == 0) continue;
-        for (0..8) |lane| {
-            const c = counts[k + lane];
+        const lanes: [8]u32 = chunk;
+        for (lanes, 0..) |c, lane| {
             if (c == 0) continue;
-            const bin = k + lane;
-            const center = lutKeyCenter(@intCast(bin));
-            buckets[idx] = .{
-                .key = @intCast(bin),
-                .count = c,
-                .r = @intCast(center[0]),
-                .g = @intCast(center[1]),
-                .b = @intCast(center[2]),
-            };
-            idx += 1;
+            try appendKeyCountBucket(&buckets, allocator, k + lane, c);
         }
     }
     while (k < counts.len) : (k += 1) {
         const c = counts[k];
         if (c == 0) continue;
-        const center = lutKeyCenter(@intCast(k));
-        buckets[idx] = .{
-            .key = @intCast(k),
-            .count = c,
-            .r = @intCast(center[0]),
-            .g = @intCast(center[1]),
-            .b = @intCast(center[2]),
-        };
-        idx += 1;
+        try appendKeyCountBucket(&buckets, allocator, k, c);
     }
 
-    return buildPaletteFromBuckets(buckets, null, lut);
+    if (buckets.items.len == 0) {
+        var pal: Palette = .{};
+        pal.len = 1;
+        return pal;
+    }
+
+    return buildPaletteFromBuckets(buckets.items, null, lut);
+}
+
+fn buildPaletteFromKeyCountBytes(
+    allocator: std.mem.Allocator,
+    hist_le_bytes: []const u8,
+    lut: []u16,
+) !Palette {
+    var buckets: std.ArrayList(Bucket) = .empty;
+    defer buckets.deinit(allocator);
+    try buckets.ensureTotalCapacity(allocator, 512);
+
+    if (comptime builtin.cpu.arch.endian() == .little) {
+        const Vec8 = @Vector(8, u32);
+        var k: usize = 0;
+        while (k + 8 <= hist_size) : (k += 8) {
+            const chunk: Vec8 = @bitCast(hist_le_bytes[k * 4 ..][0..32].*);
+            if (@reduce(.Or, chunk) == 0) continue;
+            const lanes: [8]u32 = chunk;
+            for (lanes, 0..) |c, lane| {
+                if (c == 0) continue;
+                try appendKeyCountBucket(&buckets, allocator, k + lane, c);
+            }
+        }
+    } else {
+        for (0..hist_size) |k| {
+            const c = std.mem.readInt(
+                u32,
+                hist_le_bytes[k * 4 ..][0..4],
+                .little,
+            );
+            if (c == 0) continue;
+            try appendKeyCountBucket(&buckets, allocator, k, c);
+        }
+    }
+
+    if (buckets.items.len == 0) {
+        var pal: Palette = .{};
+        pal.len = 1;
+        return pal;
+    }
+
+    return buildPaletteFromBuckets(buckets.items, null, lut);
 }
 
 fn buildPaletteFromBuckets(
@@ -1231,53 +1255,42 @@ pub fn writeSixelPreviewFromKeys(
         defer allocator.free(lut);
         @memset(lut, lut_empty);
 
-        const pal = hist_blk: {
+        const pal = if (precomputed_hist_le_bytes) |hb|
+            try buildPaletteFromKeyCountBytes(
+                allocator,
+                hb[0..hist_byte_len],
+                lut,
+            )
+        else hist_blk: {
             const counts = try allocator.alloc(u32, hist_size);
             defer allocator.free(counts);
-            if (precomputed_hist_le_bytes) |hb| {
-                if (comptime builtin.cpu.arch.endian() == .little) {
-                    @memcpy(
-                        std.mem.sliceAsBytes(counts),
-                        hb[0..hist_byte_len],
-                    );
-                } else {
-                    for (0..hist_size) |i| {
-                        counts[i] = std.mem.readInt(
-                            u32,
-                            hb[i * 4 ..][0..4],
-                            .little,
-                        );
-                    }
-                }
-            } else {
-                @memset(counts, 0);
+            @memset(counts, 0);
 
-                if (total_px >= hist_subsample_threshold) {
-                    // Step `y += 1, x += 4` with phase `(y >> 1) & 1` (25%
-                    // sample rate) so subsampling visits balanced 4x4 Bayer
-                    // offsets (-12, +6, +4, -1; mean -0.75) rather than only
-                    // even-even cells (all negative, mean -9.5).
-                    for (0..h) |y| {
-                        const row_off = y * w * 2;
-                        var x: usize = (y >> 1) & 1;
-                        while (x < w) : (x += 4) {
-                            const raw = std.mem.readInt(
-                                u16,
-                                keys_le_bytes[row_off + x * 2 ..][0..2],
-                                .little,
-                            );
-                            counts[raw & 0x7FFF] += 1;
-                        }
-                    }
-                } else {
-                    for (0..total_px) |i| {
+            if (total_px >= hist_subsample_threshold) {
+                // Step `y += 1, x += 4` with phase `(y >> 1) & 1` (25%
+                // sample rate) so subsampling visits balanced 4x4 Bayer
+                // offsets (-12, +6, +4, -1; mean -0.75) rather than only
+                // even-even cells (all negative, mean -9.5).
+                for (0..h) |y| {
+                    const row_off = y * w * 2;
+                    var x: usize = (y >> 1) & 1;
+                    while (x < w) : (x += 4) {
                         const raw = std.mem.readInt(
                             u16,
-                            keys_le_bytes[i * 2 ..][0..2],
+                            keys_le_bytes[row_off + x * 2 ..][0..2],
                             .little,
                         );
                         counts[raw & 0x7FFF] += 1;
                     }
+                }
+            } else {
+                for (0..total_px) |i| {
+                    const raw = std.mem.readInt(
+                        u16,
+                        keys_le_bytes[i * 2 ..][0..2],
+                        .little,
+                    );
+                    counts[raw & 0x7FFF] += 1;
                 }
             }
             break :hist_blk try buildPaletteFromKeyCounts(
@@ -1986,9 +1999,11 @@ test "writeSixelPreviewFromKeys encodes pre-quantized 15-bit RGB555 keys" {
     try std.testing.expect(std.mem.startsWith(u8, out, "\x1bP0;1;0q\"1;1;8;6"));
     try std.testing.expect(std.mem.endsWith(u8, out, "\x1b\\"));
 
-    // Precomputed GPU histogram produces byte-for-byte identical output.
-    const hist_bytes = try allocator.alloc(u8, hist_byte_len);
-    defer allocator.free(hist_bytes);
+    // Precomputed GPU histogram (even at an unaligned byte offset) produces
+    // byte-for-byte identical output.
+    const hist_backing = try allocator.alloc(u8, hist_byte_len + 1);
+    defer allocator.free(hist_backing);
+    const hist_bytes = hist_backing[1..];
     @memset(hist_bytes, 0);
     for (0..w * h) |i| {
         const k: usize = std.mem.readInt(
