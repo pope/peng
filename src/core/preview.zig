@@ -29,7 +29,7 @@ const readRangePositional = probe.readRangePositional;
 const scaleAndOrientSurface = thumbcache_sdl.scaleAndOrientSurface;
 const scanCbzImageEntries = vfs.scanCbzImageEntries;
 const ThumbCacheConfig = thumbcache.ThumbCacheConfig;
-const ThumbCacheKey = thumbcache.ThumbCacheKey;
+const ThumbDigest = thumbcache.ThumbDigest;
 const ThumbnailLocation = probe.ThumbnailLocation;
 
 const header_probe_limit: usize = 256 * 1024;
@@ -153,16 +153,16 @@ fn decodePreviewSourceSurface(
     if (req_max_dim <= 1024) {
         switch (thumb_cfg) {
             .enabled => |cfg| {
-                if (ThumbCacheKey.fromFilePath(
+                if (ThumbDigest.fromFilePath(
                     io,
                     path,
                     cfg.cache_dir,
-                )) |cache_key| {
+                )) |digest| {
                     if (loadCachedThumbnail(
                         allocator,
                         io,
                         cfg,
-                        &cache_key,
+                        digest,
                         mtime_sec,
                         req_max_dim,
                     )) |cached| {

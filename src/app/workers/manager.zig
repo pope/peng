@@ -279,16 +279,19 @@ pub const WorkerManager = struct {
             switch (self.thumb_cache_config) {
                 .disabled => {},
                 .enabled => |cfg| {
-                    const key = ThumbCacheKey.fromFilePath(
+                    const key = scratch_arena.allocator().create(
+                        ThumbCacheKey,
+                    ) catch continue;
+                    if (!key.initFromFilePath(
                         io,
                         job.source_path,
                         cfg.cache_dir,
-                    ) orelse continue;
+                    )) continue;
 
                     if (hasValidTargetTierThumbnail(
                         io,
                         cfg,
-                        &key,
+                        key.digest(),
                         job.mtime_sec,
                     )) {
                         continue;
@@ -302,7 +305,7 @@ pub const WorkerManager = struct {
                         scratch_arena.allocator(),
                         io,
                         cfg,
-                        &key,
+                        key.digest(),
                         job.surface,
                         job.orientation,
                         .{

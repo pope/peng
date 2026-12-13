@@ -29,6 +29,8 @@ const png_signature = "\x89PNG\r\n\x1a\n";
 const ihdr_end_offset: usize = 33; // 8-byte signature + 25-byte IHDR chunk
 const max_cached_png_bytes: usize = 2 * 1024 * 1024;
 const precache_header_limit: usize = 256 * 1024;
+const max_precache_file_bytes: u64 = 256 * 1024 * 1024;
+const max_uri_bytes: usize = std.Io.Dir.max_path_bytes * 3 + 16;
 
 /// Standard Freedesktop thumbnail bounding-box size tiers.
 pub const ThumbTier = enum {
@@ -350,9 +352,120 @@ pub const ThumbCacheConfig = union(enum) {
     }
 };
 
-/// Canonical `file:///` URI and 32-character lowercase hex MD5 digest key.
+fn isUriUnreserved(b: u8) bool {
+    return (b >= 'A' and b <= 'Z') or
+        (b >= 'a' and b <= 'z') or
+        (b >= '0' and b <= '9') or
+        b == '-' or b == '.' or b == '_' or b == '~' or b == '/';
+}
+
+fn isPathInsideDir(abs_path: []const u8, dir_path: []const u8) bool {
+    const trimmed = std.mem.trimEnd(u8, dir_path, "/");
+    if (trimmed.len == 0) return false;
+    if (!std.mem.startsWith(u8, abs_path, trimmed)) return false;
+    return abs_path.len == trimmed.len or abs_path[trimmed.len] == '/';
+}
+
+fn resolveAllowedCanonicalPath(
+    io: std.Io,
+    path: []const u8,
+    cache_dir: []const u8,
+    real_buf: *[std.Io.Dir.max_path_bytes]u8,
+) ?[]const u8 {
+    const real_len = std.Io.Dir.realPathFile(
+        std.Io.Dir.cwd(),
+        io,
+        path,
+        real_buf,
+    ) catch return null;
+    const abs_path = real_buf[0..real_len];
+
+    // Never read or write thumbnails for files inside the thumbnail cache
+    // itself or /tmp/.
+    if (isPathInsideDir(abs_path, cache_dir) or
+        isPathInsideDir(abs_path, "/tmp"))
+    {
+        return null;
+    }
+    return abs_path;
+}
+
+/// Compact 32-character lowercase hex MD5 digest of a canonical `file:///` URI
+/// for read-only Freedesktop thumbnail cache lookups.
+pub const ThumbDigest = struct {
+    md5_hex: [32]u8,
+
+    /// Streams RFC 3986 percent-encoding of `abs_path` directly into MD5
+    /// without allocating a full URI buffer.
+    pub fn fromCanonicalPath(abs_path: []const u8) ?ThumbDigest {
+        if (abs_path.len == 0 or abs_path[0] != '/') return null;
+
+        var hasher = std.crypto.hash.Md5.init(.{});
+        const prefix = "file://";
+        hasher.update(prefix);
+        var total_len: usize = prefix.len;
+
+        const hex_upper = "0123456789ABCDEF";
+        var chunk: [256]u8 = undefined;
+        var chunk_pos: usize = 0;
+
+        for (abs_path) |b| {
+            if (isUriUnreserved(b)) {
+                total_len += 1;
+                if (total_len > max_uri_bytes) return null;
+                if (chunk_pos + 1 > chunk.len) {
+                    hasher.update(chunk[0..chunk_pos]);
+                    chunk_pos = 0;
+                }
+                chunk[chunk_pos] = b;
+                chunk_pos += 1;
+            } else {
+                total_len += 3;
+                if (total_len > max_uri_bytes) return null;
+                if (chunk_pos + 3 > chunk.len) {
+                    hasher.update(chunk[0..chunk_pos]);
+                    chunk_pos = 0;
+                }
+                chunk[chunk_pos] = '%';
+                chunk[chunk_pos + 1] = hex_upper[b >> 4];
+                chunk[chunk_pos + 2] = hex_upper[b & 0x0F];
+                chunk_pos += 3;
+            }
+        }
+        if (chunk_pos > 0) {
+            hasher.update(chunk[0..chunk_pos]);
+        }
+
+        var digest: [16]u8 = undefined;
+        hasher.final(&digest);
+        return .{
+            .md5_hex = std.fmt.bytesToHex(digest, .lower),
+        };
+    }
+
+    /// Resolves `path` via `realPathFile`, enforces exclusion rules (skipping
+    /// `/tmp/` and files inside `cache_dir`), and returns the 32-byte MD5
+    /// digest.
+    pub fn fromFilePath(
+        io: std.Io,
+        path: []const u8,
+        cache_dir: []const u8,
+    ) ?ThumbDigest {
+        var real_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const abs_path = resolveAllowedCanonicalPath(
+            io,
+            path,
+            cache_dir,
+            &real_buf,
+        ) orelse return null;
+        return fromCanonicalPath(abs_path);
+    }
+};
+
+/// Canonical `file:///` URI and 32-character lowercase hex MD5 digest key for
+/// writing Freedesktop `Thumb::URI` PNG metadata.
 pub const ThumbCacheKey = struct {
-    uri_buf: [std.Io.Dir.max_path_bytes * 3 + 16]u8,
+    uri_buf: [max_uri_bytes]u8,
     uri_len: usize,
     md5_hex: [32]u8,
 
@@ -361,77 +474,61 @@ pub const ThumbCacheKey = struct {
         return self.uri_buf[0..self.uri_len];
     }
 
-    /// Formats an already-canonicalized absolute file path into a `file:///`
-    /// URI with RFC 3986 percent-encoding and computes its MD5 hex digest.
-    pub fn fromCanonicalPath(abs_path: []const u8) ?ThumbCacheKey {
-        if (abs_path.len == 0 or abs_path[0] != '/') return null;
+    /// Returns the compact 32-byte MD5 digest for cache path formatting.
+    pub fn digest(self: *const ThumbCacheKey) ThumbDigest {
+        return .{ .md5_hex = self.md5_hex };
+    }
 
-        var uri_buf: [std.Io.Dir.max_path_bytes * 3 + 16]u8 = undefined;
+    /// Formats an already-canonicalized absolute file path into `self` with
+    /// RFC 3986 percent-encoding and computes its MD5 hex digest in place.
+    pub fn initFromCanonicalPath(
+        self: *ThumbCacheKey,
+        abs_path: []const u8,
+    ) bool {
+        if (abs_path.len == 0 or abs_path[0] != '/') return false;
+
         const prefix = "file://";
-        @memcpy(uri_buf[0..prefix.len], prefix);
+        @memcpy(self.uri_buf[0..prefix.len], prefix);
         var pos: usize = prefix.len;
 
         const hex_upper = "0123456789ABCDEF";
         for (abs_path) |b| {
-            const is_unreserved = (b >= 'A' and b <= 'Z') or
-                (b >= 'a' and b <= 'z') or
-                (b >= '0' and b <= '9') or
-                b == '-' or b == '.' or b == '_' or b == '~' or b == '/';
-            if (is_unreserved) {
-                if (pos + 1 > uri_buf.len) return null;
-                uri_buf[pos] = b;
+            if (isUriUnreserved(b)) {
+                if (pos + 1 > self.uri_buf.len) return false;
+                self.uri_buf[pos] = b;
                 pos += 1;
             } else {
-                if (pos + 3 > uri_buf.len) return null;
-                uri_buf[pos] = '%';
-                uri_buf[pos + 1] = hex_upper[b >> 4];
-                uri_buf[pos + 2] = hex_upper[b & 0x0F];
+                if (pos + 3 > self.uri_buf.len) return false;
+                self.uri_buf[pos] = '%';
+                self.uri_buf[pos + 1] = hex_upper[b >> 4];
+                self.uri_buf[pos + 2] = hex_upper[b & 0x0F];
                 pos += 3;
             }
         }
 
-        var digest: [16]u8 = undefined;
-        std.crypto.hash.Md5.hash(uri_buf[0..pos], &digest, .{});
-        return .{
-            .uri_buf = uri_buf,
-            .uri_len = pos,
-            .md5_hex = std.fmt.bytesToHex(digest, .lower),
-        };
-    }
-
-    fn isPathInsideDir(abs_path: []const u8, dir_path: []const u8) bool {
-        const trimmed = std.mem.trimEnd(u8, dir_path, "/");
-        if (trimmed.len == 0) return false;
-        if (!std.mem.startsWith(u8, abs_path, trimmed)) return false;
-        return abs_path.len == trimmed.len or abs_path[trimmed.len] == '/';
+        var md5: [16]u8 = undefined;
+        std.crypto.hash.Md5.hash(self.uri_buf[0..pos], &md5, .{});
+        self.uri_len = pos;
+        self.md5_hex = std.fmt.bytesToHex(md5, .lower);
+        return true;
     }
 
     /// Resolves `path` via `realPathFile`, enforces exclusion rules (skipping
-    /// `/tmp/` and files inside `cache_dir`), and returns the Freedesktop cache
-    /// key.
-    pub fn fromFilePath(
+    /// `/tmp/` and files inside `cache_dir`), and initializes `self` in place.
+    pub fn initFromFilePath(
+        self: *ThumbCacheKey,
         io: std.Io,
         path: []const u8,
         cache_dir: []const u8,
-    ) ?ThumbCacheKey {
+    ) bool {
         var real_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-        const real_len = std.Io.Dir.realPathFile(
-            std.Io.Dir.cwd(),
+        const abs_path = resolveAllowedCanonicalPath(
             io,
             path,
+            cache_dir,
             &real_buf,
-        ) catch return null;
-        const abs_path = real_buf[0..real_len];
-
-        // Never read or write thumbnails for files inside the thumbnail cache
-        // itself or /tmp/
-        if (isPathInsideDir(abs_path, cache_dir) or
-            isPathInsideDir(abs_path, "/tmp"))
-        {
-            return null;
-        }
-
-        return fromCanonicalPath(abs_path);
+        ) orelse return false;
+        return self.initFromCanonicalPath(abs_path);
     }
 };
 
@@ -621,7 +718,7 @@ pub fn formatTierFilePath(
 pub fn hasValidTargetTierThumbnail(
     io: std.Io,
     cfg: EnabledThumbCacheConfig,
-    key: *const ThumbCacheKey,
+    digest: ThumbDigest,
     source_mtime_sec: i64,
 ) bool {
     var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -629,7 +726,7 @@ pub fn hasValidTargetTierThumbnail(
         &path_buf,
         cfg.cache_dir,
         cfg.write_tier,
-        key.md5_hex,
+        digest.md5_hex,
     ) orelse return false;
 
     var file = std.Io.Dir.openFile(
@@ -663,7 +760,7 @@ fn readTierThumbnailBytes(
     io: std.Io,
     cache_dir: []const u8,
     tier: ThumbTier,
-    key: *const ThumbCacheKey,
+    digest: ThumbDigest,
     source_mtime_sec: i64,
 ) ?CachedThumbBytes {
     var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -671,7 +768,7 @@ fn readTierThumbnailBytes(
         &path_buf,
         cache_dir,
         tier,
-        key.md5_hex,
+        digest.md5_hex,
     ) orelse return null;
 
     var file = std.Io.Dir.openFile(
@@ -720,7 +817,7 @@ pub fn readCachedThumbnailBytes(
     allocator: std.mem.Allocator,
     io: std.Io,
     cfg: EnabledThumbCacheConfig,
-    key: *const ThumbCacheKey,
+    digest: ThumbDigest,
     source_mtime_sec: i64,
     min_dim: u32,
 ) ?CachedThumbBytes {
@@ -731,7 +828,7 @@ pub fn readCachedThumbnailBytes(
             io,
             cfg.cache_dir,
             tier,
-            key,
+            digest,
             source_mtime_sec,
         )) |cached| {
             return cached;
@@ -747,7 +844,7 @@ pub fn writeCachedThumbnailBytes(
     allocator: std.mem.Allocator,
     io: std.Io,
     cfg: EnabledThumbCacheConfig,
-    key: *const ThumbCacheKey,
+    digest: ThumbDigest,
     raw_png: []const u8,
     meta: WriteThumbMetadata,
 ) !void {
@@ -780,7 +877,7 @@ pub fn writeCachedThumbnailBytes(
     const filename = try std.mem.print(
         &filename_buf,
         "{s}.png",
-        .{key.md5_hex},
+        .{digest.md5_hex},
     );
 
     var atomic_file = try tier_dir.createFileAtomic(io, filename, .{
@@ -891,6 +988,37 @@ fn encodeEmbeddedRangePng(
     return res;
 }
 
+fn writePrecachedThumb(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    cfg: EnabledThumbCacheConfig,
+    abs_path: []const u8,
+    digest: ThumbDigest,
+    png_bytes: []const u8,
+    mtime_sec: i64,
+    file_size: u64,
+    mime_type: []const u8,
+    source_dims: ?PositiveDimsU32,
+) PrecacheOutcome {
+    var key: ThumbCacheKey = undefined;
+    if (!key.initFromCanonicalPath(abs_path)) return .failed;
+    writeCachedThumbnailBytes(
+        allocator,
+        io,
+        cfg,
+        digest,
+        png_bytes,
+        .{
+            .uri = key.uri(),
+            .mtime_sec = mtime_sec,
+            .file_size = file_size,
+            .mime_type = mime_type,
+            .source_dims = source_dims,
+        },
+    ) catch return .failed;
+    return .written;
+}
+
 /// Checks whether `path` already has an up-to-date Freedesktop thumbnail in
 /// `cfg.cache_dir`, and if missing or stale, extracts an embedded preview (for
 /// RAW files) or reads the image and atomically writes the PNG thumbnail.
@@ -905,7 +1033,14 @@ pub fn precacheFileThumbnail(
     if (cancel.isCanceled()) return .canceled;
     if (cfg.write_policy == .never) return .skipped;
 
-    const key = ThumbCacheKey.fromFilePath(io, path, cfg.cache_dir) orelse
+    var real_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const abs_path = resolveAllowedCanonicalPath(
+        io,
+        path,
+        cfg.cache_dir,
+        &real_buf,
+    ) orelse return .skipped;
+    const digest = ThumbDigest.fromCanonicalPath(abs_path) orelse
         return .skipped;
 
     const s = std.Io.Dir.statFile(std.Io.Dir.cwd(), io, path, .{}) catch |err| {
@@ -918,7 +1053,7 @@ pub fn precacheFileThumbnail(
     if (file_size == 0) return .failed;
     const mtime_sec = s.mtime.toSeconds();
 
-    if (hasValidTargetTierThumbnail(io, cfg, &key, mtime_sec)) {
+    if (hasValidTargetTierThumbnail(io, cfg, digest, mtime_sec)) {
         return .already_valid;
     }
 
@@ -937,12 +1072,13 @@ pub fn precacheFileThumbnail(
 
     const header_target: usize =
         @intCast(@min(file_size, precache_header_limit));
-    var header_buf: [precache_header_limit]u8 = undefined;
+    const header_buf = allocator.alloc(u8, header_target) catch return .failed;
+    defer allocator.free(header_buf);
     const header_n = readRangePositional(
         file,
         io,
         cancel,
-        header_buf[0..header_target],
+        header_buf,
         0,
     ) catch |err| {
         if (err == error.Canceled or cancel.isCanceled()) {
@@ -1013,21 +1149,18 @@ pub fn precacheFileThumbnail(
         else
             null) orelse encoded.decoded_dims;
 
-        writeCachedThumbnailBytes(
+        return writePrecachedThumb(
             allocator,
             io,
             cfg,
-            &key,
+            abs_path,
+            digest,
             encoded.png_bytes,
-            .{
-                .uri = key.uri(),
-                .mtime_sec = mtime_sec,
-                .file_size = file_size,
-                .mime_type = mime_type,
-                .source_dims = source_dims,
-            },
-        ) catch return .failed;
-        return .written;
+            mtime_sec,
+            file_size,
+            mime_type,
+            source_dims,
+        );
     }
 
     const orientation = probe.parseExifOrientation(header_slice) orelse .normal;
@@ -1043,6 +1176,7 @@ pub fn precacheFileThumbnail(
         return .skipped;
     }
 
+    if (file_size > max_precache_file_bytes) return .skipped;
     const file_usize = std.math.cast(usize, file_size) orelse return .failed;
     var full_allocated: ?[]u8 = null;
     defer if (full_allocated) |b| allocator.free(b);
@@ -1086,21 +1220,18 @@ pub fn precacheFileThumbnail(
     else
         null) orelse encoded.decoded_dims;
 
-    writeCachedThumbnailBytes(
+    return writePrecachedThumb(
         allocator,
         io,
         cfg,
-        &key,
+        abs_path,
+        digest,
         encoded.png_bytes,
-        .{
-            .uri = key.uri(),
-            .mtime_sec = mtime_sec,
-            .file_size = file_size,
-            .mime_type = mime_type,
-            .source_dims = source_dims,
-        },
-    ) catch return .failed;
-    return .written;
+        mtime_sec,
+        file_size,
+        mime_type,
+        source_dims,
+    );
 }
 
 const ParallelPrecacheContext = struct {
@@ -1295,11 +1426,12 @@ pub fn collectPrecacheFiles(
     }
 }
 
-test "ThumbCacheKey.fromCanonicalPath RFC 3986 URI encoding and MD5" {
+test "ThumbCacheKey and ThumbDigest RFC 3986 URI encoding and MD5" {
     {
-        const key = ThumbCacheKey.fromCanonicalPath(
-            "/home/pope/Pictures/Dane/20200130-Dane Halo Boudoir-0026.RAF",
-        ) orelse return error.KeyFailed;
+        const path =
+            "/home/pope/Pictures/Dane/20200130-Dane Halo Boudoir-0026.RAF";
+        var key: ThumbCacheKey = undefined;
+        try std.testing.expect(key.initFromCanonicalPath(path));
 
         const expected_uri =
             "file:///home/pope/Pictures/Dane/" ++
@@ -1309,12 +1441,14 @@ test "ThumbCacheKey.fromCanonicalPath RFC 3986 URI encoding and MD5" {
             "471d74bb412f63823a18d8ea393ef5c2",
             &key.md5_hex,
         );
+        const digest = ThumbDigest.fromCanonicalPath(path).?;
+        try std.testing.expectEqualStrings(&key.md5_hex, &digest.md5_hex);
     }
 
     {
-        const key = ThumbCacheKey.fromCanonicalPath(
-            "/photos/café+resumé [2024].jpg",
-        ) orelse return error.KeyFailed;
+        const path = "/photos/café+resumé [2024].jpg";
+        var key: ThumbCacheKey = undefined;
+        try std.testing.expect(key.initFromCanonicalPath(path));
 
         const expected_uri =
             "file:///photos/caf%C3%A9%2Bresum%C3%A9%20%5B2024%5D.jpg";
@@ -1322,6 +1456,40 @@ test "ThumbCacheKey.fromCanonicalPath RFC 3986 URI encoding and MD5" {
         try std.testing.expectEqualStrings(
             "583eeb77cb22f2517919b3aea3630d2e",
             &key.md5_hex,
+        );
+        const digest = ThumbDigest.fromCanonicalPath(path).?;
+        try std.testing.expectEqualStrings(&key.md5_hex, &digest.md5_hex);
+    }
+
+    // Long path with percent-encoding exercises streaming MD5 chunk flushes.
+    {
+        var long_path: [400]u8 = undefined;
+        long_path[0] = '/';
+        for (long_path[1..], 0..) |*c, idx| {
+            c.* = if (idx % 5 == 0) ' ' else 'a';
+        }
+        var key: ThumbCacheKey = undefined;
+        try std.testing.expect(key.initFromCanonicalPath(&long_path));
+        const digest = ThumbDigest.fromCanonicalPath(&long_path).?;
+        try std.testing.expectEqualStrings(&key.md5_hex, &digest.md5_hex);
+        try std.testing.expectEqual(@as(usize, 32), @sizeOf(ThumbDigest));
+    }
+
+    // Empty, relative, and oversized paths must be rejected identically.
+    {
+        var key: ThumbCacheKey = undefined;
+        try std.testing.expect(!key.initFromCanonicalPath(""));
+        try std.testing.expect(ThumbDigest.fromCanonicalPath("") == null);
+        try std.testing.expect(!key.initFromCanonicalPath("rel/path.jpg"));
+        try std.testing.expect(
+            ThumbDigest.fromCanonicalPath("rel/path.jpg") == null,
+        );
+
+        var oversized: [max_uri_bytes]u8 = @splat('a');
+        oversized[0] = '/';
+        try std.testing.expect(!key.initFromCanonicalPath(&oversized));
+        try std.testing.expect(
+            ThumbDigest.fromCanonicalPath(&oversized) == null,
         );
     }
 }
@@ -1610,12 +1778,13 @@ test "writeCachedThumbnailBytes and hasValidTargetTierThumbnail roundtrip" {
     defer cfg.deinit(allocator);
     const enabled_cfg = cfg.enabled;
 
-    const key =
-        ThumbCacheKey.fromCanonicalPath("/photos/test_img.jpg").?;
+    var key: ThumbCacheKey = undefined;
+    try std.testing.expect(key.initFromCanonicalPath("/photos/test_img.jpg"));
+    const digest = key.digest();
     const mtime_sec: i64 = 1729800000;
 
     try std.testing.expect(
-        !hasValidTargetTierThumbnail(io, enabled_cfg, &key, mtime_sec),
+        !hasValidTargetTierThumbnail(io, enabled_cfg, digest, mtime_sec),
     );
 
     var fake_png: [8 + 25 + 12 + 12]u8 = undefined;
@@ -1647,7 +1816,7 @@ test "writeCachedThumbnailBytes and hasValidTargetTierThumbnail roundtrip" {
         allocator,
         io,
         enabled_cfg,
-        &key,
+        digest,
         &fake_png,
         .{
             .uri = key.uri(),
@@ -1659,10 +1828,10 @@ test "writeCachedThumbnailBytes and hasValidTargetTierThumbnail roundtrip" {
     );
 
     try std.testing.expect(
-        hasValidTargetTierThumbnail(io, enabled_cfg, &key, mtime_sec),
+        hasValidTargetTierThumbnail(io, enabled_cfg, digest, mtime_sec),
     );
     try std.testing.expect(
-        !hasValidTargetTierThumbnail(io, enabled_cfg, &key, mtime_sec + 1),
+        !hasValidTargetTierThumbnail(io, enabled_cfg, digest, mtime_sec + 1),
     );
 
     // Also test readCachedThumbnailBytes (with min_dim filtering)
@@ -1670,7 +1839,7 @@ test "writeCachedThumbnailBytes and hasValidTargetTierThumbnail roundtrip" {
         allocator,
         io,
         enabled_cfg,
-        &key,
+        digest,
         mtime_sec,
         0,
     ) orelse return error.ReadTierFailed;
@@ -1686,7 +1855,7 @@ test "writeCachedThumbnailBytes and hasValidTargetTierThumbnail roundtrip" {
         allocator,
         io,
         enabled_cfg,
-        &key,
+        digest,
         mtime_sec,
         256,
     ) orelse return error.ReadTierFailed;
@@ -1698,7 +1867,7 @@ test "writeCachedThumbnailBytes and hasValidTargetTierThumbnail roundtrip" {
             allocator,
             io,
             enabled_cfg,
-            &key,
+            digest,
             mtime_sec,
             512,
         ) == null,
@@ -1710,7 +1879,7 @@ test "writeCachedThumbnailBytes and hasValidTargetTierThumbnail roundtrip" {
             allocator,
             io,
             enabled_cfg,
-            &key,
+            digest,
             mtime_sec + 1,
             0,
         ) == null,

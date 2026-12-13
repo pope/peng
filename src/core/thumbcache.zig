@@ -17,6 +17,7 @@ const PositiveDimsU32 = geom.PositiveDimsU32;
 const PrecacheOutcome = thumbcache.PrecacheOutcome;
 const ThumbCacheConfig = thumbcache.ThumbCacheConfig;
 const ThumbCacheKey = thumbcache.ThumbCacheKey;
+const ThumbDigest = thumbcache.ThumbDigest;
 const ThumbTier = thumbcache.ThumbTier;
 const WriteThumbMetadata = thumbcache.WriteThumbMetadata;
 
@@ -35,7 +36,7 @@ pub fn loadCachedThumbnail(
     allocator: std.mem.Allocator,
     io: std.Io,
     cfg: EnabledThumbCacheConfig,
-    key: *const ThumbCacheKey,
+    digest: ThumbDigest,
     source_mtime_sec: i64,
     min_dim: u32,
 ) ?CachedThumbResult {
@@ -43,7 +44,7 @@ pub fn loadCachedThumbnail(
         allocator,
         io,
         cfg,
-        key,
+        digest,
         source_mtime_sec,
         min_dim,
     ) orelse return null;
@@ -165,7 +166,7 @@ pub fn writeThumbnailPng(
     allocator: std.mem.Allocator,
     io: std.Io,
     cfg: EnabledThumbCacheConfig,
-    key: *const ThumbCacheKey,
+    digest: ThumbDigest,
     surface: sdl.Surface,
     orientation: Orientation,
     meta: WriteThumbMetadata,
@@ -183,7 +184,7 @@ pub fn writeThumbnailPng(
         allocator,
         io,
         cfg,
-        key,
+        digest,
         raw_png,
         meta,
     );
@@ -258,8 +259,11 @@ test "writeThumbnailPng and loadCachedThumbnail roundtrip with rotation" {
     defer cfg.deinit(allocator);
     const enabled_cfg = cfg.enabled;
 
-    const key =
-        ThumbCacheKey.fromCanonicalPath("/photos/shoot 01/DSC0001.ARW").?;
+    var key: ThumbCacheKey = undefined;
+    try std.testing.expect(
+        key.initFromCanonicalPath("/photos/shoot 01/DSC0001.ARW"),
+    );
+    const digest = key.digest();
     const mtime_sec: i64 = 1729700000;
 
     // Create a 600x400 landscape surface with rotate_90 orientation -> should
@@ -276,24 +280,32 @@ test "writeThumbnailPng and loadCachedThumbnail roundtrip with rotation" {
         !thumbcache.hasValidTargetTierThumbnail(
             io,
             enabled_cfg,
-            &key,
+            digest,
             mtime_sec,
         ),
     );
 
-    try writeThumbnailPng(allocator, io, enabled_cfg, &key, surf, .rotate_90, .{
-        .uri = key.uri(),
-        .mtime_sec = mtime_sec,
-        .file_size = 39358464,
-        .mime_type = "image/x-sony-arw",
-        .source_dims = .{ .w = 600, .h = 400 },
-    });
+    try writeThumbnailPng(
+        allocator,
+        io,
+        enabled_cfg,
+        digest,
+        surf,
+        .rotate_90,
+        .{
+            .uri = key.uri(),
+            .mtime_sec = mtime_sec,
+            .file_size = 39358464,
+            .mime_type = "image/x-sony-arw",
+            .source_dims = .{ .w = 600, .h = 400 },
+        },
+    );
 
     try std.testing.expect(
         thumbcache.hasValidTargetTierThumbnail(
             io,
             enabled_cfg,
-            &key,
+            digest,
             mtime_sec,
         ),
     );
@@ -302,7 +314,7 @@ test "writeThumbnailPng and loadCachedThumbnail roundtrip with rotation" {
         !thumbcache.hasValidTargetTierThumbnail(
             io,
             enabled_cfg,
-            &key,
+            digest,
             mtime_sec + 1,
         ),
     );
@@ -312,7 +324,7 @@ test "writeThumbnailPng and loadCachedThumbnail roundtrip with rotation" {
         allocator,
         io,
         enabled_cfg,
-        &key,
+        digest,
         mtime_sec,
         0,
     ) orelse return error.CacheLoadFailed;
@@ -331,7 +343,7 @@ test "writeThumbnailPng and loadCachedThumbnail roundtrip with rotation" {
             allocator,
             io,
             enabled_cfg,
-            &key,
+            digest,
             mtime_sec + 5,
             0,
         ) == null,
@@ -398,13 +410,13 @@ test "precacheFileThumbnail and precachePathsParallel valid thumbnails" {
 
     // Verify PNG metadata retains original unscaled dimensions (1024x682)
     // and exact large-tier thumbnail dimensions (256x170)
-    const key = ThumbCacheKey.fromFilePath(io, test_img, abs_cache_dir).?;
+    const digest = ThumbDigest.fromFilePath(io, test_img, abs_cache_dir).?;
     const s = try std.Io.Dir.statFile(std.Io.Dir.cwd(), io, test_img, .{});
     const loaded = loadCachedThumbnail(
         allocator,
         io,
         enabled_cfg,
-        &key,
+        digest,
         s.mtime.toSeconds(),
         0,
     ) orelse return error.CacheLoadFailed;

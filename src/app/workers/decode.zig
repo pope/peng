@@ -28,7 +28,7 @@ const RawMetadata = probe.RawMetadata;
 const readLocationBytes = probe.readLocationBytes;
 const readRangePositional = probe.readRangePositional;
 const ThumbCacheConfig = thumbcache.ThumbCacheConfig;
-const ThumbCacheKey = thumbcache.ThumbCacheKey;
+const ThumbDigest = thumbcache.ThumbDigest;
 const ThumbnailSource = state_pkg.ThumbnailSource;
 const WorkerManager = manager.WorkerManager;
 
@@ -221,7 +221,7 @@ fn probeFreedesktopThumbCache(
             return .{ .miss = .not_probed };
         },
         .enabled => |cfg| {
-            const c_key = ThumbCacheKey.fromFilePath(
+            const digest = ThumbDigest.fromFilePath(
                 io,
                 path,
                 cfg.cache_dir,
@@ -235,7 +235,7 @@ fn probeFreedesktopThumbCache(
                 alloc,
                 io,
                 cfg,
-                &c_key,
+                digest,
                 mtime_sec,
                 0,
             )) |cached| {
@@ -288,7 +288,7 @@ fn resolveThumbWriteMtime(
                 .target_tier_valid, .excluded_path => break :blk null,
                 .target_tier_missing => break :blk mtime_sec,
                 .not_probed => {
-                    const c_key = ThumbCacheKey.fromFilePath(
+                    const digest = ThumbDigest.fromFilePath(
                         io,
                         path,
                         cfg.cache_dir,
@@ -296,7 +296,7 @@ fn resolveThumbWriteMtime(
                     break :blk if (!hasValidTargetTierThumbnail(
                         io,
                         cfg,
-                        &c_key,
+                        digest,
                         mtime_sec,
                     ))
                         mtime_sec
@@ -352,13 +352,26 @@ fn decodeRawFile(args: *DecodeArgs, path: []const u8, is_pair: bool) bool {
 
     // Read initial 256KB header via readPositional without allocating full file
     const header_target: usize = @intCast(@min(file_size, header_probe_limit));
-    var header_buf: [header_probe_limit]u8 = undefined;
+    const header_buf = alloc.alloc(u8, header_target) catch |err| {
+        if (is_pair) return false;
+        failDecodeWorker(
+            workers,
+            alloc,
+            io,
+            key,
+            args.job_epoch,
+            "decodeWorker: alloc failed for '{s}': {}",
+            .{ path, err },
+        );
+        return true;
+    };
+    defer alloc.free(header_buf);
     const start_hdr_read = std.Io.Clock.awake.now(io);
     const header_n = readRangePositional(
         file,
         io,
         cancel,
-        header_buf[0..header_target],
+        header_buf,
         0,
     ) catch |err| {
         if (err == error.Canceled or cancel.isCanceled()) return true;
