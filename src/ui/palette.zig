@@ -7,6 +7,7 @@ const std = @import("std");
 const text_utils = @import("text_utils.zig");
 const theme = @import("theme.zig");
 const view_model = @import("view_model.zig");
+const widgets = @import("widgets.zig");
 
 const ActivePaletteMode = intents.ActivePaletteMode;
 const Color = theme.Color;
@@ -112,120 +113,28 @@ fn renderHeader(
     });
 }
 
-fn renderBadge(
-    list: *UiDrawList,
-    x: f32,
-    center_y: f32,
-    text: []const u8,
+fn crustBadgeStyle(
     text_color: Color,
     border_color: Color,
     progress: f32,
-    measure_data: *const MeasureTextUserData,
-) !f32 {
-    const dims = text_utils.measureText(text, 0, 11, measure_data);
-    const badge_w = dims.w + 12.0;
-    const badge_h = if (dims.h > 0.0) dims.h + 4.0 else 17.0;
-    const y = center_y - badge_h * 0.5;
-    const badge_rect = FRect{ .x = x, .y = y, .w = badge_w, .h = badge_h };
-
-    try list.addRect(badge_rect, .{
-        .background_color = withAlpha(theme.crust, progress),
-        .corner_radius = .all(4),
-    });
-    try list.addBorder(badge_rect, .{
-        .color = withAlpha(border_color, progress),
-        .width = .all(1),
-        .corner_radius = .all(4),
-    });
-    try list.addText(.{
-        .x = x + 6.0,
-        .y = y,
-        .w = dims.w,
-        .h = badge_h,
-    }, .{
-        .text = text,
-        .color = withAlpha(text_color, progress),
-        .font_size = 11,
-        .font_id = 0,
-        .optical_center = true,
-    });
-    return badge_w;
+) widgets.PillBadgeStyle {
+    return .{
+        .bg_color = withAlpha(theme.crust, progress),
+        .border_color = withAlpha(border_color, progress),
+        .text_color = withAlpha(text_color, progress),
+    };
 }
 
-fn renderShortcutBadge(
-    list: *UiDrawList,
-    x: f32,
-    center_y: f32,
-    text: []const u8,
-    progress: f32,
-    measure_data: *const MeasureTextUserData,
-) !f32 {
-    const dims = text_utils.measureText(text, 0, 11, measure_data);
-    const badge_w = dims.w + 16.0;
-    const badge_h = if (dims.h > 0.0) dims.h + 6.0 else 19.0;
-    const y = center_y - badge_h * 0.5;
-    const badge_rect = FRect{ .x = x, .y = y, .w = badge_w, .h = badge_h };
-
-    try list.addRect(badge_rect, .{
-        .background_color = withAlpha(theme.crust, progress),
-        .corner_radius = .all(4),
-    });
-    try list.addBorder(badge_rect, .{
-        .color = withAlpha(theme.surface0, progress),
-        .width = .all(1),
-        .corner_radius = .all(4),
-    });
-    try list.addText(.{
-        .x = x + 8.0,
-        .y = y,
-        .w = dims.w,
-        .h = badge_h,
-    }, .{
-        .text = text,
-        .color = withAlpha(theme.subtext0, progress),
-        .font_size = 11,
-        .font_id = 0,
-        .optical_center = true,
-    });
-    return badge_w;
-}
-
-fn renderClassificationBadge(
-    list: *UiDrawList,
-    x: f32,
-    center_y: f32,
-    label: []const u8,
+fn classificationBadgeStyle(
     color: Color,
     progress: f32,
-    measure_data: *const MeasureTextUserData,
-) !f32 {
-    const dims = text_utils.measureText(label, 0, 11, measure_data);
-    const badge_w = dims.w + 12.0;
-    const badge_h = if (dims.h > 0.0) dims.h + 4.0 else 17.0;
-    const y = center_y - badge_h * 0.5;
-    const badge_rect = FRect{ .x = x, .y = y, .w = badge_w, .h = badge_h };
-
-    try list.addRect(badge_rect, .{
-        .background_color = theme.withAlpha(color, 0.25 * progress),
-        .corner_radius = .all(4),
-    });
-    try list.addBorder(badge_rect, .{
-        .color = withAlpha(color, progress),
-        .width = .all(1),
-        .corner_radius = .all(4),
-    });
-    try list.addText(.{
-        .x = x + 6.0,
-        .y = y + 2.0,
-        .w = dims.w,
-        .h = dims.h,
-    }, .{
-        .text = label,
-        .color = withAlpha(color, progress),
-        .font_size = 11,
-        .font_id = 0,
-    });
-    return badge_w;
+) widgets.PillBadgeStyle {
+    return .{
+        .bg_color = withAlpha(color, 0.25 * progress),
+        .border_color = withAlpha(color, progress),
+        .text_color = withAlpha(color, progress),
+        .optical_center = false,
+    };
 }
 
 fn renderDirectoryBreadcrumbs(
@@ -266,14 +175,12 @@ fn renderDirectoryBreadcrumbs(
 
     var cur_x = rect.x + 8.0;
     const badge_center_y = rect.y + rect.h * 0.5;
-    const dir_badge_w = try renderBadge(
+    const dir_badge_w = try widgets.renderPillBadge(
         list,
         cur_x,
         badge_center_y,
         "DIR",
-        theme.mauve,
-        theme.mauve,
-        progress,
+        crustBadgeStyle(theme.mauve, theme.mauve, progress),
         measure_data,
     );
     cur_x += dir_badge_w + 8.0;
@@ -291,17 +198,12 @@ fn renderDirectoryBreadcrumbs(
         .font_id = 0,
     });
 
-    const count_dims = text_utils.measureText(count_str, 0, 11, measure_data);
-    const count_badge_w = count_dims.w + 12.0;
-    const right_x = rect.x + rect.w - 8.0 - count_badge_w;
-    _ = try renderBadge(
+    _ = try widgets.renderPillBadgeRight(
         list,
-        right_x,
+        rect.x + rect.w - 8.0,
         badge_center_y,
         count_str,
-        count_color,
-        border_color,
-        progress,
+        crustBadgeStyle(count_color, border_color, progress),
         measure_data,
     );
 }
@@ -693,38 +595,29 @@ fn renderDirectoryScanBadges(
     var cur_right = right_edge;
     switch (scan) {
         .unscanned => {
-            const dims = text_utils.measureText("...", 0, 11, measure_data);
-            const bw = dims.w + 12.0;
-            cur_right -= bw;
-            _ = try renderBadge(
+            cur_right -= try widgets.renderPillBadgeRight(
                 list,
                 cur_right,
                 badge_y,
                 "...",
-                theme.subtext1,
-                theme.surface0,
-                progress,
+                crustBadgeStyle(theme.subtext1, theme.surface0, progress),
                 measure_data,
             );
         },
         .partial_counted => |p| {
+            const yellow_style =
+                crustBadgeStyle(theme.yellow, theme.yellow, progress);
             if (entry == .archive_file) {
                 const count_str = try frame_allocator.print(
                     "{}+ pages",
                     .{p.image_count},
                 );
-                const dims =
-                    text_utils.measureText(count_str, 0, 11, measure_data);
-                const bw = dims.w + 12.0;
-                cur_right -= bw;
-                _ = try renderBadge(
+                cur_right -= try widgets.renderPillBadgeRight(
                     list,
                     cur_right,
                     badge_y,
                     count_str,
-                    theme.yellow,
-                    theme.yellow,
-                    progress,
+                    yellow_style,
                     measure_data,
                 );
             } else {
@@ -732,18 +625,12 @@ fn renderDirectoryScanBadges(
                     "{}+ subfolders",
                     .{p.subdir_count},
                 );
-                const sub_dims =
-                    text_utils.measureText(sub_str, 0, 11, measure_data);
-                const sub_bw = sub_dims.w + 12.0;
-                cur_right -= sub_bw;
-                _ = try renderBadge(
+                cur_right -= try widgets.renderPillBadgeRight(
                     list,
                     cur_right,
                     badge_y,
                     sub_str,
-                    theme.yellow,
-                    theme.yellow,
-                    progress,
+                    yellow_style,
                     measure_data,
                 );
 
@@ -752,18 +639,12 @@ fn renderDirectoryScanBadges(
                     "{}+ images",
                     .{p.image_count},
                 );
-                const cnt_dims =
-                    text_utils.measureText(count_str, 0, 11, measure_data);
-                const cnt_bw = cnt_dims.w + 12.0;
-                cur_right -= cnt_bw;
-                _ = try renderBadge(
+                cur_right -= try widgets.renderPillBadgeRight(
                     list,
                     cur_right,
                     badge_y,
                     count_str,
-                    theme.yellow,
-                    theme.yellow,
-                    progress,
+                    yellow_style,
                     measure_data,
                 );
             }
@@ -779,18 +660,12 @@ fn renderDirectoryScanBadges(
                     if (s.image_count == 0) theme.subtext1 else theme.green;
                 const border_color =
                     if (s.image_count == 0) theme.surface0 else theme.green;
-                const dims =
-                    text_utils.measureText(count_str, 0, 11, measure_data);
-                const bw = dims.w + 12.0;
-                cur_right -= bw;
-                _ = try renderBadge(
+                cur_right -= try widgets.renderPillBadgeRight(
                     list,
                     cur_right,
                     badge_y,
                     count_str,
-                    count_color,
-                    border_color,
-                    progress,
+                    crustBadgeStyle(count_color, border_color, progress),
                     measure_data,
                 );
             } else {
@@ -803,18 +678,12 @@ fn renderDirectoryScanBadges(
                     if (s.subdir_count == 0) theme.subtext1 else theme.blue;
                 const sub_border =
                     if (s.subdir_count == 0) theme.surface0 else theme.blue;
-                const sub_dims =
-                    text_utils.measureText(sub_str, 0, 11, measure_data);
-                const sub_bw = sub_dims.w + 12.0;
-                cur_right -= sub_bw;
-                _ = try renderBadge(
+                cur_right -= try widgets.renderPillBadgeRight(
                     list,
                     cur_right,
                     badge_y,
                     sub_str,
-                    sub_color,
-                    sub_border,
-                    progress,
+                    crustBadgeStyle(sub_color, sub_border, progress),
                     measure_data,
                 );
 
@@ -828,49 +697,33 @@ fn renderDirectoryScanBadges(
                     if (s.image_count == 0) theme.subtext1 else theme.green;
                 const count_border =
                     if (s.image_count == 0) theme.surface0 else theme.green;
-                const cnt_dims =
-                    text_utils.measureText(count_str, 0, 11, measure_data);
-                const cnt_bw = cnt_dims.w + 12.0;
-                cur_right -= cnt_bw;
-                _ = try renderBadge(
+                cur_right -= try widgets.renderPillBadgeRight(
                     list,
                     cur_right,
                     badge_y,
                     count_str,
-                    count_color,
-                    count_border,
-                    progress,
+                    crustBadgeStyle(count_color, count_border, progress),
                     measure_data,
                 );
             }
         },
         .failed => {
-            const dims = text_utils.measureText("Error", 0, 11, measure_data);
-            const bw = dims.w + 12.0;
-            cur_right -= bw;
-            _ = try renderBadge(
+            cur_right -= try widgets.renderPillBadgeRight(
                 list,
                 cur_right,
                 badge_y,
                 "Error",
-                theme.red,
-                theme.red,
-                progress,
+                crustBadgeStyle(theme.red, theme.red, progress),
                 measure_data,
             );
         },
         .permission_denied => {
-            const dims = text_utils.measureText("Locked", 0, 11, measure_data);
-            const bw = dims.w + 12.0;
-            cur_right -= bw;
-            _ = try renderBadge(
+            cur_right -= try widgets.renderPillBadgeRight(
                 list,
                 cur_right,
                 badge_y,
                 "Locked",
-                theme.red,
-                theme.red,
-                progress,
+                crustBadgeStyle(theme.red, theme.red, progress),
                 measure_data,
             );
         },
@@ -921,14 +774,12 @@ fn renderDirectoryListItem(
         },
         .image_file => .{ "IMG", theme.green },
     };
-    const badge_w = try renderBadge(
+    const badge_w = try widgets.renderPillBadge(
         list,
         cur_x,
         badge_center_y,
         badge_text,
-        badge_color,
-        badge_color,
-        progress,
+        crustBadgeStyle(badge_color, badge_color, progress),
         measure_data,
     );
     cur_x += badge_w + 8.0;
@@ -987,16 +838,19 @@ fn renderActionListItem(
 
     var right_limit = rect.x + rect.w - 12.0;
     if (meta.shortcut_text.len > 0) {
-        const dims =
-            text_utils.measureText(meta.shortcut_text, 0, 11, measure_data);
-        const bw = dims.w + 16.0;
-        right_limit -= bw;
-        _ = try renderShortcutBadge(
+        right_limit -= try widgets.renderPillBadgeRight(
             list,
             right_limit,
             rect.y + rect.h * 0.5,
             meta.shortcut_text,
-            progress,
+            .{
+                .bg_color = withAlpha(theme.crust, progress),
+                .border_color = withAlpha(theme.surface0, progress),
+                .text_color = withAlpha(theme.subtext0, progress),
+                .pad_x = 8.0,
+                .pad_y = 3.0,
+                .min_h = 19.0,
+            },
             measure_data,
         );
         right_limit -= 8.0;
@@ -1060,31 +914,23 @@ fn renderFileListItem(
 
     switch (classification) {
         .pick => {
-            const bw =
-                text_utils.measureText("PICK", 0, 11, measure_data).w + 12.0;
-            right_limit -= bw;
-            _ = try renderClassificationBadge(
+            right_limit -= try widgets.renderPillBadgeRight(
                 list,
                 right_limit,
                 badge_center_y,
                 "PICK",
-                theme.green,
-                progress,
+                classificationBadgeStyle(theme.green, progress),
                 measure_data,
             );
             right_limit -= 6.0;
         },
         .reject => {
-            const bw =
-                text_utils.measureText("REJECT", 0, 11, measure_data).w + 12.0;
-            right_limit -= bw;
-            _ = try renderClassificationBadge(
+            right_limit -= try widgets.renderPillBadgeRight(
                 list,
                 right_limit,
                 badge_center_y,
                 "REJECT",
-                theme.red,
-                progress,
+                classificationBadgeStyle(theme.red, progress),
                 measure_data,
             );
             right_limit -= 6.0;
@@ -1093,17 +939,12 @@ fn renderFileListItem(
     }
 
     if (is_pair) {
-        const bw =
-            text_utils.measureText("RAW+JPG", 0, 11, measure_data).w + 12.0;
-        right_limit -= bw;
-        _ = try renderBadge(
+        right_limit -= try widgets.renderPillBadgeRight(
             list,
             right_limit,
             badge_center_y,
             "RAW+JPG",
-            theme.mauve,
-            theme.mauve,
-            progress,
+            crustBadgeStyle(theme.mauve, theme.mauve, progress),
             measure_data,
         );
         right_limit -= 6.0;

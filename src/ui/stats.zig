@@ -1,4 +1,5 @@
 const geom = @import("geom");
+const gpu_pkg = @import("gpu");
 const intents = @import("intents");
 const palette_pkg = @import("palette");
 const probe = @import("probe");
@@ -9,10 +10,13 @@ const text_utils = @import("text_utils.zig");
 const theme = @import("theme.zig");
 const view_model = @import("view_model.zig");
 
+const atlas_size = gpu_pkg.text_cache.atlas_size;
+const FloatingPanelKind = state.FloatingPanelKind;
 const formatSize = text_utils.formatSize;
 const FRect = geom.FRect;
 const getSpec = intents.getSpec;
 const LogicalDims = geom.LogicalDims;
+const max_font_size_pages = gpu_pkg.text_cache.max_font_size_pages;
 const measureText = text_utils.measureText;
 const MeasureTextUserData = text_utils.MeasureTextUserData;
 const PaletteState = palette_pkg.PaletteState;
@@ -55,29 +59,105 @@ fn renderStatRow(
     });
 }
 
-const HudLayoutContext = struct {
+const HudCard = struct {
     list: *UiDrawList,
+    card_x: f32,
+    card_y: f32,
+    card_w: f32,
     content_x: f32,
     content_w: f32,
-    cursor_y: *f32,
+    cursor_y: f32,
+    bg_idx: usize,
+    close_rect: FRect,
     measure_data: *const MeasureTextUserData,
+    finished: bool = false,
+
+    fn begin(
+        list: *UiDrawList,
+        card_x: f32,
+        card_y: f32,
+        card_w: f32,
+        title: []const u8,
+        measure_data: *const MeasureTextUserData,
+    ) !HudCard {
+        const content_x = card_x + 14.0;
+        const content_w = card_w - 28.0;
+        const header_y = card_y + 12.0;
+        const bg_idx = try list.reserve();
+        const close_rect = try renderFloatingHudHeader(
+            list,
+            content_x,
+            header_y,
+            content_w,
+            title,
+            measure_data,
+        );
+        return .{
+            .list = list,
+            .card_x = card_x,
+            .card_y = card_y,
+            .card_w = card_w,
+            .content_x = content_x,
+            .content_w = content_w,
+            .cursor_y = header_y + 24.0,
+            .bg_idx = bg_idx,
+            .close_rect = close_rect,
+            .measure_data = measure_data,
+        };
+    }
 
     fn addRow(
-        self: HudLayoutContext,
+        self: *HudCard,
         label: []const u8,
         value: []const u8,
     ) !void {
-        self.cursor_y.* += 6.0;
+        std.debug.assert(!self.finished);
+        self.cursor_y += 6.0;
         try renderStatRow(
             self.list,
             self.content_x,
-            self.cursor_y.*,
+            self.cursor_y,
             self.content_w,
             label,
             value,
             self.measure_data,
         );
-        self.cursor_y.* += 20.0;
+        self.cursor_y += 20.0;
+    }
+
+    fn finish(
+        self: *HudCard,
+        interaction: *state.InteractionState,
+        panel: FloatingPanelKind,
+        enable_blur: bool,
+    ) !void {
+        std.debug.assert(!self.finished);
+        self.finished = true;
+        const card_rect = FRect{
+            .x = self.card_x,
+            .y = self.card_y,
+            .w = self.card_w,
+            .h = (self.cursor_y - self.card_y) + 12.0,
+        };
+        self.list.set(self.bg_idx, .{
+            .rect = card_rect,
+            .payload = .{
+                .rectangle = .{
+                    .background_color = theme.base_translucent,
+                    .corner_radius = .all(10),
+                    .tag = if (enable_blur) .blurred_surface else .none,
+                },
+            },
+        });
+        try self.list.addBorder(card_rect, .{
+            .color = theme.surface0,
+            .width = .all(1),
+            .corner_radius = .all(10),
+        });
+        interaction.setFloatingPanelRects(panel, .{
+            .card = card_rect,
+            .close_btn = self.close_rect,
+        });
     }
 };
 
@@ -327,31 +407,14 @@ fn renderInfoOverlay(
         }
     }
 
-    const card_x = ui_model.overlays.info_panel.offset_x;
-    const card_y = ui_model.overlays.info_panel.offset_y;
-    const card_w: f32 = 380.0;
-    const content_x = card_x + 14.0;
-    const content_w = card_w - 28.0;
-    var cursor_y = card_y + 12.0;
-
-    const bg_idx = try list.reserve();
-    const close_rect = try renderFloatingHudHeader(
+    var hud = try HudCard.begin(
         list,
-        content_x,
-        cursor_y,
-        content_w,
+        ui_model.overlays.info_panel.offset_x,
+        ui_model.overlays.info_panel.offset_y,
+        380.0,
         "Info Overlay",
         measure_data,
     );
-    cursor_y += 24.0;
-
-    var hud = HudLayoutContext{
-        .list = list,
-        .content_x = content_x,
-        .content_w = content_w,
-        .cursor_y = &cursor_y,
-        .measure_data = measure_data,
-    };
 
     // Info details
     try hud.addRow("File Name", filename);
@@ -412,35 +475,7 @@ fn renderInfoOverlay(
     );
     try hud.addRow("View Filter", ui_model.view_mode.label());
 
-    const total_card_h = (cursor_y - card_y) + 12.0;
-    const card_rect = FRect{
-        .x = card_x,
-        .y = card_y,
-        .w = card_w,
-        .h = total_card_h,
-    };
-    list.set(bg_idx, .{
-        .rect = card_rect,
-        .payload = .{
-            .rectangle = .{
-                .background_color = theme.base_translucent,
-                .corner_radius = .all(10),
-                .tag = if (ui_model.overlays.enable_blur)
-                    .blurred_surface
-                else
-                    .none,
-            },
-        },
-    });
-    try list.addBorder(card_rect, .{
-        .color = theme.surface0,
-        .width = .all(1),
-        .corner_radius = .all(10),
-    });
-    interaction.setFloatingPanelRects(.info, .{
-        .card = card_rect,
-        .close_btn = close_rect,
-    });
+    try hud.finish(interaction, .info, ui_model.overlays.enable_blur);
 }
 
 fn renderAtlasOverlay(
@@ -453,72 +488,50 @@ fn renderAtlasOverlay(
 ) !void {
     if (!ui_model.overlays.atlas_panel.visible) return;
 
+    const atlas_f: f32 = @floatFromInt(atlas_size);
     const max_by_win = @min(win_dims.w, win_dims.h) * 0.75;
-    const preview_size = @round(@max(128.0, @min(1024.0, max_by_win)));
+    const preview_size = @round(@max(128.0, @min(atlas_f, max_by_win)));
     const content_w = @max(352.0, preview_size);
-    const card_w = content_w + 28.0;
-    const card_x = ui_model.overlays.atlas_panel.offset_x;
-    const card_y = ui_model.overlays.atlas_panel.offset_y;
-    const content_x = card_x + 14.0;
-    var cursor_y = card_y + 12.0;
-
-    const bg_idx = try list.reserve();
-    const close_rect = try renderFloatingHudHeader(
+    var hud = try HudCard.begin(
         list,
-        content_x,
-        cursor_y,
-        content_w,
+        ui_model.overlays.atlas_panel.offset_x,
+        ui_model.overlays.atlas_panel.offset_y,
+        content_w + 28.0,
         "Font Atlas Debug",
         measure_data,
     );
-    cursor_y += 24.0;
-
-    var hud = HudLayoutContext{
-        .list = list,
-        .content_x = content_x,
-        .content_w = content_w,
-        .cursor_y = &cursor_y,
-        .measure_data = measure_data,
-    };
 
     const rm = ui_model.render_metrics;
-    const cache_opt = measure_data.measurer.cache;
-    const shelf_x = if (cache_opt) |c| c.packer.cur_x else rm.atlas_shelf_x;
-    const shelf_y = if (cache_opt) |c| c.packer.cur_y else rm.atlas_shelf_y;
-    const used_h = if (cache_opt) |c| c.usedHeight() else rm.atlas_used_h;
-    const page_count = if (cache_opt) |c| c.page_count else rm.atlas_page_count;
-    const ascii_glyphs = if (cache_opt) |c|
-        c.countCachedAsciiGlyphs()
-    else
-        rm.atlas_ascii_glyphs;
-    const unicode_glyphs = if (cache_opt) |c|
-        c.glyphs.count()
-    else
-        rm.atlas_unicode_glyphs;
-
-    const used_pct = (@as(f32, @floatFromInt(used_h)) * 100.0) / 1024.0;
+    const used_h = rm.atlas_used_h;
+    const used_pct = (@as(f32, @floatFromInt(used_h)) * 100.0) / atlas_f;
+    const atlas_mb: f64 =
+        @as(f64, @floatFromInt(atlas_size * atlas_size)) / (1024.0 * 1024.0);
+    const tex_str = try frame_allocator.print(
+        "{d}x{d} R8_UNORM ({d:.1} MB)",
+        .{ atlas_size, atlas_size, atlas_mb },
+    );
     const shelf_str = try frame_allocator.print(
-        "x={d}, y={d} ({d}/1024 px, {d:.1}%)",
-        .{ shelf_x, shelf_y, used_h, used_pct },
+        "x={d}, y={d} ({d}/{d} px, {d:.1}%)",
+        .{ rm.atlas_shelf_x, rm.atlas_shelf_y, used_h, atlas_size, used_pct },
     );
     const pages_str = try frame_allocator.print(
-        "{d} / 12",
-        .{page_count},
+        "{d} / {d}",
+        .{ rm.atlas_page_count, max_font_size_pages },
     );
     const glyphs_str = try frame_allocator.print(
         "{d} ASCII + {d} Unicode",
-        .{ ascii_glyphs, unicode_glyphs },
+        .{ rm.atlas_ascii_glyphs, rm.atlas_unicode_glyphs },
     );
 
-    try hud.addRow("Atlas Texture", "1024x1024 RGBA8 (4.0 MB)");
+    try hud.addRow("Atlas Texture", tex_str);
     try hud.addRow("Shelf Cursor", shelf_str);
     try hud.addRow("Font Size Pages", pages_str);
     try hud.addRow("Cached Glyphs", glyphs_str);
 
-    cursor_y += 6.0;
+    hud.cursor_y += 6.0;
     const preview_rect = FRect{
-        .x = content_x + @round((content_w - preview_size) * 0.5),
-        .y = cursor_y,
+        .x = hud.content_x + @round((hud.content_w - preview_size) * 0.5),
+        .y = hud.cursor_y,
         .w = preview_size,
         .h = preview_size,
     };
@@ -527,9 +540,9 @@ fn renderAtlasOverlay(
         .corner_radius = .all(4),
     });
     try list.addAtlasPreview(preview_rect, theme.text);
-    if (used_h > 0 and used_h <= 1024) {
+    if (used_h > 0 and used_h <= atlas_size) {
         const wy = preview_rect.y +
-            (@as(f32, @floatFromInt(used_h)) / 1024.0) * preview_rect.h;
+            (@as(f32, @floatFromInt(used_h)) / atlas_f) * preview_rect.h;
         try list.addRect(.{
             .x = preview_rect.x,
             .y = wy,
@@ -544,37 +557,9 @@ fn renderAtlasOverlay(
         .width = .all(1),
         .corner_radius = .all(4),
     });
-    cursor_y += preview_size;
+    hud.cursor_y += preview_size;
 
-    const total_card_h = (cursor_y - card_y) + 12.0;
-    const card_rect = FRect{
-        .x = card_x,
-        .y = card_y,
-        .w = card_w,
-        .h = total_card_h,
-    };
-    list.set(bg_idx, .{
-        .rect = card_rect,
-        .payload = .{
-            .rectangle = .{
-                .background_color = theme.base_translucent,
-                .corner_radius = .all(10),
-                .tag = if (ui_model.overlays.enable_blur)
-                    .blurred_surface
-                else
-                    .none,
-            },
-        },
-    });
-    try list.addBorder(card_rect, .{
-        .color = theme.surface0,
-        .width = .all(1),
-        .corner_radius = .all(10),
-    });
-    interaction.setFloatingPanelRects(.atlas, .{
-        .card = card_rect,
-        .close_btn = close_rect,
-    });
+    try hud.finish(interaction, .atlas, ui_model.overlays.enable_blur);
 }
 
 /// Emits UI draw commands for the image metadata panel and performance overlay.
@@ -671,31 +656,14 @@ pub fn renderStatsOverlay(
         }
     }
 
-    const card_x = win_dims.w - 380.0 + ui_model.overlays.stats_panel.offset_x;
-    const card_y = ui_model.overlays.stats_panel.offset_y;
-    const card_w: f32 = 380.0;
-    const content_x = card_x + 14.0;
-    const content_w = card_w - 28.0;
-    var cursor_y = card_y + 12.0;
-
-    const bg_idx = try list.reserve();
-    const close_rect = try renderFloatingHudHeader(
+    var hud = try HudCard.begin(
         list,
-        content_x,
-        cursor_y,
-        content_w,
+        win_dims.w - 380.0 + ui_model.overlays.stats_panel.offset_x,
+        ui_model.overlays.stats_panel.offset_y,
+        380.0,
         "Stats for Nerds",
         measure_data,
     );
-    cursor_y += 24.0;
-
-    var hud = HudLayoutContext{
-        .list = list,
-        .content_x = content_x,
-        .content_w = content_w,
-        .cursor_y = &cursor_y,
-        .measure_data = measure_data,
-    };
 
     // Stats details
     const s = ui_model.stats;
@@ -889,35 +857,7 @@ pub fn renderStatsOverlay(
     try hud.addRow("UI Batches", ui_batches_str);
     try hud.addRow("UI Vertices", ui_verts_str);
 
-    const total_card_h = (cursor_y - card_y) + 12.0;
-    const card_rect = FRect{
-        .x = card_x,
-        .y = card_y,
-        .w = card_w,
-        .h = total_card_h,
-    };
-    list.set(bg_idx, .{
-        .rect = card_rect,
-        .payload = .{
-            .rectangle = .{
-                .background_color = theme.base_translucent,
-                .corner_radius = .all(10),
-                .tag = if (ui_model.overlays.enable_blur)
-                    .blurred_surface
-                else
-                    .none,
-            },
-        },
-    });
-    try list.addBorder(card_rect, .{
-        .color = theme.surface0,
-        .width = .all(1),
-        .corner_radius = .all(10),
-    });
-    interaction.setFloatingPanelRects(.stats, .{
-        .card = card_rect,
-        .close_btn = close_rect,
-    });
+    try hud.finish(interaction, .stats, ui_model.overlays.enable_blur);
 }
 
 test "getRawContainerName - format detection" {

@@ -13,6 +13,7 @@ const std = @import("std");
 const text_utils = @import("text_utils.zig");
 const theme = @import("theme.zig");
 const view_model = @import("view_model.zig");
+const widgets = @import("widgets.zig");
 
 const CacheEntry = cache.CacheEntry;
 const DpiScale = geom.DpiScale;
@@ -192,46 +193,6 @@ pub fn renderFrame(
     );
 }
 
-fn renderPillBadge(
-    list: *UiDrawList,
-    x: f32,
-    center_y: f32,
-    text: []const u8,
-    bg_color: theme.Color,
-    color: theme.Color,
-    progress: f32,
-    measure_data: *const MeasureTextUserData,
-) !f32 {
-    const dims = measureText(text, 0, 11, measure_data);
-    const bw = dims.w + 12.0;
-    const bh = if (dims.h > 0.0) dims.h + 4.0 else 17.0;
-    const y = center_y - bh * 0.5;
-    const rect = FRect{ .x = x, .y = y, .w = bw, .h = bh };
-
-    try list.addRect(rect, .{
-        .background_color = bg_color,
-        .corner_radius = .all(4),
-    });
-    try list.addBorder(rect, .{
-        .color = theme.withAlpha(color, progress),
-        .width = .all(1),
-        .corner_radius = .all(4),
-    });
-    try list.addText(.{
-        .x = x + 6.0,
-        .y = y,
-        .w = dims.w,
-        .h = bh,
-    }, .{
-        .text = text,
-        .color = theme.withAlpha(color, progress),
-        .font_size = 11,
-        .font_id = 0,
-        .optical_center = true,
-    });
-    return bw;
-}
-
 fn renderTitlePill(
     list: *UiDrawList,
     rect: FRect,
@@ -241,17 +202,15 @@ fn renderTitlePill(
     progress: f32,
     measure_data: *const MeasureTextUserData,
 ) !void {
-    try list.addDropShadow(rect, .all(10), 12.0, 4.0, 0.32 * progress);
-    try list.addRect(rect, .{
-        .background_color = theme.withAlpha(theme.mantle, 0.75 * progress),
-        .corner_radius = .all(10),
-        .tag = if (ui_model.overlays.enable_blur) .blurred_surface else .none,
-    });
-    try list.addBorder(rect, .{
-        .width = .all(1),
-        .color = theme.withAlpha(theme.surface0, 0.7 * progress),
-        .corner_radius = .all(10),
-    });
+    try widgets.renderFrostedSurface(
+        list,
+        rect,
+        10.0,
+        theme.withAlpha(theme.mantle, 0.75 * progress),
+        theme.withAlpha(theme.surface0, 0.7 * progress),
+        ui_model.overlays.enable_blur,
+        0.32 * progress,
+    );
 
     var cur_x = rect.x + 18.0;
     const badge_center_y = rect.y + rect.h * 0.5;
@@ -272,27 +231,31 @@ fn renderTitlePill(
 
     switch (ui_model.currentClassification()) {
         .pick => {
-            const bw = try renderPillBadge(
+            const bw = try widgets.renderPillBadge(
                 list,
                 cur_x,
                 badge_center_y,
                 "PICK",
-                theme.withAlpha(theme.green, 0.25 * progress),
-                theme.green,
-                progress,
+                .{
+                    .bg_color = theme.withAlpha(theme.green, 0.25 * progress),
+                    .border_color = theme.withAlpha(theme.green, progress),
+                    .text_color = theme.withAlpha(theme.green, progress),
+                },
                 measure_data,
             );
             cur_x += bw + 14.0;
         },
         .reject => {
-            const bw = try renderPillBadge(
+            const bw = try widgets.renderPillBadge(
                 list,
                 cur_x,
                 badge_center_y,
                 "REJECT",
-                theme.withAlpha(theme.red, 0.25 * progress),
-                theme.red,
-                progress,
+                .{
+                    .bg_color = theme.withAlpha(theme.red, 0.25 * progress),
+                    .border_color = theme.withAlpha(theme.red, progress),
+                    .text_color = theme.withAlpha(theme.red, progress),
+                },
                 measure_data,
             );
             cur_x += bw + 14.0;
@@ -301,28 +264,32 @@ fn renderTitlePill(
     }
 
     if (ui_model.view_mode.badgeText()) |mode_txt| {
-        const bw = try renderPillBadge(
+        const bw = try widgets.renderPillBadge(
             list,
             cur_x,
             badge_center_y,
             mode_txt,
-            theme.withAlpha(theme.crust, progress),
-            theme.blue,
-            progress,
+            .{
+                .bg_color = theme.withAlpha(theme.crust, progress),
+                .border_color = theme.withAlpha(theme.blue, progress),
+                .text_color = theme.withAlpha(theme.blue, progress),
+            },
             measure_data,
         );
         cur_x += bw + 14.0;
     }
 
     if (ui_model.manga_mode) {
-        const bw = try renderPillBadge(
+        const bw = try widgets.renderPillBadge(
             list,
             cur_x,
             badge_center_y,
             "RTL",
-            theme.withAlpha(theme.crust, progress),
-            theme.peach,
-            progress,
+            .{
+                .bg_color = theme.withAlpha(theme.crust, progress),
+                .border_color = theme.withAlpha(theme.peach, progress),
+                .text_color = theme.withAlpha(theme.peach, progress),
+            },
             measure_data,
         );
         cur_x += bw + 14.0;
@@ -333,14 +300,16 @@ fn renderTitlePill(
     else
         false;
     if (is_pair_item) {
-        const bw = try renderPillBadge(
+        const bw = try widgets.renderPillBadge(
             list,
             cur_x,
             badge_center_y,
             "RAW+JPG",
-            theme.withAlpha(theme.crust, progress),
-            theme.mauve,
-            progress,
+            .{
+                .bg_color = theme.withAlpha(theme.crust, progress),
+                .border_color = theme.withAlpha(theme.mauve, progress),
+                .text_color = theme.withAlpha(theme.mauve, progress),
+            },
             measure_data,
         );
         cur_x += bw + 14.0;
@@ -370,17 +339,15 @@ fn renderSnackbarPill(
     enable_blur: bool,
     measure_data: *const MeasureTextUserData,
 ) !void {
-    try list.addDropShadow(rect, .all(10), 12.0, 4.0, 0.32 * progress);
-    try list.addRect(rect, .{
-        .background_color = theme.withAlpha(theme.mantle, 0.75 * progress),
-        .corner_radius = .all(10),
-        .tag = if (enable_blur) .blurred_surface else .none,
-    });
-    try list.addBorder(rect, .{
-        .width = .all(1),
-        .color = theme.withAlpha(theme.surface0, 0.7 * progress),
-        .corner_radius = .all(10),
-    });
+    try widgets.renderFrostedSurface(
+        list,
+        rect,
+        10.0,
+        theme.withAlpha(theme.mantle, 0.75 * progress),
+        theme.withAlpha(theme.surface0, 0.7 * progress),
+        enable_blur,
+        0.32 * progress,
+    );
 
     const dims = measureText(message, 0, 14, measure_data);
     try list.addText(.{
@@ -418,116 +385,124 @@ fn renderBottomOverlayBar(
         snackbar_reservation = snackbar_w + 12.0;
     }
 
-    const raw_title = ui_model.window_title;
-    const is_loading = ui_model.is_loading_files;
     var count_str: ?[]const u8 = null;
-    switch (ui_model.visible_state) {
-        .selected => |sel| {
-            const count_buf = try frame_allocator.alloc(u8, 128);
-            const is_filtered = switch (ui_model.view_mode) {
-                .default, .all => false,
-                .unflagged, .picks, .rejects => true,
-            };
-            const vis_pos = sel.visible_index;
-            const vis_cnt = sel.visible_count;
+    var title_display: []const u8 = "";
+    var title_pill_w: f32 = 0.0;
 
-            switch (ui_model.slideshow) {
-                .active => |s| {
-                    if (is_filtered) {
-                        count_str = try std.mem.print(
-                            count_buf,
-                            "Image {} of {} ({} total) [Slide Show {d:.1}s]",
-                            .{
-                                vis_pos,
-                                vis_cnt,
-                                sel.total_count,
-                                s.interval_s,
-                            },
-                        );
-                    } else {
-                        count_str = try std.mem.print(
-                            count_buf,
-                            "Image {} of {} [Slide Show {d:.1}s]",
-                            .{ vis_pos, vis_cnt, s.interval_s },
-                        );
-                    }
-                },
-                .inactive => {
-                    if (is_filtered) {
-                        count_str = try std.mem.print(
-                            count_buf,
-                            "Image {} of {} ({} total)",
-                            .{ vis_pos, vis_cnt, sel.total_count },
-                        );
-                    } else if (is_loading) {
-                        count_str = try std.mem.print(
-                            count_buf,
-                            "Image {} of {}...",
-                            .{ vis_pos, vis_cnt },
-                        );
-                    } else {
-                        count_str = try std.mem.print(
-                            count_buf,
-                            "Image {} of {}",
-                            .{ vis_pos, vis_cnt },
-                        );
-                    }
-                },
-            }
-        },
-        .empty_directory => {
-            if (is_loading) {
-                count_str = "Loading images...";
-            }
-        },
-        .filtered_empty => {},
-    }
+    if (has_title) {
+        const raw_title = ui_model.window_title;
+        const is_loading = ui_model.is_loading_files;
+        switch (ui_model.visible_state) {
+            .selected => |sel| {
+                const count_buf = try frame_allocator.alloc(u8, 128);
+                const is_filtered = switch (ui_model.view_mode) {
+                    .default, .all => false,
+                    .unflagged, .picks, .rejects => true,
+                };
+                const vis_pos = sel.visible_index;
+                const vis_cnt = sel.visible_count;
 
-    var count_w: f32 = 0.0;
-    if (count_str) |cstr| {
-        count_w = measureText(cstr, 0, 12, measure_data).w;
-    }
+                switch (ui_model.slideshow) {
+                    .active => |s| {
+                        if (is_filtered) {
+                            count_str = try std.mem.print(
+                                count_buf,
+                                "Image {} of {} ({} total) " ++
+                                    "[Slide Show {d:.1}s]",
+                                .{
+                                    vis_pos,
+                                    vis_cnt,
+                                    sel.total_count,
+                                    s.interval_s,
+                                },
+                            );
+                        } else {
+                            count_str = try std.mem.print(
+                                count_buf,
+                                "Image {} of {} [Slide Show {d:.1}s]",
+                                .{ vis_pos, vis_cnt, s.interval_s },
+                            );
+                        }
+                    },
+                    .inactive => {
+                        if (is_filtered) {
+                            count_str = try std.mem.print(
+                                count_buf,
+                                "Image {} of {} ({} total)",
+                                .{ vis_pos, vis_cnt, sel.total_count },
+                            );
+                        } else if (is_loading) {
+                            count_str = try std.mem.print(
+                                count_buf,
+                                "Image {} of {}...",
+                                .{ vis_pos, vis_cnt },
+                            );
+                        } else {
+                            count_str = try std.mem.print(
+                                count_buf,
+                                "Image {} of {}",
+                                .{ vis_pos, vis_cnt },
+                            );
+                        }
+                    },
+                }
+            },
+            .empty_directory => {
+                if (is_loading) {
+                    count_str = "Loading images...";
+                }
+            },
+            .filtered_empty => {},
+        }
 
-    var extra_w: f32 = 0.0;
-    const is_pair_item = if (ui_model.currentMediaEntry()) |media|
-        media.isPair()
-    else
-        false;
-    if (is_pair_item) {
-        extra_w += measureText("RAW+JPG", 0, 11, measure_data).w + 26.0;
-    }
-    if (ui_model.manga_mode) {
-        extra_w += measureText("RTL", 0, 11, measure_data).w + 26.0;
-    }
-    switch (ui_model.currentClassification()) {
-        .pick => extra_w += measureText("PICK", 0, 11, measure_data).w + 26.0,
-        .reject => {
-            extra_w += measureText("REJECT", 0, 11, measure_data).w + 26.0;
-        },
-        .unflagged => {},
-    }
-    if (ui_model.view_mode.badgeText()) |mode_txt| {
-        extra_w += measureText(mode_txt, 0, 11, measure_data).w + 26.0;
-    }
-    if (count_str != null) extra_w += count_w + 14.0;
+        var count_w: f32 = 0.0;
+        if (count_str) |cstr| {
+            count_w = measureText(cstr, 0, 12, measure_data).w;
+        }
 
-    const pill_padding_w: f32 = 36.0;
-    const max_capsule_w =
-        @max(available_width - 40.0 - snackbar_reservation, 100.0);
-    const title_budget = max_capsule_w - pill_padding_w - extra_w;
-    const max_title_w = if (title_budget > 30.0) title_budget else 30.0;
+        var extra_w: f32 = 0.0;
+        const is_pair_item = if (ui_model.currentMediaEntry()) |media|
+            media.isPair()
+        else
+            false;
+        if (is_pair_item) {
+            extra_w += measureText("RAW+JPG", 0, 11, measure_data).w + 26.0;
+        }
+        if (ui_model.manga_mode) {
+            extra_w += measureText("RTL", 0, 11, measure_data).w + 26.0;
+        }
+        switch (ui_model.currentClassification()) {
+            .pick => {
+                extra_w += measureText("PICK", 0, 11, measure_data).w + 26.0;
+            },
+            .reject => {
+                extra_w += measureText("REJECT", 0, 11, measure_data).w + 26.0;
+            },
+            .unflagged => {},
+        }
+        if (ui_model.view_mode.badgeText()) |mode_txt| {
+            extra_w += measureText(mode_txt, 0, 11, measure_data).w + 26.0;
+        }
+        if (count_str != null) extra_w += count_w + 14.0;
 
-    const font_size_u16: u16 = 15;
-    const title_display = truncateFilename(
-        frame_allocator,
-        raw_title,
-        max_title_w,
-        font_size_u16,
-        measure_data,
-    );
-    const actual_title_w =
-        measureText(title_display, 0, font_size_u16, measure_data).w;
-    const title_pill_w = actual_title_w + pill_padding_w + extra_w;
+        const pill_padding_w: f32 = 36.0;
+        const max_capsule_w =
+            @max(available_width - 40.0 - snackbar_reservation, 100.0);
+        const title_budget = max_capsule_w - pill_padding_w - extra_w;
+        const max_title_w = if (title_budget > 30.0) title_budget else 30.0;
+
+        const font_size_u16: u16 = 15;
+        title_display = truncateFilename(
+            frame_allocator,
+            raw_title,
+            max_title_w,
+            font_size_u16,
+            measure_data,
+        );
+        const actual_title_w =
+            measureText(title_display, 0, font_size_u16, measure_data).w;
+        title_pill_w = actual_title_w + pill_padding_w + extra_w;
+    }
 
     var total_bar_w: f32 = 0.0;
     if (has_title and snackbar_active != null) {
