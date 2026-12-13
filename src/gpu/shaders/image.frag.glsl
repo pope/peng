@@ -548,9 +548,9 @@ void main() {
 
             if (blend >= 1.0 - 1e-5) {
                 // Path B: Classic Per-Channel RGB Contrast (18% mid-gray pivot)
-                linear = mid_gray * pow(max(linear, vec3(1e-5)) *
-                                            (1.0 / mid_gray),
-                                        vec3(safe_contrast));
+                linear =
+                    mid_gray * pow(max(linear, vec3(1e-5)) * (1.0 / mid_gray),
+                                   vec3(safe_contrast));
             } else if (blend <= 1e-5) {
                 // Path A: Pure Luminance Contrast (scalar luma pivot)
                 float Y = dot(linear, REC709_LUMA);
@@ -559,9 +559,9 @@ void main() {
                     mid_gray * pow(safe_Y * (1.0 / mid_gray), safe_contrast);
                 linear = linear * (Y_contrasted / safe_Y);
             } else {
-                vec3 linear_rgb = mid_gray * pow(max(linear, vec3(1e-5)) *
-                                                     (1.0 / mid_gray),
-                                                 vec3(safe_contrast));
+                vec3 linear_rgb =
+                    mid_gray * pow(max(linear, vec3(1e-5)) * (1.0 / mid_gray),
+                                   vec3(safe_contrast));
                 float Y = dot(linear, REC709_LUMA);
                 float safe_Y = max(Y, 1e-5);
                 float Y_contrasted =
