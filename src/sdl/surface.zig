@@ -473,7 +473,7 @@ pub const Surface = struct {
         max_dim: u32,
     ) ?DecodedSurface {
         if (has_turbojpeg and max_dim > 0) {
-            if (loadJpegCappedTurbo(bytes, max_dim)) |dec| {
+            if (loadJpegTurbo(bytes, .{ .capped_rgb24 = max_dim })) |dec| {
                 return dec;
             }
         }
@@ -497,7 +497,10 @@ pub const Surface = struct {
         max_h: u32,
     ) ?DecodedSurface {
         if (has_turbojpeg and max_w > 0 and max_h > 0) {
-            if (loadJpegScaledTurbo(bytes, max_w, max_h)) |dec| {
+            const mode: TurboJpegMode = .{
+                .scaled_rgba32 = .{ .max_w = max_w, .max_h = max_h },
+            };
+            if (loadJpegTurbo(bytes, mode)) |dec| {
                 return dec;
             }
         }
@@ -531,24 +534,25 @@ pub const Surface = struct {
         const w_val = self.w();
         const h_val = self.h();
 
-        if (w_val > 0 and h_val > 0) {
-            const u_w: usize = @intCast(w_val);
-            const u_h: usize = @intCast(h_val);
-
-            // Fast SIMD path for RGB24 -> RGBA32
-            if (src_fmt == c.SDL_PIXELFORMAT_RGB24 and
-                target_format == c.SDL_PIXELFORMAT_RGBA32)
-            {
-                if (Surface.createUninitialized(
-                    w_val,
-                    h_val,
-                    target_format,
-                )) |dst| {
-                    const src_pitch: usize = @intCast(self.pitch());
-                    const dst_pitch: usize = @intCast(dst.pitch());
-                    const src_pixels = self.pixels()[0 .. src_pitch * u_h];
-                    const dst_pixels = dst.pixels()[0 .. dst_pitch * u_h];
-                    convertRgb24ToRgba32Simd(
+        if (w_val > 0 and h_val > 0 and
+            target_format == c.SDL_PIXELFORMAT_RGBA32 and
+            (src_fmt == c.SDL_PIXELFORMAT_RGB24 or
+                src_fmt == c.SDL_PIXELFORMAT_BGR24))
+        {
+            if (Surface.createUninitialized(
+                w_val,
+                h_val,
+                target_format,
+            )) |dst| {
+                const u_w: usize = @intCast(w_val);
+                const u_h: usize = @intCast(h_val);
+                const src_pitch: usize = @intCast(self.pitch());
+                const dst_pitch: usize = @intCast(dst.pitch());
+                const src_pixels = self.pixels()[0 .. src_pitch * u_h];
+                const dst_pixels = dst.pixels()[0 .. dst_pitch * u_h];
+                if (src_fmt == c.SDL_PIXELFORMAT_BGR24) {
+                    convert24ToRgba32Simd(
+                        true,
                         src_pixels,
                         dst_pixels,
                         u_w,
@@ -556,24 +560,9 @@ pub const Surface = struct {
                         src_pitch,
                         dst_pitch,
                     );
-                    return dst;
-                }
-            }
-
-            // Fast SIMD path for BGR24 -> RGBA32
-            if (src_fmt == c.SDL_PIXELFORMAT_BGR24 and
-                target_format == c.SDL_PIXELFORMAT_RGBA32)
-            {
-                if (Surface.createUninitialized(
-                    w_val,
-                    h_val,
-                    target_format,
-                )) |dst| {
-                    const src_pitch: usize = @intCast(self.pitch());
-                    const dst_pitch: usize = @intCast(dst.pitch());
-                    const src_pixels = self.pixels()[0 .. src_pitch * u_h];
-                    const dst_pixels = dst.pixels()[0 .. dst_pitch * u_h];
-                    convertBgr24ToRgba32Simd(
+                } else {
+                    convert24ToRgba32Simd(
+                        false,
                         src_pixels,
                         dst_pixels,
                         u_w,
@@ -581,8 +570,8 @@ pub const Surface = struct {
                         src_pitch,
                         dst_pitch,
                     );
-                    return dst;
                 }
+                return dst;
             }
         }
 
@@ -925,9 +914,8 @@ inline fn transpose4x4U32(
     };
 }
 
-/// High-performance SIMD-accelerated 24-bit RGB to 32-bit RGBA pixel conversion
-/// using Zig @Vector and @shuffle.
-pub fn convertRgb24ToRgba32Simd(
+fn convert24ToRgba32Simd(
+    comptime swap_rb: bool,
     src: []const u8,
     dst: []u8,
     width: usize,
@@ -936,8 +924,11 @@ pub fn convertRgb24ToRgba32Simd(
     dst_pitch: usize,
 ) void {
     const Vec16 = @Vector(16, u8);
-    const alphas = @as(Vec16, @splat(255));
-    const mask = @Vector(16, i32){ 0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1 };
+    const alphas: Vec16 = @splat(255);
+    const mask: @Vector(16, i32) = if (swap_rb)
+        .{ 2, 1, 0, -1, 5, 4, 3, -1, 8, 7, 6, -1, 11, 10, 9, -1 }
+    else
+        .{ 0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1 };
 
     var y: usize = 0;
     while (y < height) : (y += 1) {
@@ -951,7 +942,8 @@ pub fn convertRgb24ToRgba32Simd(
             x_src += 12;
             x_dst += 16;
         }) {
-            const chunk = @as(*align(1) const Vec16, @ptrCast(&src_row[x_src])).*;
+            const chunk =
+                @as(*align(1) const Vec16, @ptrCast(&src_row[x_src])).*;
             const rgba_vec = @shuffle(u8, chunk, alphas, mask);
             @as(*align(1) Vec16, @ptrCast(&dst_row[x_dst])).* = rgba_vec;
         }
@@ -960,15 +952,29 @@ pub fn convertRgb24ToRgba32Simd(
             x_src += 3;
             x_dst += 4;
         }) {
-            dst_row[x_dst + 0] = src_row[x_src + 0];
+            dst_row[x_dst + 0] = src_row[x_src + if (swap_rb) 2 else 0];
             dst_row[x_dst + 1] = src_row[x_src + 1];
-            dst_row[x_dst + 2] = src_row[x_src + 2];
+            dst_row[x_dst + 2] = src_row[x_src + if (swap_rb) 0 else 2];
             dst_row[x_dst + 3] = 255;
         }
     }
 }
 
-/// High-performance SIMD-accelerated 24-bit BGR to 32-bit RGBA pixel conversion using Zig @Vector.
+/// High-performance SIMD-accelerated 24-bit RGB to 32-bit RGBA pixel
+/// conversion using Zig `@Vector` and `@shuffle`.
+pub fn convertRgb24ToRgba32Simd(
+    src: []const u8,
+    dst: []u8,
+    width: usize,
+    height: usize,
+    src_pitch: usize,
+    dst_pitch: usize,
+) void {
+    convert24ToRgba32Simd(false, src, dst, width, height, src_pitch, dst_pitch);
+}
+
+/// High-performance SIMD-accelerated 24-bit BGR to 32-bit RGBA pixel
+/// conversion using Zig `@Vector` and `@shuffle`.
 pub fn convertBgr24ToRgba32Simd(
     src: []const u8,
     dst: []u8,
@@ -977,37 +983,7 @@ pub fn convertBgr24ToRgba32Simd(
     src_pitch: usize,
     dst_pitch: usize,
 ) void {
-    const Vec16 = @Vector(16, u8);
-    const alphas = @as(Vec16, @splat(255));
-    const bgr_mask = @Vector(16, i32){ 2, 1, 0, -1, 5, 4, 3, -1, 8, 7, 6, -1, 11, 10, 9, -1 };
-
-    var y: usize = 0;
-    while (y < height) : (y += 1) {
-        const src_row = src[y * src_pitch .. y * src_pitch + width * 3];
-        const dst_row = dst[y * dst_pitch .. y * dst_pitch + width * 4];
-
-        var x_src: usize = 0;
-        var x_dst: usize = 0;
-
-        while (x_src + 16 <= src_row.len and x_dst + 16 <= dst_row.len) : ({
-            x_src += 12;
-            x_dst += 16;
-        }) {
-            const chunk = @as(*align(1) const Vec16, @ptrCast(&src_row[x_src])).*;
-            const rgba_vec = @shuffle(u8, chunk, alphas, bgr_mask);
-            @as(*align(1) Vec16, @ptrCast(&dst_row[x_dst])).* = rgba_vec;
-        }
-
-        while (x_src + 3 <= src_row.len and x_dst + 4 <= dst_row.len) : ({
-            x_src += 3;
-            x_dst += 4;
-        }) {
-            dst_row[x_dst + 0] = src_row[x_src + 2];
-            dst_row[x_dst + 1] = src_row[x_src + 1];
-            dst_row[x_dst + 2] = src_row[x_src + 0];
-            dst_row[x_dst + 3] = 255;
-        }
-    }
+    convert24ToRgba32Simd(true, src, dst, width, height, src_pitch, dst_pitch);
 }
 
 test "convertBgr24ToRgba32Simd correctness" {
@@ -1355,13 +1331,53 @@ fn resampleDirectToRgba32(
         return dst;
     }
 
-    const round_bias: Vec4u32 = @splat(32768);
-    const shift16: @Vector(4, u5) = @splat(16);
     const step_x_fp: i64 = @divTrunc(src_w_i64 << 16, dst_w_i64);
     const step_y_fp: i64 = @divTrunc(src_h_i64 << 16, dst_h_i64);
     const start_x_fp: i64 = (step_x_fp >> 1) - 32768;
-    var sy_fp: i64 = (step_y_fp >> 1) - 32768;
+    const start_y_fp: i64 = (step_y_fp >> 1) - 32768;
+    resampleBilinearFixedToRgba32(
+        bpp,
+        swap_rb,
+        src_base,
+        src_w,
+        src_h,
+        src_pitch,
+        dst_base,
+        dst_w,
+        dst_h,
+        dst_pitch,
+        start_x_fp,
+        start_y_fp,
+        step_x_fp,
+        step_y_fp,
+    );
+    return dst;
+}
 
+fn resampleBilinearFixedToRgba32(
+    comptime bpp: u8,
+    comptime swap_rb: bool,
+    src_base: [*]const u8,
+    src_w: usize,
+    src_h: usize,
+    src_pitch: usize,
+    dst_base: [*]u8,
+    dst_w: usize,
+    dst_h: usize,
+    dst_pitch: usize,
+    start_x_fp: i64,
+    start_y_fp: i64,
+    step_x_fp: i64,
+    step_y_fp: i64,
+) void {
+    const Vec4u8 = @Vector(4, u8);
+    const Vec4u32 = @Vector(4, u32);
+    const round_bias: Vec4u32 = @splat(32768);
+    const shift16: @Vector(4, u5) = @splat(16);
+    const max_x: i64 = @intCast(src_w - 1);
+    const max_y: i64 = @intCast(src_h - 1);
+
+    var sy_fp: i64 = start_y_fp;
     for (0..dst_h) |dy| {
         defer sy_fp += step_y_fp;
         const y0_raw = sy_fp >> 16;
@@ -1406,7 +1422,6 @@ fn resampleDirectToRgba32(
             dst_row[dx * 4 ..][0..4].* = out_px;
         }
     }
-    return dst;
 }
 
 fn resampleUvToRgba32(
@@ -1429,13 +1444,6 @@ fn resampleUvToRgba32(
     const src_h: usize = @intCast(src.h());
     const dst_w: usize = @intCast(dst_w_i);
     const dst_h: usize = @intCast(dst_h_i);
-    const src_pitch: usize = @intCast(src.pitch());
-    const dst_pitch: usize = @intCast(dst.pitch());
-    const src_base = src.pixels();
-    const dst_base = dst.pixels();
-
-    const max_x: i64 = @intCast(src_w - 1);
-    const max_y: i64 = @intCast(src_h - 1);
     const src_w_f: f64 = @floatFromInt(src_w);
     const src_h_f: f64 = @floatFromInt(src_h);
     const dst_w_f: f64 = @floatFromInt(dst_w);
@@ -1448,65 +1456,36 @@ fn resampleUvToRgba32(
     const start_x_fp: i64 = @intFromFloat(
         @round(((@as(f64, u_min) + 0.5 * du) * src_w_f - 0.5) * 65536.0),
     );
-    var sy_fp: i64 = @intFromFloat(
+    const start_y_fp: i64 = @intFromFloat(
         @round(((@as(f64, v_min) + 0.5 * dv) * src_h_f - 0.5) * 65536.0),
     );
-
-    const Vec4u8 = @Vector(4, u8);
-    const Vec4u32 = @Vector(4, u32);
-    const round_bias: Vec4u32 = @splat(32768);
-    const shift16: @Vector(4, u5) = @splat(16);
-
-    for (0..dst_h) |dy| {
-        defer sy_fp += step_y_fp;
-        const y0_raw = sy_fp >> 16;
-        const fy: u32 = if (y0_raw < 0 or y0_raw >= max_y)
-            0
-        else
-            @intCast((sy_fp >> 8) & 0xFF);
-        const y0: usize = @intCast(std.math.clamp(y0_raw, 0, max_y));
-        const y1: usize = if (y0 + 1 < src_h) y0 + 1 else y0;
-        const inv_fy: u32 = 256 - fy;
-
-        const row0 = src_base + y0 * src_pitch;
-        const row1 = src_base + y1 * src_pitch;
-        const dst_row = dst_base + dy * dst_pitch;
-
-        var sx_fp: i64 = start_x_fp;
-        for (0..dst_w) |dx| {
-            defer sx_fp += step_x_fp;
-            const x0_raw = sx_fp >> 16;
-            const fx: u32 = if (x0_raw < 0 or x0_raw >= max_x)
-                0
-            else
-                @intCast((sx_fp >> 8) & 0xFF);
-            const x0: usize = @intCast(std.math.clamp(x0_raw, 0, max_x));
-            const x1: usize = if (x0 + 1 < src_w) x0 + 1 else x0;
-            const inv_fx: u32 = 256 - fx;
-
-            const w00: Vec4u32 = @splat(inv_fx * inv_fy);
-            const w10: Vec4u32 = @splat(fx * inv_fy);
-            const w01: Vec4u32 = @splat(inv_fx * fy);
-            const w11: Vec4u32 = @splat(fx * fy);
-
-            const p00 = readPixelRgbaU32(bpp, swap_rb, row0, x0);
-            const p10 = readPixelRgbaU32(bpp, swap_rb, row0, x1);
-            const p01 = readPixelRgbaU32(bpp, swap_rb, row1, x0);
-            const p11 = readPixelRgbaU32(bpp, swap_rb, row1, x1);
-
-            const top_sum = p00 * w00 + p10 * w10;
-            const bot_sum = p01 * w01 + p11 * w11;
-            const sum = top_sum + bot_sum + round_bias;
-            const out_px: Vec4u8 = @intCast(sum >> shift16);
-            dst_row[dx * 4 ..][0..4].* = out_px;
-        }
-    }
+    resampleBilinearFixedToRgba32(
+        bpp,
+        swap_rb,
+        src.pixels(),
+        src_w,
+        src_h,
+        @intCast(src.pitch()),
+        dst.pixels(),
+        dst_w,
+        dst_h,
+        @intCast(dst.pitch()),
+        start_x_fp,
+        start_y_fp,
+        step_x_fp,
+        step_y_fp,
+    );
     return dst;
 }
 
-fn loadJpegCappedTurbo(
+const TurboJpegMode = union(enum) {
+    capped_rgb24: u32,
+    scaled_rgba32: struct { max_w: u32, max_h: u32 },
+};
+
+fn loadJpegTurbo(
     bytes: []const u8,
-    max_dim: u32,
+    mode: TurboJpegMode,
 ) ?DecodedSurface {
     if (!has_turbojpeg) return null;
     if (bytes.len < 3 or
@@ -1540,25 +1519,38 @@ fn loadJpegCappedTurbo(
 
     const src_w: u64 = @intCast(src_w_c);
     const src_h: u64 = @intCast(src_h_c);
-    const cap: u64 = max_dim;
-    // Only engage DCT downscaling when the JPEG actually exceeds `max_dim`.
-    if (src_w <= cap and src_h <= cap) return null;
 
-    var best_fit_w: u64 = 0;
-    var best_fit_h: u64 = 0;
-    var smallest_w: u64 = src_w;
-    var smallest_h: u64 = src_h;
+    var chosen_w: u64 = src_w;
+    var chosen_h: u64 = src_h;
     var num_factors: c_int = 0;
-    if (c.tjGetScalingFactors(&num_factors)) |factors| {
-        if (num_factors > 0) {
-            for (factors[0..@intCast(num_factors)]) |sf| {
+    const factors_opt = c.tjGetScalingFactors(&num_factors);
+    const factors: []const c.tjscalingfactor = if (factors_opt) |f|
+        (if (num_factors > 0) f[0..@intCast(num_factors)] else &.{})
+    else
+        &.{};
+
+    switch (mode) {
+        .capped_rgb24 => |max_dim| {
+            const cap: u64 = max_dim;
+            // Only engage DCT downscaling when the JPEG exceeds `max_dim`.
+            if (src_w <= cap and src_h <= cap) return null;
+
+            var best_fit_w: u64 = 0;
+            var best_fit_h: u64 = 0;
+            var smallest_w: u64 = src_w;
+            var smallest_h: u64 = src_h;
+            for (factors) |sf| {
                 if (sf.num <= 0 or sf.denom <= 0 or sf.num > sf.denom) {
                     continue;
                 }
-                const num: u64 = @intCast(sf.num);
-                const denom: u64 = @intCast(sf.denom);
-                const sw = @divCeil(src_w * num, denom);
-                const sh = @divCeil(src_h * num, denom);
+                const sw = @divCeil(src_w * @as(u64, @intCast(sf.num)), @as(
+                    u64,
+                    @intCast(sf.denom),
+                ));
+                const sh = @divCeil(src_h * @as(u64, @intCast(sf.num)), @as(
+                    u64,
+                    @intCast(sf.denom),
+                ));
                 if (sw <= cap and sh <= cap and
                     (sw > best_fit_w or (sw == best_fit_w and sh > best_fit_h)))
                 {
@@ -1572,124 +1564,59 @@ fn loadJpegCappedTurbo(
                     smallest_h = sh;
                 }
             }
-        }
-    }
-
-    const chosen_w = if (best_fit_w > 0) best_fit_w else smallest_w;
-    const chosen_h = if (best_fit_h > 0) best_fit_h else smallest_h;
-    const out_w = std.math.cast(i32, chosen_w) orelse return null;
-    const out_h = std.math.cast(i32, chosen_h) orelse return null;
-    const dst = Surface.createUninitialized(
-        out_w,
-        out_h,
-        PixelFormat.rgb24,
-    ) orelse return null;
-    const rc = c.tjDecompress2(
-        handle,
-        bytes.ptr,
-        jpeg_len,
-        dst.pixels(),
-        out_w,
-        dst.pitch(),
-        out_h,
-        c.TJPF_RGB,
-        c.TJFLAG_FASTDCT | c.TJFLAG_FASTUPSAMPLE,
-    );
-    if (rc != 0 and c.tjGetErrorCode(handle) != c.TJERR_WARNING) {
-        dst.destroy();
-        return null;
-    }
-    return .{
-        .surface = dst,
-        .source_w = std.math.cast(u32, src_w) orelse @intCast(out_w),
-        .source_h = std.math.cast(u32, src_h) orelse @intCast(out_h),
-    };
-}
-
-fn loadJpegScaledTurbo(
-    bytes: []const u8,
-    max_w: u32,
-    max_h: u32,
-) ?DecodedSurface {
-    if (!has_turbojpeg) return null;
-    if (bytes.len < 3 or
-        bytes[0] != 0xFF or
-        bytes[1] != 0xD8 or
-        bytes[2] != 0xFF)
-    {
-        return null;
-    }
-    const jpeg_len = std.math.cast(c_ulong, bytes.len) orelse return null;
-
-    const handle = c.tjInitDecompress() orelse return null;
-    defer _ = c.tjDestroy(handle);
-
-    var src_w_c: c_int = 0;
-    var src_h_c: c_int = 0;
-    var subsamp: c_int = 0;
-    var colorspace: c_int = 0;
-    if (c.tjDecompressHeader3(
-        handle,
-        bytes.ptr,
-        jpeg_len,
-        &src_w_c,
-        &src_h_c,
-        &subsamp,
-        &colorspace,
-    ) != 0) {
-        return null;
-    }
-    if (src_w_c <= 0 or src_h_c <= 0) return null;
-
-    const src_w: u64 = @intCast(src_w_c);
-    const src_h: u64 = @intCast(src_h_c);
-    const max_w_u: u64 = max_w;
-    const max_h_u: u64 = max_h;
-
-    var target_w = src_w;
-    var target_h = src_h;
-    if (src_w > max_w_u or src_h > max_h_u) {
-        const sx = @as(f64, @floatFromInt(max_w_u)) /
-            @as(f64, @floatFromInt(src_w));
-        const sy = @as(f64, @floatFromInt(max_h_u)) /
-            @as(f64, @floatFromInt(src_h));
-        const factor = @min(sx, sy);
-        const scaled_w_f = @round(@as(f64, @floatFromInt(src_w)) * factor);
-        const scaled_h_f = @round(@as(f64, @floatFromInt(src_h)) * factor);
-        target_w = @max(1, @as(u64, @intFromFloat(scaled_w_f)));
-        target_h = @max(1, @as(u64, @intFromFloat(scaled_h_f)));
-    }
-
-    var best_w = src_w;
-    var best_h = src_h;
-    var num_factors: c_int = 0;
-    if (c.tjGetScalingFactors(&num_factors)) |factors| {
-        if (num_factors > 0) {
-            for (factors[0..@intCast(num_factors)]) |sf| {
+            chosen_w = if (best_fit_w > 0) best_fit_w else smallest_w;
+            chosen_h = if (best_fit_h > 0) best_fit_h else smallest_h;
+        },
+        .scaled_rgba32 => |bounds| {
+            const max_w_u: u64 = bounds.max_w;
+            const max_h_u: u64 = bounds.max_h;
+            var target_w = src_w;
+            var target_h = src_h;
+            if (src_w > max_w_u or src_h > max_h_u) {
+                const sx = @as(f64, @floatFromInt(max_w_u)) /
+                    @as(f64, @floatFromInt(src_w));
+                const sy = @as(f64, @floatFromInt(max_h_u)) /
+                    @as(f64, @floatFromInt(src_h));
+                const factor = @min(sx, sy);
+                const sw_f = @round(@as(f64, @floatFromInt(src_w)) * factor);
+                const sh_f = @round(@as(f64, @floatFromInt(src_h)) * factor);
+                target_w = @max(1, @as(u64, @intFromFloat(sw_f)));
+                target_h = @max(1, @as(u64, @intFromFloat(sh_f)));
+            }
+            for (factors) |sf| {
                 if (sf.num <= 0 or sf.denom <= 0 or sf.num > sf.denom) {
                     continue;
                 }
-                const num: u64 = @intCast(sf.num);
-                const denom: u64 = @intCast(sf.denom);
-                const sw = @divCeil(src_w * num, denom);
-                const sh = @divCeil(src_h * num, denom);
+                const sw = @divCeil(src_w * @as(u64, @intCast(sf.num)), @as(
+                    u64,
+                    @intCast(sf.denom),
+                ));
+                const sh = @divCeil(src_h * @as(u64, @intCast(sf.num)), @as(
+                    u64,
+                    @intCast(sf.denom),
+                ));
                 if (sw >= target_w and sh >= target_h and
-                    (sw < best_w or (sw == best_w and sh < best_h)))
+                    (sw < chosen_w or (sw == chosen_w and sh < chosen_h)))
                 {
-                    best_w = sw;
-                    best_h = sh;
+                    chosen_w = sw;
+                    chosen_h = sh;
                 }
             }
-        }
+        },
     }
 
-    const out_w = std.math.cast(i32, best_w) orelse return null;
-    const out_h = std.math.cast(i32, best_h) orelse return null;
-    const dst = Surface.createUninitialized(
-        out_w,
-        out_h,
-        PixelFormat.rgba32,
-    ) orelse return null;
+    const out_w = std.math.cast(i32, chosen_w) orelse return null;
+    const out_h = std.math.cast(i32, chosen_h) orelse return null;
+    const sdl_fmt: u32 = switch (mode) {
+        .capped_rgb24 => PixelFormat.rgb24,
+        .scaled_rgba32 => PixelFormat.rgba32,
+    };
+    const tj_fmt: c_int = switch (mode) {
+        .capped_rgb24 => c.TJPF_RGB,
+        .scaled_rgba32 => c.TJPF_RGBA,
+    };
+    const dst = Surface.createUninitialized(out_w, out_h, sdl_fmt) orelse
+        return null;
     const rc = c.tjDecompress2(
         handle,
         bytes.ptr,
@@ -1698,7 +1625,7 @@ fn loadJpegScaledTurbo(
         out_w,
         dst.pitch(),
         out_h,
-        c.TJPF_RGBA,
+        tj_fmt,
         c.TJFLAG_FASTDCT | c.TJFLAG_FASTUPSAMPLE,
     );
     if (rc != 0 and c.tjGetErrorCode(handle) != c.TJERR_WARNING) {
