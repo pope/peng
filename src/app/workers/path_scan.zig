@@ -108,8 +108,9 @@ pub fn scanDirectoryThreadSafe(
 
     if (workers.exiting.load(.acquire)) return;
 
+    var pushed_any = false;
     for (dir_entries.items) |item| {
-        if (workers.exiting.load(.acquire)) return;
+        if (workers.exiting.load(.acquire)) break;
         const dup_entry = item.dupe(gpa) catch |err| {
             std.log.err("Failed to duplicate item: {}", .{err});
             continue;
@@ -119,7 +120,11 @@ pub fn scanDirectoryThreadSafe(
         }) catch |err| {
             std.log.err("Failed to push path_discovered event: {}", .{err});
             dup_entry.deinit(gpa);
+            continue;
         };
+        pushed_any = true;
+    }
+    if (pushed_any) {
         workers.wakeMainThread();
     }
 }

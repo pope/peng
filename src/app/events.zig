@@ -32,6 +32,7 @@ pub fn drainWorkerEvents(state: *AppState, now_ms: u64) bool {
     if (state.event_batch.items.len == 0) return false;
 
     var destroyed_full_surface = state.display.isHidden();
+    var needs_file_palette_sync = false;
     for (state.event_batch.items, 0..) |*evt, evt_idx| {
         var keep_event_resources = false;
         defer if (!keep_event_resources) evt.deinit(state.allocator);
@@ -98,11 +99,13 @@ pub fn drainWorkerEvents(state: *AppState, now_ms: u64) bool {
             .path_discovered => |p| {
                 if (!state.display.isHidden()) {
                     handleDirScannedEvent(state, p);
+                    needs_file_palette_sync = true;
                 }
             },
             .directory_scan_result => |*res| {
                 if (res.resolvePtr(&state.cache.generation)) |payload| {
                     handleDirectoryScanResultEvent(state, payload, now_ms);
+                    needs_file_palette_sync = true;
                 }
             },
             .palette_dir_loaded => |*loaded| {
@@ -125,6 +128,9 @@ pub fn drainWorkerEvents(state: *AppState, now_ms: u64) bool {
             },
             .ipc_command => |cmd_data| handleIpcCommandEvent(state, cmd_data),
         }
+    }
+    if (needs_file_palette_sync) {
+        syncActiveFilePaletteMatches(state);
     }
     if (destroyed_full_surface and
         (state.display.isHidden() or
@@ -186,7 +192,7 @@ fn handlePaletteFolderCountEvent(
     state: *AppState,
     cnt: events.PaletteFolderCountPayload,
 ) void {
-    _ = state.viewer.ui.palette.applyFolderScan(cnt.path, cnt.scan);
+    _ = state.viewer.ui.palette.applyFolderScan(cnt.entry_index, cnt.scan);
 }
 
 fn handlePrecacheCompletedEvent(
@@ -475,7 +481,6 @@ fn handleDirScannedEvent(state: *AppState, scanned_data: events.PathDiscoveredPa
     {
         _ = state.viewer.navigation.adjustIndexForVisibility();
     }
-    syncActiveFilePaletteMatches(state);
 }
 
 fn syncActiveFilePaletteMatches(state: *AppState) void {
@@ -581,7 +586,6 @@ fn handleDirectoryScanResultEvent(
         }
     }
     nav.trimExcessCapacity(state.allocator);
-    syncActiveFilePaletteMatches(state);
 }
 
 test "drainWorkerEvents - empty queue" {
@@ -873,10 +877,9 @@ test "drainWorkerEvents - palette_folder_count updates directory and archive ent
     });
 
     // Push event with mismatched generation (should be ignored)
-    const stale_path = try allocator.dupe(u8, "/path/to/folder_a");
     try state.workers.event_queue.push(allocator, io, .{
         .palette_folder_count = .init(0, .{
-            .path = stale_path,
+            .entry_index = 0,
             .scan = .{
                 .scanned = .{ .image_count = 999, .subdir_count = 999 },
             },
@@ -890,20 +893,18 @@ test "drainWorkerEvents - palette_folder_count updates directory and archive ent
     );
 
     // Push matching events for directory and archive
-    const evt_dir_path = try allocator.dupe(u8, "/path/to/folder_a");
     try state.workers.event_queue.push(allocator, io, .{
         .palette_folder_count = .init(1, .{
-            .path = evt_dir_path,
+            .entry_index = 0,
             .scan = .{
                 .scanned = .{ .image_count = 12, .subdir_count = 3 },
             },
         }),
     });
 
-    const evt_cbz_path = try allocator.dupe(u8, "/path/to/comic.cbz");
     try state.workers.event_queue.push(allocator, io, .{
         .palette_folder_count = .init(1, .{
-            .path = evt_cbz_path,
+            .entry_index = 1,
             .scan = .{
                 .scanned = .{ .image_count = 45, .subdir_count = 0 },
             },
@@ -929,17 +930,15 @@ test "drainWorkerEvents - palette_folder_count updates directory and archive ent
     );
 
     // Push .permission_denied and .failed scan states
-    const locked_dir_path = try allocator.dupe(u8, "/path/to/folder_a");
     try state.workers.event_queue.push(allocator, io, .{
         .palette_folder_count = .init(1, .{
-            .path = locked_dir_path,
+            .entry_index = 0,
             .scan = .permission_denied,
         }),
     });
-    const failed_cbz_path = try allocator.dupe(u8, "/path/to/comic.cbz");
     try state.workers.event_queue.push(allocator, io, .{
         .palette_folder_count = .init(1, .{
-            .path = failed_cbz_path,
+            .entry_index = 1,
             .scan = .failed,
         }),
     });

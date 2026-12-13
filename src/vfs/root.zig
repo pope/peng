@@ -1137,23 +1137,30 @@ pub fn scanFolderContents(
     return .{ .scanned = counts };
 }
 
-/// Frees each owned string element in `slice` and then frees `slice`
-/// itself using `allocator`.
-pub fn freeOwnedStringSlice(
+/// Unscanned directory or archive entry paired with its stable index in the
+/// parent `DirectoryEntry` list for O(1) Stage-2 scan result updates.
+pub const UnscannedDirectoryTarget = struct {
+    entry_index: usize,
+    path: []const u8,
+};
+
+/// Frees each owned `path` in `targets` and then frees `targets` itself using
+/// `allocator`.
+pub fn freeUnscannedDirectoryTargets(
     allocator: std.mem.Allocator,
-    slice: []const []const u8,
+    targets: []const UnscannedDirectoryTarget,
 ) void {
-    for (slice) |s| allocator.free(s);
-    allocator.free(slice);
+    for (targets) |t| allocator.free(t.path);
+    allocator.free(targets);
 }
 
-/// Collects and duplicates the full filesystem paths of all `.unscanned`
-/// directory and archive entries in `items` with non-empty `full_path`.
-/// Returns `null` without allocating if no unscanned entries are present.
-pub fn collectUnscannedDirectoryPaths(
+/// Collects and duplicates the full filesystem paths and entry indices of all
+/// `.unscanned` directory and archive entries in `items` with non-empty
+/// `full_path`. Returns `null` without allocating if none are present.
+pub fn collectUnscannedDirectoryTargets(
     allocator: std.mem.Allocator,
     items: []const DirectoryEntry,
-) !?[][]const u8 {
+) !?[]UnscannedDirectoryTarget {
     if (items.len == 0) return null;
 
     var count: usize = 0;
@@ -1166,25 +1173,25 @@ pub fn collectUnscannedDirectoryPaths(
     }
     if (count == 0) return null;
 
-    const paths = try allocator.alloc([]const u8, count);
+    const targets = try allocator.alloc(UnscannedDirectoryTarget, count);
     var filled: usize = 0;
     errdefer {
-        for (paths[0..filled]) |p| allocator.free(p);
-        allocator.free(paths);
+        for (targets[0..filled]) |t| allocator.free(t.path);
+        allocator.free(targets);
     }
-    for (items) |entry| {
+    for (items, 0..) |entry, idx| {
         if (entry.getScanState()) |scan| {
             if (scan == .unscanned and entry.getFullPath().len > 0) {
-                paths[filled] = try allocator.dupe(
-                    u8,
-                    entry.getFullPath(),
-                );
+                targets[filled] = .{
+                    .entry_index = idx,
+                    .path = try allocator.dupe(u8, entry.getFullPath()),
+                };
                 filled += 1;
             }
         }
     }
     std.debug.assert(filled == count);
-    return paths;
+    return targets;
 }
 
 /// Scans immediate non-hidden child subdirectories and CBZ archives within
@@ -2285,16 +2292,16 @@ test "vfs scanDirectoryMediaEntries and scanTargetMediaEntries" {
     }
 }
 
-test "collectUnscannedDirectoryPaths - empty items returns null" {
+test "collectUnscannedDirectoryTargets - empty items returns null" {
     const items = [_]DirectoryEntry{};
-    const res = try collectUnscannedDirectoryPaths(
+    const res = try collectUnscannedDirectoryTargets(
         std.testing.allocator,
         &items,
     );
     try std.testing.expect(res == null);
 }
 
-test "collectUnscannedDirectoryPaths - no unscanned entries returns null" {
+test "collectUnscannedDirectoryTargets - no unscanned entries returns null" {
     const items = [_]DirectoryEntry{
         .{ .parent = .{ .name = "..", .full_path = "/path/to/parent" } },
         .{
@@ -2325,14 +2332,14 @@ test "collectUnscannedDirectoryPaths - no unscanned entries returns null" {
             },
         },
     };
-    const res = try collectUnscannedDirectoryPaths(
+    const res = try collectUnscannedDirectoryTargets(
         std.testing.allocator,
         &items,
     );
     try std.testing.expect(res == null);
 }
 
-test "collectUnscannedDirectoryPaths - unscanned dirs and archives" {
+test "collectUnscannedDirectoryTargets - unscanned dirs and archives" {
     const items = [_]DirectoryEntry{
         .{ .parent = .{ .name = "..", .full_path = "/a" } },
         .{
@@ -2363,31 +2370,33 @@ test "collectUnscannedDirectoryPaths - unscanned dirs and archives" {
             },
         },
     };
-    const maybe_paths = try collectUnscannedDirectoryPaths(
+    const maybe_targets = try collectUnscannedDirectoryTargets(
         std.testing.allocator,
         &items,
     );
-    try std.testing.expect(maybe_paths != null);
-    const paths = maybe_paths.?;
-    defer freeOwnedStringSlice(std.testing.allocator, paths);
+    try std.testing.expect(maybe_targets != null);
+    const targets = maybe_targets.?;
+    defer freeUnscannedDirectoryTargets(std.testing.allocator, targets);
 
-    try std.testing.expectEqual(@as(usize, 2), paths.len);
-    try std.testing.expectEqualStrings("/a/sub1", paths[0]);
-    try std.testing.expectEqualStrings("/a/book.cbz", paths[1]);
+    try std.testing.expectEqual(@as(usize, 2), targets.len);
+    try std.testing.expectEqual(@as(usize, 1), targets[0].entry_index);
+    try std.testing.expectEqualStrings("/a/sub1", targets[0].path);
+    try std.testing.expectEqual(@as(usize, 3), targets[1].entry_index);
+    try std.testing.expectEqualStrings("/a/book.cbz", targets[1].path);
 }
 
 fn testCollectUnscannedOom(
     allocator: std.mem.Allocator,
     items: []const DirectoryEntry,
 ) !void {
-    const paths = (try collectUnscannedDirectoryPaths(
+    const targets = (try collectUnscannedDirectoryTargets(
         allocator,
         items,
     )) orelse return;
-    freeOwnedStringSlice(allocator, paths);
+    freeUnscannedDirectoryTargets(allocator, targets);
 }
 
-test "collectUnscannedDirectoryPaths - OOM checkAllAllocationFailures" {
+test "collectUnscannedDirectoryTargets - OOM checkAllAllocationFailures" {
     const items = [_]DirectoryEntry{
         .{
             .directory = .{
@@ -2416,14 +2425,6 @@ test "collectUnscannedDirectoryPaths - OOM checkAllAllocationFailures" {
         testCollectUnscannedOom,
         .{&items},
     );
-}
-
-test "freeOwnedStringSlice - frees slices and individual strings" {
-    const allocator = std.testing.allocator;
-    const slice = try allocator.alloc([]const u8, 2);
-    slice[0] = try allocator.dupe(u8, "hello");
-    slice[1] = try allocator.dupe(u8, "world");
-    freeOwnedStringSlice(allocator, slice);
 }
 
 test "MediaId - type layout and representation" {

@@ -819,25 +819,22 @@ pub const PaletteState = struct {
         return false;
     }
 
-    /// Updates directory scan state for an item in the directory navigator
-    /// list matching `path`, returning `true` if an item was found.
+    /// Updates directory scan state for the directory navigator entry at
+    /// `entry_index` in O(1), returning `true` if a scannable entry was
+    /// updated.
     pub fn applyFolderScan(
         self: *PaletteState,
-        path: []const u8,
+        entry_index: usize,
         scan: EntryScanState,
     ) bool {
-        for (self.dir_items.items) |*item| {
-            if (std.mem.eql(u8, item.getFullPath(), path)) {
-                switch (item.*) {
-                    .directory => |*d| d.scan = scan,
-                    .archive_file => |*a| a.scan = scan,
-                    .parent, .image_file => {},
-                }
-                self.selection_dirty = true;
-                return true;
-            }
+        if (entry_index >= self.dir_items.items.len) return false;
+        switch (self.dir_items.items[entry_index]) {
+            .directory => |*d| d.scan = scan,
+            .archive_file => |*a| a.scan = scan,
+            .parent, .image_file => return false,
         }
-        return false;
+        self.selection_dirty = true;
+        return true;
     }
 
     /// Computes the maximum string length across visible item candidates in the
@@ -2338,10 +2335,7 @@ test "PaletteState - applyFolderScan updates matching directory entry" {
     });
 
     state.selection_dirty = false;
-    const applied = state.applyFolderScan(
-        "/media/photos",
-        .permission_denied,
-    );
+    const applied = state.applyFolderScan(0, .permission_denied);
     try std.testing.expect(applied);
     try std.testing.expect(state.selection_dirty);
     try std.testing.expectEqual(
@@ -2350,21 +2344,15 @@ test "PaletteState - applyFolderScan updates matching directory entry" {
     );
 
     // Archive file scan update
-    const archive_applied = state.applyFolderScan(
-        "/media/archive.cbz",
-        .failed,
-    );
+    const archive_applied = state.applyFolderScan(1, .failed);
     try std.testing.expect(archive_applied);
     try std.testing.expectEqual(
         EntryScanState.failed,
         state.dir_items.items[1].archive_file.scan,
     );
 
-    // Non-existent path returns false
-    const non_existent = state.applyFolderScan(
-        "/media/missing",
-        .failed,
-    );
+    // Out-of-bounds index returns false
+    const non_existent = state.applyFolderScan(99, .failed);
     try std.testing.expect(!non_existent);
 }
 

@@ -4,9 +4,9 @@ const manager = @import("manager.zig");
 const std = @import("std");
 const vfs = @import("vfs");
 
-const collectUnscannedDirectoryPaths = vfs.collectUnscannedDirectoryPaths;
+const collectUnscannedDirectoryTargets = vfs.collectUnscannedDirectoryTargets;
 const DirectoryEntry = vfs.DirectoryEntry;
-const freeOwnedStringSlice = vfs.freeOwnedStringSlice;
+const freeUnscannedDirectoryTargets = vfs.freeUnscannedDirectoryTargets;
 const getChildBasename = vfs.getChildBasename;
 const getParentDirBuf = vfs.getParentDirBuf;
 const scanDirectoryEntries = vfs.scanDirectoryEntries;
@@ -210,7 +210,7 @@ pub fn paletteScanWorker(args: *PaletteScanArgs) void {
         }
     }
 
-    const unscanned_paths = collectUnscannedDirectoryPaths(
+    const unscanned_targets = collectUnscannedDirectoryTargets(
         gpa,
         entries.items,
     ) catch |err| {
@@ -220,7 +220,7 @@ pub fn paletteScanWorker(args: *PaletteScanArgs) void {
         );
         return;
     };
-    defer if (unscanned_paths) |p| freeOwnedStringSlice(gpa, p);
+    defer if (unscanned_targets) |t| freeUnscannedDirectoryTargets(gpa, t);
 
     const arena_alloc = arena.allocator();
     const resolved_dir = arena_alloc.dupe(u8, curr_dir) catch |err| {
@@ -261,34 +261,26 @@ pub fn paletteScanWorker(args: *PaletteScanArgs) void {
     owns_arena = false;
     workers.wakeMainThread();
 
-    const paths = unscanned_paths orelse return;
-    for (paths) |path| {
+    const targets = unscanned_targets orelse return;
+    for (targets) |target| {
         if (cancel.isCanceled()) return;
 
-        const scan = scanFolderContents(io, path);
+        const scan = scanFolderContents(io, target.path);
 
         if (cancel.isCanceled()) return;
 
-        const path_dup = gpa.dupe(u8, path) catch |err| {
-            std.log.err(
-                "Failed to duplicate path for palette_folder_count '{s}': {}",
-                .{ path, err },
-            );
-            continue;
-        };
         workers.event_queue.push(gpa, io, .{
             .palette_folder_count = cancel.wrap(
                 events.PaletteFolderCountPayload{
-                    .path = path_dup,
+                    .entry_index = target.entry_index,
                     .scan = scan,
                 },
             ),
         }) catch |err| {
             std.log.err(
                 "Failed to push palette_folder_count event for '{s}': {}",
-                .{ path, err },
+                .{ target.path, err },
             );
-            gpa.free(path_dup);
             continue;
         };
         workers.wakeMainThread();
@@ -342,6 +334,8 @@ test "paletteScanWorker - Stage 1 dir load and Stage 2 folder counts" {
     workers.event_queue.drain(io, &batch);
 
     var dir_loaded_seen = false;
+    var sub_a_idx: ?usize = null;
+    var sub_a_counted = false;
     var count_events_seen: usize = 0;
     for (batch.items) |ev| {
         switch (ev) {
@@ -357,6 +351,11 @@ test "paletteScanWorker - Stage 1 dir load and Stage 2 folder counts" {
                     @as(usize, 2),
                     payload.entries.items.len,
                 );
+                for (payload.entries.items, 0..) |entry, idx| {
+                    if (std.mem.eql(u8, entry.getName(), "sub_a")) {
+                        sub_a_idx = idx;
+                    }
+                }
                 try std.testing.expectEqual(
                     @as(usize, 1),
                     payload.current_dir_image_count,
@@ -367,7 +366,8 @@ test "paletteScanWorker - Stage 1 dir load and Stage 2 folder counts" {
                 count_events_seen += 1;
                 try std.testing.expectEqual(@as(usize, 42), cnt.generation);
                 const payload = cnt.resolve(&current_gen).?;
-                if (std.mem.endsWith(u8, payload.path, "sub_a")) {
+                if (sub_a_idx != null and payload.entry_index == sub_a_idx.?) {
+                    sub_a_counted = true;
                     try std.testing.expectEqual(
                         @as(usize, 1),
                         payload.scan.scanned.image_count,
@@ -387,6 +387,8 @@ test "paletteScanWorker - Stage 1 dir load and Stage 2 folder counts" {
         }
     }
     try std.testing.expect(dir_loaded_seen);
+    try std.testing.expect(sub_a_idx != null);
+    try std.testing.expect(sub_a_counted);
     try std.testing.expectEqual(@as(usize, 2), count_events_seen);
 }
 

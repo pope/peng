@@ -218,9 +218,10 @@ pub const PaletteDirLoadedPayload = struct {
 };
 
 /// Payload delivering the scan status (counts, `.permission_denied`, or
-/// `.failed`) for a directory or archive item in the Command Palette.
+/// `.failed`) for a directory or archive item in the Command Palette by its
+/// stable `entry_index`.
 pub const PaletteFolderCountPayload = struct {
-    path: []const u8,
+    entry_index: usize,
     scan: EntryScanState,
 };
 
@@ -266,11 +267,9 @@ pub const BackgroundEvent = union(enum) {
             .palette_dir_loaded => |loaded| {
                 loaded.unchecked_payload.deinit();
             },
-            .palette_folder_count => |cnt| {
-                allocator.free(cnt.unchecked_payload.path);
-            },
             .exif_orientation_parsed,
             .decode_failed,
+            .palette_folder_count,
             .precache_completed,
             .ipc_command,
             => {},
