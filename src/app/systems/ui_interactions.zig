@@ -43,7 +43,6 @@ fn processEditPanelClicks(self: *AppState, input: FrameInput) !void {
                     .track_w = s.track_w,
                 },
             };
-            self.viewer.ui.overlays.edit_panel.active_slider = s.param;
 
             const spec = getSpec(s.param);
             const val = computeSliderValue(
@@ -94,7 +93,6 @@ pub fn sysProcessUiInteractions(
                 });
             } else {
                 self.viewer.drag_state = .none;
-                self.viewer.ui.overlays.edit_panel.active_slider = null;
             }
         },
         .none, .viewport, .info, .stats, .atlas => {},
@@ -136,7 +134,6 @@ test "sysProcessUiInteractions cancels slider drag when palette opens" {
     defer app_st.deinit();
 
     app_st.viewer.ui.overlays.edit_panel.visible = true;
-    app_st.viewer.ui.overlays.edit_panel.active_slider = .brightness;
     app_st.viewer.drag_state = .{
         .slider = .{
             .param = .brightness,
@@ -177,7 +174,7 @@ test "sysProcessUiInteractions cancels slider drag when palette opens" {
     try std.testing.expectEqual(state.DragState.none, app_st.viewer.drag_state);
     try std.testing.expectEqual(
         @as(?EditParam, null),
-        app_st.viewer.ui.overlays.edit_panel.active_slider,
+        app_st.viewer.drag_state.activeSliderParam(),
     );
     try std.testing.expectEqual(
         @as(usize, 0),

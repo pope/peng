@@ -66,7 +66,6 @@ pub fn sysSyncWindowVisibility(ctx: FrameContext) void {
         state.viewer.pan_controller.reset();
         state.viewer.zoom_controller.reset();
         state.viewer.drag_state = .none;
-        state.viewer.ui.overlays.edit_panel.active_slider = null;
     }
 }
 

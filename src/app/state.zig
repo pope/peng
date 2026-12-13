@@ -90,7 +90,143 @@ pub const AsyncGpuUploadSlot = union(enum) {
     }
 };
 
-/// Main Application State Architecture
+/// Pending asynchronous IPC screenshot capture request with target path and
+/// client socket stream.
+pub const ActiveScreenshot = struct {
+    path: [:0]const u8,
+    stream: std.Io.net.Stream,
+
+    /// Sends `{"ok":true}\n` via `ipc.respondOk` and frees request resources.
+    pub fn respondOk(
+        self: *ActiveScreenshot,
+        io: std.Io,
+        gpa: std.mem.Allocator,
+    ) void {
+        ipc.respondOk(io, self.stream) catch |err| {
+            std.log.warn("Screenshot response failed: {}", .{err});
+        };
+        gpa.free(self.path);
+    }
+
+    /// Sends `{"ok":false,"error":"<name>"}\n` and frees request resources.
+    pub fn respondErr(
+        self: *ActiveScreenshot,
+        io: std.Io,
+        gpa: std.mem.Allocator,
+        err: anyerror,
+    ) void {
+        self.respondErrName(io, gpa, @errorName(err));
+    }
+
+    /// Sends `{"ok":false,"error":"quit"}\n` on shutdown and frees resources.
+    pub fn respondQuit(
+        self: *ActiveScreenshot,
+        io: std.Io,
+        gpa: std.mem.Allocator,
+    ) void {
+        self.respondErrName(io, gpa, "quit");
+    }
+
+    /// Sends `{"ok":false,"error":"<err_name>"}\n` via `ipc.respondErrorName`
+    /// and frees request resources.
+    pub fn respondErrName(
+        self: *ActiveScreenshot,
+        io: std.Io,
+        gpa: std.mem.Allocator,
+        err_name: []const u8,
+    ) void {
+        ipc.respondErrorName(io, self.stream, err_name);
+        gpa.free(self.path);
+    }
+};
+
+/// IPC screenshot capture lifecycle state owned by `AppState`.
+pub const ScreenshotMode = union(enum) {
+    idle,
+    capturing: ActiveScreenshot,
+};
+
+/// Hardware GPU availability and attached pipeline state owned by `AppState`.
+pub const GpuState = union(enum) {
+    /// Headless/CPU mode with GPU uploads disabled (unit tests).
+    disabled,
+    /// GPU uploads enabled; waiting for window/GPU device attachment.
+    deferred,
+    /// Attached GPU device with optional cached RGB24 unpack compute pipeline.
+    ready: struct {
+        device: sdl.gpu.Device,
+        unpack_pipeline: ?sdl.gpu.ComputePipeline = null,
+    },
+
+    /// Returns the attached GPU device if `.ready`, otherwise `null`.
+    pub inline fn device(self: GpuState) ?sdl.gpu.Device {
+        return switch (self) {
+            .disabled, .deferred => null,
+            .ready => |r| r.device,
+        };
+    }
+
+    /// Returns `true` when GPU uploads are enabled (`.deferred` or `.ready`).
+    pub inline fn isEnabled(self: GpuState) bool {
+        return switch (self) {
+            .disabled => false,
+            .deferred, .ready => true,
+        };
+    }
+
+    /// Returns the cached RGB24 unpack compute pipeline if `.ready`.
+    pub inline fn unpackPipeline(self: GpuState) ?sdl.gpu.ComputePipeline {
+        return switch (self) {
+            .disabled, .deferred => null,
+            .ready => |r| r.unpack_pipeline,
+        };
+    }
+
+    /// Attaches a GPU device, transitioning to `.ready`.
+    pub fn attachDevice(self: *GpuState, dev: sdl.gpu.Device) void {
+        self.* = .{ .ready = .{ .device = dev } };
+    }
+
+    /// Detaches the GPU device while preserving `.deferred` vs `.disabled`.
+    pub fn detachDevice(self: *GpuState) void {
+        switch (self.*) {
+            .disabled => {},
+            .deferred, .ready => self.* = .deferred,
+        }
+    }
+
+    /// Caches the RGB24 unpack compute pipeline when `.ready`.
+    pub fn setUnpackPipeline(
+        self: *GpuState,
+        pipe: ?sdl.gpu.ComputePipeline,
+    ) void {
+        switch (self.*) {
+            .ready => |*r| r.unpack_pipeline = pipe,
+            .disabled, .deferred => {},
+        }
+    }
+};
+
+/// Resident IPC server lifecycle and idle auto-shutdown state.
+pub const ServerLifecycle = union(enum) {
+    disabled,
+    resident: struct {
+        /// Idle auto-shutdown duration in ms (`null` = disabled).
+        idle_timeout_ms: ?u64 = null,
+        /// Monotonic timestamp when hidden idle period began.
+        idle_since_ms: ?u64 = null,
+    },
+
+    /// Returns `true` when running in resident IPC server mode.
+    pub inline fn isResident(self: ServerLifecycle) bool {
+        return switch (self) {
+            .disabled => false,
+            .resident => true,
+        };
+    }
+};
+
+/// Main Top-Level Application State & Engine Container.
 ///
 /// Single-Threaded ViewerState Model:
 /// - `ViewerState` lives 100% on the main thread and contains ZERO mutexes.
@@ -99,10 +235,9 @@ pub const AsyncGpuUploadSlot = union(enum) {
 /// - Workers communicate exclusively by pushing events into `event_queue`.
 /// - The main thread consumes background events during frame updates and
 ///   updates `ViewerState` safely.
-/// Main Top-Level Application State & Engine Container.
 ///
 /// Owns the visual model (`viewer: ViewerState`), hardware contexts
-/// (`gpu_device`), memory allocators (`allocator`), async I/O (`io`), worker
+/// (`gpu_state`), memory allocators (`allocator`), async I/O (`io`), worker
 /// task pools (`workers`), texture slot caches (`cache`), and queues.
 pub const AppState = struct {
     /// Pure Visual & UI State Model
@@ -110,9 +245,7 @@ pub const AppState = struct {
 
     /// Hardware & Pipeline Resources
     display: DisplayState = .default_headless,
-    gpu_device: ?sdl.gpu.Device = null,
-    gpu_enabled: bool = true,
-    unpack_compute_pipeline: ?sdl.gpu.ComputePipeline = null,
+    gpu_state: GpuState = .deferred,
 
     /// Memory & Async I/O Context
     allocator: std.mem.Allocator,
@@ -127,10 +260,8 @@ pub const AppState = struct {
     upload_stage_result: ?f64 = null,
     upload_group: std.Io.Group = .init,
     frame_metrics: FrameMetrics = .{},
-
-    /// Resident server idle auto-shutdown configuration (0 = disabled).
-    server_idle_timeout_ms: u64 = 0,
-    server_idle_since_ms: ?u64 = null,
+    screenshot: ScreenshotMode = .idle,
+    server: ServerLifecycle = .disabled,
 
     /// Queues
     event_batch: std.ArrayList(BackgroundEvent) = .empty,
@@ -182,21 +313,21 @@ pub const AppState = struct {
         io: std.Io,
         opts: InitOptions,
     ) !void {
-        const server_mode = switch (opts.server) {
-            .disabled => false,
-            .resident => true,
+        const server: ServerLifecycle = switch (opts.server) {
+            .disabled => .disabled,
+            .resident => |r| .{
+                .resident = .{
+                    .idle_timeout_ms = if (r.idle_timeout_ms > 0)
+                        r.idle_timeout_ms
+                    else
+                        null,
+                },
+            },
         };
-        const server_idle_timeout_ms: u64 = switch (opts.server) {
-            .disabled => 0,
-            .resident => |r| r.idle_timeout_ms,
-        };
-        const gpu_device: ?sdl.gpu.Device = switch (opts.gpu) {
-            .disabled, .deferred => null,
-            .ready => |dev| dev,
-        };
-        const gpu_enabled = switch (opts.gpu) {
-            .disabled => false,
-            .deferred, .ready => true,
+        const gpu_state: GpuState = switch (opts.gpu) {
+            .disabled => .disabled,
+            .deferred => .deferred,
+            .ready => |dev| .{ .ready = .{ .device = dev } },
         };
         const display: DisplayState = switch (opts.visibility) {
             .visible => .{ .visible = .headless },
@@ -213,7 +344,6 @@ pub const AppState = struct {
                 .ui = ui_state,
                 .animations = .{},
                 .rotation_map = .empty,
-                .server_mode = server_mode,
                 .running = true,
             };
         };
@@ -221,18 +351,16 @@ pub const AppState = struct {
         self.* = .{
             .viewer = viewer,
             .display = display,
-            .gpu_device = gpu_device,
-            .gpu_enabled = gpu_enabled,
-            .unpack_compute_pipeline = null,
+            .gpu_state = gpu_state,
             .cache = .{},
             .workers = .init(opts.waker),
-            .server_idle_timeout_ms = server_idle_timeout_ms,
+            .server = server,
             .allocator = allocator,
             .io = io,
         };
         self.viewer.resetToDefaults();
         errdefer {
-            self.gpu_device = null;
+            self.gpu_state.detachDevice();
             self.deinit();
         }
         try self.ensureInitialCapacities();
@@ -256,7 +384,7 @@ pub const AppState = struct {
     ) !void {
         if (path) |p| {
             try self.openPath(p, now_ms);
-        } else if (!self.viewer.server_mode) {
+        } else if (!self.server.isResident()) {
             try workers_mod.readPipedStdin(
                 &self.workers,
                 &self.viewer.navigation.active_file_scans,
@@ -386,7 +514,7 @@ pub const AppState = struct {
             if (!entry.inflight.isIdle()) {
                 return false;
             }
-            if (self.gpu_device != null and
+            if (self.gpu_state.device() != null and
                 self.viewer.ui.overlays.debug_show_thumb and
                 !entry.resident.asset.isFailed())
             {
@@ -397,7 +525,7 @@ pub const AppState = struct {
             }
             return switch (entry.resident.asset) {
                 .none, .promoting_gpu => false,
-                .loaded_cpu => self.gpu_device == null,
+                .loaded_cpu => self.gpu_state.device() == null,
                 .loaded_gpu, .failed => true,
             };
         }
@@ -466,7 +594,7 @@ pub const AppState = struct {
         }
         return switch (entry.resident.asset) {
             .none, .promoting_gpu => true,
-            .loaded_cpu => self.gpu_device != null,
+            .loaded_cpu => self.gpu_state.device() != null,
             .loaded_gpu, .failed => false,
         };
     }
@@ -507,11 +635,12 @@ pub const AppState = struct {
             .hidden, .pinned => {},
         }
         switch (self.viewer.ui.snackbar.notification) {
-            .active => |active| {
-                if (active.timeout_ms > 0) {
-                    const rem = active.timeout_ms -| now;
+            .active => |active| switch (active.phase) {
+                .visible => |deadline_ms| {
+                    const rem = deadline_ms -| now;
                     min_rem = if (min_rem) |cur| @min(cur, rem) else rem;
-                }
+                },
+                .fading_out => {},
             },
             .none => {},
         }
@@ -564,7 +693,7 @@ pub const AppState = struct {
     }
 
     fn hasPendingAsyncWork(self: *const AppState) bool {
-        const has_gpu = self.gpu_device != null;
+        const has_gpu = self.gpu_state.device() != null;
         const has_unpopulated_cache = blk: {
             if (self.viewer.navigation.getVisibleCount() <= 1) {
                 break :blk false;
@@ -591,8 +720,11 @@ pub const AppState = struct {
     /// idle timeout, the window is hidden, and no workers, thumbnail writers,
     /// or IPC requests are in flight.
     pub fn isServerIdle(self: *const AppState) bool {
-        return self.viewer.server_mode and
-            self.server_idle_timeout_ms > 0 and
+        const res = switch (self.server) {
+            .disabled => return false,
+            .resident => |r| r,
+        };
+        return res.idle_timeout_ms != null and
             self.display.isHidden() and
             !self.workers.isBusy() and
             self.workers.active_thumb_writers.load(.acquire) == 0 and
@@ -606,34 +738,42 @@ pub const AppState = struct {
     /// `null` if auto-shutdown is disabled or the server is currently active.
     pub fn serverIdleRemainingMs(self: *const AppState, now_ms: u64) ?u64 {
         if (!self.isServerIdle()) return null;
-        const since = self.server_idle_since_ms orelse
-            return self.server_idle_timeout_ms;
+        const res = switch (self.server) {
+            .disabled => return null,
+            .resident => |r| r,
+        };
+        const timeout_ms = res.idle_timeout_ms orelse return null;
+        const since = res.idle_since_ms orelse return timeout_ms;
         const elapsed = now_ms -| since;
-        return self.server_idle_timeout_ms -| elapsed;
+        return timeout_ms -| elapsed;
     }
 
-    /// Arms or disarms `server_idle_since_ms` as the server transitions
-    /// between active and hidden-idle states, stopping the main loop once
-    /// continuous hidden inactivity reaches `server_idle_timeout_ms`.
+    /// Arms or disarms `server.resident.idle_since_ms` as the server
+    /// transitions between active and hidden-idle states, stopping the main
+    /// loop once continuous hidden inactivity reaches `idle_timeout_ms`.
     pub fn updateServerIdleShutdown(
         self: *AppState,
         now_ms: u64,
         had_activity: bool,
     ) void {
-        if (!self.viewer.server_mode or self.server_idle_timeout_ms == 0) {
-            self.server_idle_since_ms = null;
+        const res = switch (self.server) {
+            .disabled => return,
+            .resident => |*r| r,
+        };
+        const timeout_ms = res.idle_timeout_ms orelse {
+            res.idle_since_ms = null;
             return;
-        }
+        };
         if (!self.isServerIdle()) {
-            self.server_idle_since_ms = null;
+            res.idle_since_ms = null;
             return;
         }
-        if (had_activity or self.server_idle_since_ms == null) {
-            self.server_idle_since_ms = now_ms;
+        if (had_activity or res.idle_since_ms == null) {
+            res.idle_since_ms = now_ms;
             return;
         }
-        const since = self.server_idle_since_ms.?;
-        if (now_ms -| since >= self.server_idle_timeout_ms) {
+        const since = res.idle_since_ms.?;
+        if (now_ms -| since >= timeout_ms) {
             std.log.info("Server idle timeout reached; shutting down.", .{});
             self.viewer.running = false;
         }
@@ -661,7 +801,11 @@ pub const AppState = struct {
         switch (self.display) {
             .hidden => {
                 if (self.serverIdleRemainingMs(now_ticks)) |rem_ms| {
-                    if (rem_ms == 0 or self.server_idle_since_ms == null) {
+                    const unarmed = switch (self.server) {
+                        .disabled => true,
+                        .resident => |r| r.idle_since_ms == null,
+                    };
+                    if (rem_ms == 0 or unarmed) {
                         return .poll;
                     }
                     const clamped: i32 = @intCast(@min(
@@ -675,21 +819,21 @@ pub const AppState = struct {
             .visible => {},
         }
         if (self.display.isSuspended()) {
-            const has_gpu = self.gpu_device != null;
+            const has_gpu = self.gpu_state.device() != null;
             const has_pending_work = self.isCurrentSlideLoading() or
                 self.cache.hasPendingCpuUploads(has_gpu) or
                 self.pending_gpu_upload.isActive() or
                 self.viewer.navigation.isLoadingFiles() or
                 self.workers.isBusy() or
                 (self.pending_wait_load_streams.items.len > 0) or
-                (self.viewer.ui.screenshot_mode == .capturing);
+                (self.screenshot == .capturing);
             return if (has_pending_work)
                 .{ .wait_timeout_ms = 8 }
             else
                 .wait_indefinite;
         }
         const visual_motion = self.hasVisualMotion(cur_win_w, cur_win_h);
-        const swapchain_paced = self.gpu_device != null and
+        const swapchain_paced = self.gpu_state.device() != null and
             self.display.visibleWindow() != null;
         if (visual_motion and swapchain_paced) {
             return .poll;
@@ -713,7 +857,7 @@ pub const AppState = struct {
         switch (self.pending_gpu_upload) {
             .idle => {},
             .copying => |pending| {
-                if (self.gpu_device) |dev| {
+                if (self.gpu_state.device()) |dev| {
                     gpu.cancelAsyncUpload(dev, pending.prepared);
                 }
                 if (pending.thumb_write) |tw| {
@@ -746,7 +890,7 @@ pub const AppState = struct {
         self.cancelPendingGpuUpload();
         self.workers.deinit(self.allocator, self.io);
 
-        if (self.gpu_device) |dev| {
+        if (self.gpu_state.device()) |dev| {
             self.upload_staging.deinit(dev);
 
             switch (self.display.backend()) {
@@ -759,6 +903,13 @@ pub const AppState = struct {
             self.cache.deinit(self.allocator, null);
         }
 
+        switch (self.screenshot) {
+            .idle => {},
+            .capturing => |*s| {
+                s.respondQuit(self.io, self.allocator);
+                self.screenshot = .idle;
+            },
+        }
         for (self.pending_ipc_commands.items) |cmd_data| {
             cmd_data.client_stream.close(self.io);
             self.allocator.free(cmd_data.command);
@@ -768,7 +919,7 @@ pub const AppState = struct {
             stream.close(self.io);
         }
         self.abortPendingWaitLoadStreams("ShuttingDown");
-        self.viewer.deinit(self.allocator, self.io);
+        self.viewer.deinit(self.allocator);
         self.display.deinit(self.allocator);
         self.pending_ipc_commands.deinit(self.allocator);
         self.pending_selection_streams.deinit(self.allocator);
@@ -989,8 +1140,7 @@ pub const AppState = struct {
     /// Releases all GPU textures and resets status across all cache slots.
     pub fn clearCache(self: *AppState) void {
         self.cancelPendingGpuUpload();
-        const dev_opt = self.gpu_device;
-        self.cache.clear(dev_opt);
+        self.cache.clear(self.gpu_state.device());
     }
 
     /// Synchronizes viewport rotation angle with active user rotation override,
@@ -1014,7 +1164,7 @@ pub const AppState = struct {
     /// Completes a pending IPC screenshot capture request after frame
     /// rendering, sending reply to client.
     pub fn handleScreenshotPostRender(self: *AppState, render_err: ?anyerror) void {
-        switch (self.viewer.ui.screenshot_mode) {
+        switch (self.screenshot) {
             .idle => {},
             .capturing => |*s| {
                 if (render_err) |err| {
@@ -1022,7 +1172,7 @@ pub const AppState = struct {
                 } else {
                     s.respondOk(self.io, self.allocator);
                 }
-                self.viewer.ui.screenshot_mode = .idle;
+                self.screenshot = .idle;
             },
         }
     }
@@ -1092,11 +1242,11 @@ pub const AppState = struct {
     /// directory playlist while preserving the warm GPU device, compiled
     /// shaders, and picks/rejects selections.
     pub fn hideWindow(self: *AppState) void {
-        switch (self.viewer.ui.screenshot_mode) {
+        switch (self.screenshot) {
             .idle => {},
             .capturing => |*s| {
                 s.respondErrName(self.io, self.allocator, "WindowHidden");
-                self.viewer.ui.screenshot_mode = .idle;
+                self.screenshot = .idle;
             },
         }
         self.abortPendingWaitLoadStreams("WindowHidden");
@@ -1116,7 +1266,7 @@ pub const AppState = struct {
             self.cache.slots.shrinkAndFree(self.allocator, 0);
         }
         self.cancelPendingGpuUpload();
-        if (self.gpu_device) |dev| {
+        if (self.gpu_state.device()) |dev| {
             self.upload_staging.deinit(dev);
         }
         self.clearRotationMap();
@@ -1423,7 +1573,7 @@ pub const AppState = struct {
             }
         }
 
-        const has_gpu_device = (self.gpu_device != null) or self.gpu_enabled;
+        const has_gpu_device = self.gpu_state.isEnabled();
         args.* = workers_mod.DecodeArgs{
             .workers = &self.workers,
             .allocator = self.allocator,
@@ -2529,7 +2679,7 @@ test "AppState.computeFrameWaitStrategy paces motion and sleeps slideshow" {
         setup.window.destroy();
     }
 
-    state.gpu_device = setup.gpu_device;
+    state.gpu_state.attachDevice(setup.gpu_device);
     state.display = .{
         .visible = .{
             .windowed = .{
@@ -2538,7 +2688,7 @@ test "AppState.computeFrameWaitStrategy paces motion and sleeps slideshow" {
         },
     };
     defer {
-        state.gpu_device = null;
+        state.gpu_state = .disabled;
         state.display = .default_headless;
     }
 
@@ -2569,17 +2719,16 @@ test "AppState server idle auto-shutdown waits and exits when expired" {
     var state = try AppState.initHeadless(allocator, io);
     defer state.deinit();
 
-    state.viewer.server_mode = true;
+    state.server = .{ .resident = .{ .idle_timeout_ms = 300_000 } };
     state.display = .{ .hidden = .headless };
-    state.server_idle_timeout_ms = 300_000;
 
     // 0. Unarmed hidden idle server polls once immediately so
-    //    updateServerIdleShutdown arms server_idle_since_ms before sleeping.
+    //    updateServerIdleShutdown arms idle_since_ms before sleeping.
     try std.testing.expectEqual(
         input.EventWaitStrategy.poll,
         state.computeFrameWaitStrategy(0.0, 0.0, false, false, 1_000),
     );
-    state.server_idle_since_ms = 1_000;
+    state.server.resident.idle_since_ms = 1_000;
 
     // 1. Hidden idle server computes exact remaining wait timeout
     try std.testing.expectEqual(
@@ -2587,12 +2736,12 @@ test "AppState server idle auto-shutdown waits and exits when expired" {
         state.computeFrameWaitStrategy(0.0, 0.0, false, false, 2_000),
     );
 
-    // 2. Activity refreshes server_idle_since_ms and keeps running
+    // 2. Activity refreshes idle_since_ms and keeps running
     state.updateServerIdleShutdown(250_000, true);
     try std.testing.expect(state.viewer.running);
     try std.testing.expectEqual(
         @as(?u64, 250_000),
-        state.server_idle_since_ms,
+        state.server.resident.idle_since_ms,
     );
 
     // 3. Visible window disarms idle timer; hiding after a long open session
@@ -2600,14 +2749,17 @@ test "AppState server idle auto-shutdown waits and exits when expired" {
     state.display = .{ .visible = .headless };
     state.updateServerIdleShutdown(900_000, false);
     try std.testing.expect(state.viewer.running);
-    try std.testing.expectEqual(@as(?u64, null), state.server_idle_since_ms);
+    try std.testing.expectEqual(
+        @as(?u64, null),
+        state.server.resident.idle_since_ms,
+    );
 
     state.display = .{ .hidden = .headless };
     state.updateServerIdleShutdown(1_500_000, false);
     try std.testing.expect(state.viewer.running);
     try std.testing.expectEqual(
         @as(?u64, 1_500_000),
-        state.server_idle_since_ms,
+        state.server.resident.idle_since_ms,
     );
 
     // 4. Active thumbnail writer keeps server non-idle
@@ -2615,7 +2767,10 @@ test "AppState server idle auto-shutdown waits and exits when expired" {
     try std.testing.expect(!state.isServerIdle());
     state.updateServerIdleShutdown(1_900_000, false);
     try std.testing.expect(state.viewer.running);
-    try std.testing.expectEqual(@as(?u64, null), state.server_idle_since_ms);
+    try std.testing.expectEqual(
+        @as(?u64, null),
+        state.server.resident.idle_since_ms,
+    );
     state.workers.active_thumb_writers.store(0, .release);
 
     // 5. Hidden past timeout stops running cleanly
@@ -2671,16 +2826,16 @@ test "AppState.initInPlace applies defaults and is OOM-safe" {
             defer state.deinit();
 
             try std.testing.expect(state.display.isHidden());
-            try std.testing.expect(!state.gpu_enabled);
-            try std.testing.expect(state.gpu_device == null);
+            try std.testing.expect(!state.gpu_state.isEnabled());
+            try std.testing.expect(state.gpu_state.device() == null);
             try std.testing.expectEqual(
                 intents.ZoomPreset.crop,
                 state.viewer.viewport.fit_mode,
             );
-            try std.testing.expect(state.viewer.server_mode);
+            try std.testing.expect(state.server.isResident());
             try std.testing.expectEqual(
-                @as(u64, 5_000),
-                state.server_idle_timeout_ms,
+                @as(?u64, 5_000),
+                state.server.resident.idle_timeout_ms,
             );
             try std.testing.expect(!state.viewer.defaults.stack_raw_jpeg);
         }

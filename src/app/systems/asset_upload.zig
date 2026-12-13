@@ -45,7 +45,7 @@ pub fn sysProcessAssetUploads(ctx: FrameContext) void {
     const state = ctx.state;
     state.updateCurrentRotation();
     const did_upload = prepareCacheTextures(state, ctx.now_ms);
-    if (state.gpu_device) |gpu_dev| {
+    if (state.gpu_state.device()) |gpu_dev| {
         const is_idle = !did_upload and
             !state.pending_gpu_upload.isActive() and
             !state.cache.hasPendingCpuUploads(true) and
@@ -167,7 +167,7 @@ fn prepareCacheTextures(state: *AppState, now_ms: u64) bool {
                         switch (thumb.*) {
                             .staged_cpu => thumb.unloadSuperseded(false),
                             .loaded => |loaded| {
-                                if (state.gpu_device) |gpu_dev| {
+                                if (state.gpu_state.device()) |gpu_dev| {
                                     gpu_dev.releaseTexture(loaded.texture);
                                 }
                                 thumb.* = .{ .unloaded = loaded.info };
@@ -186,7 +186,7 @@ fn prepareCacheTextures(state: *AppState, now_ms: u64) bool {
         }
     }
 
-    const gpu_dev = state.gpu_device orelse return false;
+    const gpu_dev = state.gpu_state.device() orelse return false;
     var did_upload = false;
 
     switch (state.pending_gpu_upload) {
@@ -244,7 +244,7 @@ fn prepareCacheTextures(state: *AppState, now_ms: u64) bool {
             &state.cache,
             &state.upload_staging,
             gpu_dev,
-            state.unpack_compute_pipeline,
+            state.gpu_state.unpackPipeline(),
             state.viewer.ui.overlays.debug_show_thumb,
             cur_key,
         )) {
@@ -280,7 +280,7 @@ fn prepareCacheTextures(state: *AppState, now_ms: u64) bool {
             },
         };
         const is_transition_active = switch (state.viewer.image_transition) {
-            .active => true,
+            .pending_upload, .dissolving => true,
             .none => false,
         };
         if (takeStagedCpuAsset(cur_entry, now_ms)) |asset| {
@@ -370,7 +370,7 @@ fn prepareCacheTextures(state: *AppState, now_ms: u64) bool {
             state.io,
             gpu_dev,
             surface_ownership,
-            state.unpack_compute_pipeline,
+            state.gpu_state.unpackPipeline(),
             &state.upload_staging,
         )) |started| {
             if (target.prefer_sync) {
@@ -578,7 +578,7 @@ fn checkLoadedGpuCrossfade(
     };
     const is_dissolve_none = switch (state.viewer.image_transition) {
         .none => true,
-        .active => false,
+        .pending_upload, .dissolving => false,
     };
     const can_crossfade = thumb_loaded and
         !state.viewer.ui.overlays.debug_show_thumb and
@@ -594,17 +594,16 @@ fn checkLoadedGpuCrossfade(
         );
     }
     switch (state.viewer.image_transition) {
-        .none => {},
-        .active => {
-            if (state.viewer.animations.get(.image_crossfade) < 0.001) {
-                state.viewer.animations.startFrom(
-                    .image_crossfade,
-                    0.0,
-                    1.0,
-                    state_pkg.DURATION_IMAGE_DISSOLVE_MS,
-                    .ease_in_out_cubic,
-                );
-            }
+        .none, .dissolving => {},
+        .pending_upload => |t| {
+            state.viewer.image_transition = .{ .dissolving = t };
+            state.viewer.animations.startFrom(
+                .image_crossfade,
+                0.0,
+                1.0,
+                state_pkg.DURATION_IMAGE_DISSOLVE_MS,
+                .ease_in_out_cubic,
+            );
         },
     }
 }
@@ -712,7 +711,7 @@ test "prepareCacheTextures - uploads loaded_cpu without double free" {
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);
-    state.gpu_device = dev;
+    state.gpu_state.attachDevice(dev);
     defer state.deinit();
 
     _ = try state.viewer.navigation.appendEntry(allocator, .{
@@ -923,7 +922,7 @@ test "prepareCacheTextures - uploads staged_cpu and paces pending uploads" {
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);
-    state.gpu_device = dev;
+    state.gpu_state.attachDevice(dev);
     defer state.deinit();
 
     const dir_alloc = state.viewer.navigation.directory_arena.allocator();
@@ -1110,7 +1109,7 @@ test "sysProcessAssetUploads - stamps and decays oversized staging buffer" {
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);
-    state.gpu_device = dev;
+    state.gpu_state.attachDevice(dev);
     defer state.deinit();
 
     _ = try state.viewer.navigation.appendEntry(allocator, .{
@@ -1343,7 +1342,7 @@ test "toggle_pair_stream on loaded_cpu survives GPU upload and failure" {
         };
         state.viewer.navigation.current_index = 1;
         state.viewer.image_transition = .{
-            .active = .{ .prev_index = 0, .prev_rotation = 0.0 },
+            .pending_upload = .{ .prev_index = 0, .prev_rotation = 0.0 },
         };
         const asset1 = takeStagedCpuAsset(state.cache.get(key1).?, 2510).?;
         defer asset1.cpu.surface.destroy();
@@ -1358,8 +1357,8 @@ test "toggle_pair_stream on loaded_cpu survives GPU upload and failure" {
         }
         try std.testing.expect(entry1.resident.thumbnail.isStagedCpu());
         switch (state.viewer.image_transition) {
-            .active => {},
-            .none => return error.TestExpectedActiveTransition,
+            .pending_upload => {},
+            .none, .dissolving => return error.TestExpectedActiveTransition,
         }
         switch (entry1.inflight) {
             .queued_decode => |q| {
@@ -1394,7 +1393,9 @@ test "toggle_pair_stream on loaded_cpu survives GPU upload and failure" {
         }
         switch (state.viewer.image_transition) {
             .none => {},
-            .active => return error.TestExpectedNoneTransition,
+            .pending_upload, .dissolving => {
+                return error.TestExpectedNoneTransition;
+            },
         }
         try std.testing.expect(!state.isCurrentSlideLoading());
         try std.testing.expect(state.isWaitLoadReady());
@@ -1412,7 +1413,7 @@ test "toggle_pair_stream on loaded_cpu survives GPU upload and failure" {
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);
-    state.gpu_device = dev;
+    state.gpu_state.attachDevice(dev);
     defer state.deinit();
 
     const dir_alloc = state.viewer.navigation.directory_arena.allocator();
@@ -1679,7 +1680,7 @@ test "neighbor loaded_cpu with decoding ticket preserves ticket on upload" {
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);
-    state.gpu_device = dev;
+    state.gpu_state.attachDevice(dev);
     defer state.deinit();
 
     const dir_alloc = state.viewer.navigation.directory_arena.allocator();
@@ -1793,7 +1794,7 @@ test "async GPU upload stages on worker thread and completes cleanly" {
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);
-    state.gpu_device = dev;
+    state.gpu_state.attachDevice(dev);
     defer state.deinit();
 
     _ = try state.viewer.navigation.appendEntry(allocator, .{
@@ -1888,7 +1889,7 @@ test "async GPU upload stages on worker thread and completes cleanly" {
     });
     state.viewer.navigation.current_index = 2;
     state.viewer.image_transition = .{
-        .active = .{
+        .pending_upload = .{
             .prev_index = 0,
             .prev_rotation = 0.0,
         },

@@ -191,25 +191,10 @@ pub const TitleDisplay = union(enum) {
 pub const EDIT_PANEL_WIDTH: f32 = 280.0;
 pub const EDIT_PANEL_PADDING: f32 = 16.0;
 
-/// Side panel state managing visibility and active slider interactions
-/// for image adjustments.
+/// Side panel state managing visibility and width for image adjustments.
 pub const EditPanelState = struct {
     visible: bool = false,
-    active_slider: ?EditParam = null,
     width: f32 = EDIT_PANEL_WIDTH,
-
-    /// Toggles edit panel visibility, clearing active slider interaction on
-    /// close.
-    pub fn toggle(self: *EditPanelState) void {
-        self.visible = !self.visible;
-        if (!self.visible) self.active_slider = null;
-    }
-
-    /// Explicitly closes the edit panel.
-    pub fn close(self: *EditPanelState) void {
-        self.visible = false;
-        self.active_slider = null;
-    }
 };
 
 /// Floating HUD panel state managing visibility and user-dragged 2D offset
@@ -392,13 +377,16 @@ pub const ActiveImageTransition = struct {
 /// Navigation image transition lifecycle state tracking crossfade source.
 pub const ImageTransition = union(enum) {
     none,
-    active: ActiveImageTransition,
+    /// Outgoing slide frozen while waiting for incoming image's GPU upload.
+    pending_upload: ActiveImageTransition,
+    /// Actively dissolving from outgoing slide to uploaded incoming slide.
+    dissolving: ActiveImageTransition,
 
     /// Safely retrieves previous index if transition is active.
     pub inline fn getPrevIndex(self: ImageTransition) ?usize {
         return switch (self) {
             .none => null,
-            .active => |a| a.prev_index,
+            .pending_upload, .dissolving => |t| t.prev_index,
         };
     }
 };
@@ -492,87 +480,6 @@ pub const ScrollCadence = union(enum) {
     }
 };
 
-/// Pending asynchronous screenshot request with target destination path and
-/// IPC stream.
-pub const ActiveScreenshot = struct {
-    path: [:0]const u8,
-    stream: std.Io.net.Stream,
-
-    /// Writes a JSON success confirmation (`{"ok":true}\n`) back to the client
-    /// IPC stream and frees request resources.
-    pub fn respondOk(
-        self: *ActiveScreenshot,
-        io: std.Io,
-        gpa: std.mem.Allocator,
-    ) void {
-        var write_buf: [128]u8 = undefined;
-        var writer = self.stream.writer(io, &write_buf);
-        std.json.Stringify.value(
-            .{ .ok = true },
-            .{},
-            &writer.interface,
-        ) catch |werr| {
-            std.log.warn("Screenshot response failed: {}", .{werr});
-        };
-        writer.interface.writeByte('\n') catch |werr| {
-            std.log.warn("Screenshot newline write failed: {}", .{werr});
-        };
-        writer.interface.flush() catch |ferr| {
-            std.log.warn("Screenshot response flush failed: {}", .{ferr});
-        };
-        self.stream.close(io);
-        gpa.free(self.path);
-    }
-
-    /// Writes a JSON error response (`{"ok":false,"error":"<name>"}\n`) back to
-    /// the client IPC stream and frees request resources.
-    pub fn respondErr(
-        self: *ActiveScreenshot,
-        io: std.Io,
-        gpa: std.mem.Allocator,
-        err: anyerror,
-    ) void {
-        self.respondErrName(io, gpa, @errorName(err));
-    }
-
-    /// Sends an emergency `{"ok":false,"error":"quit"}\n` response to the
-    /// client IPC stream when exiting unexpectedly.
-    pub fn respondQuit(
-        self: *ActiveScreenshot,
-        io: std.Io,
-        gpa: std.mem.Allocator,
-    ) void {
-        self.respondErrName(io, gpa, "quit");
-    }
-
-    /// Writes a JSON error response (`{"ok":false,"error":"<err_name>"}\n`) to
-    /// the client IPC stream and frees request resources.
-    pub fn respondErrName(
-        self: *ActiveScreenshot,
-        io: std.Io,
-        gpa: std.mem.Allocator,
-        err_name: []const u8,
-    ) void {
-        var write_buf: [160]u8 = undefined;
-        var writer = self.stream.writer(io, &write_buf);
-        std.json.Stringify.value(
-            .{ .ok = false, .@"error" = err_name },
-            .{},
-            &writer.interface,
-        ) catch |werr| {
-            std.log.warn("Screenshot error response failed: {}", .{werr});
-        };
-        writer.interface.writeByte('\n') catch |werr| {
-            std.log.warn("Screenshot error newline write failed: {}", .{werr});
-        };
-        writer.interface.flush() catch |ferr| {
-            std.log.warn("Screenshot response flush failed: {}", .{ferr});
-        };
-        self.stream.close(io);
-        gpa.free(self.path);
-    }
-};
-
 /// Represents current active mouse drag interaction state across the viewer UI.
 pub const DragState = union(enum) {
     none,
@@ -597,6 +504,14 @@ pub const DragState = union(enum) {
         track_x: f32,
         track_w: f32,
     },
+
+    /// Returns the actively dragged edit parameter slider, if any.
+    pub inline fn activeSliderParam(self: DragState) ?EditParam {
+        return switch (self) {
+            .slider => |s| s.param,
+            .none, .viewport, .info, .stats, .atlas => null,
+        };
+    }
 };
 
 /// Visibility modes, floating panel positions, and rendering flags for HUD
@@ -757,9 +672,17 @@ test "ImageTransition getPrevIndex and variants" {
     var trans: ImageTransition = .none;
     try std.testing.expectEqual(@as(?usize, null), trans.getPrevIndex());
 
-    trans = .{ .active = .{ .prev_index = 42, .prev_rotation = 180.0 } };
+    trans = .{
+        .pending_upload = .{ .prev_index = 42, .prev_rotation = 180.0 },
+    };
     try std.testing.expectEqual(@as(?usize, 42), trans.getPrevIndex());
-    try std.testing.expectEqual(@as(f32, 180.0), trans.active.prev_rotation);
+    try std.testing.expectEqual(
+        @as(f32, 180.0),
+        trans.pending_upload.prev_rotation,
+    );
+
+    trans = .{ .dissolving = .{ .prev_index = 7, .prev_rotation = 90.0 } };
+    try std.testing.expectEqual(@as(?usize, 7), trans.getPrevIndex());
 
     trans = .none;
     try std.testing.expectEqual(@as(?usize, null), trans.getPrevIndex());

@@ -379,9 +379,10 @@ const AppGraphicsAndState = struct {
                 .resources = res,
             },
         };
-        self.state.gpu_device = dev;
-        self.state.unpack_compute_pipeline =
-            self.backend.gpu_ready.resources.unpack_compute_pipeline.get();
+        self.state.gpu_state.attachDevice(dev);
+        self.state.gpu_state.setUnpackPipeline(
+            self.backend.gpu_ready.resources.unpack_compute_pipeline.get(),
+        );
         self.measure_data = .{
             .measurer = self.backend.gpu_ready.resources.fontMeasurer(),
         };
@@ -638,9 +639,10 @@ const AppGraphicsAndState = struct {
                 .resources = res,
             },
         };
-        self.state.gpu_device = dev;
-        self.state.unpack_compute_pipeline =
-            self.backend.gpu_ready.resources.unpack_compute_pipeline.get();
+        self.state.gpu_state.attachDevice(dev);
+        self.state.gpu_state.setUnpackPipeline(
+            self.backend.gpu_ready.resources.unpack_compute_pipeline.get(),
+        );
         self.measure_data = .{
             .measurer = self.backend.gpu_ready.resources.fontMeasurer(),
         };
@@ -661,7 +663,7 @@ fn handleFallbackHotReloadEvent(
     switch (event.type) {
         sdl.event_type.quit => state.viewer.running = false,
         sdl.event_type.window_close_requested => {
-            if (state.viewer.server_mode) {
+            if (state.server.isResident()) {
                 state.hideWindow();
             } else {
                 state.viewer.running = false;

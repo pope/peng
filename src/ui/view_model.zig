@@ -1,4 +1,5 @@
 const cache = @import("cache");
+const intents = @import("intents");
 const palette_pkg = @import("palette");
 const state = @import("state");
 const triage = @import("triage");
@@ -7,6 +8,7 @@ const vfs = @import("vfs");
 const AnimationChannel = state.AnimationChannel;
 const CacheEntry = cache.CacheEntry;
 const Classification = triage.Classification;
+const EditParam = intents.EditParam;
 const MediaEntry = vfs.MediaEntry;
 const MediaItemSlice = state.MediaItemSlice;
 const OverlayState = state.OverlayState;
@@ -47,6 +49,7 @@ pub const UiViewModel = struct {
     slideshow: SlideshowMode = .inactive,
     manga_mode: bool = false,
     overlays: OverlayState,
+    active_slider: ?EditParam = null,
     window_title: []const u8 = "Peng Image Viewer",
     viewport: ViewportParams,
     palette: *const PaletteState,

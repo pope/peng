@@ -380,11 +380,19 @@ pub fn findRule(intent: AppIntent) ?SnackbarRule {
     }
 }
 
+/// Lifecycle phase of an active snackbar notification.
+pub const SnackbarPhase = union(enum) {
+    /// Visible until monotonic deadline `deadline_ms`.
+    visible: u64,
+    /// Auto-hide deadline elapsed; fading out to 0.0 before clearing.
+    fading_out,
+};
+
 /// Notification payload stored in the active variant of `SnackbarNotification`.
 pub const ActiveNotification = struct {
     message_buf: [MAX_SNACKBAR_LEN]u8 = @splat(0),
     message_len: u8 = 0,
-    timeout_ms: u64 = 0,
+    phase: SnackbarPhase,
 };
 
 /// Tagged union representing either no active notification or an in-flight
@@ -403,7 +411,9 @@ pub const SnackbarState = struct {
 
     /// Sets both message text and auto-hide deadline in a single call.
     pub fn show(self: *SnackbarState, text: []const u8, timeout_ms: u64) void {
-        var active = ActiveNotification{ .timeout_ms = timeout_ms };
+        var active = ActiveNotification{
+            .phase = .{ .visible = timeout_ms },
+        };
         const copy_len = @min(text.len, MAX_SNACKBAR_LEN);
         @memcpy(active.message_buf[0..copy_len], text[0..copy_len]);
         active.message_len = @intCast(copy_len);
@@ -418,11 +428,15 @@ pub const SnackbarState = struct {
         };
     }
 
-    /// Returns the active auto-hide deadline timestamp, or 0 if none active.
+    /// Returns the active auto-hide deadline timestamp, or 0 if none active or
+    /// already fading out.
     pub fn getTimeoutMs(self: *const SnackbarState) u64 {
         return switch (self.notification) {
             .none => 0,
-            .active => |a| a.timeout_ms,
+            .active => |a| switch (a.phase) {
+                .visible => |ms| ms,
+                .fading_out => 0,
+            },
         };
     }
 

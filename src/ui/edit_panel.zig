@@ -379,7 +379,7 @@ pub fn renderEditPanel(
     defer list.popScissor() catch {};
 
     var cur_y = scroll_rect.y + interaction.edit_scroll_y;
-    const active_sl = ui_model.overlays.edit_panel.active_slider;
+    const active_sl = ui_model.active_slider;
 
     inline for (
         std.enums.values(intents.EditDomain),

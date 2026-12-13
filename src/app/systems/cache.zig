@@ -79,7 +79,7 @@ fn checkDebugThumbReload(
     now: u64,
 ) void {
     if (!state.viewer.ui.overlays.debug_show_thumb) return;
-    if (state.gpu_device == null and !state.gpu_enabled) return;
+    if (!state.gpu_state.isEnabled()) return;
 
     const entry_val = state.cache.getEntry(key) orelse return;
     if (!entry_val.inflight.isIdle()) return;
@@ -124,7 +124,7 @@ pub fn sysUpdateCache(ctx: FrameContext) !void {
         state.cache.current_image_cache_hit = false;
         return;
     };
-    const dev_opt = state.gpu_device;
+    const dev_opt = state.gpu_state.device();
 
     state.cache.enforceVramBudget(
         dev_opt,
@@ -193,7 +193,7 @@ pub fn sysUpdateCache(ctx: FrameContext) !void {
         if (state.cache.getEntry(cur_key)) |cur_entry| {
             break :blk switch (cur_entry.resident.asset) {
                 .loaded_gpu, .promoting_gpu, .failed => true,
-                .loaded_cpu => state.gpu_device == null,
+                .loaded_cpu => dev_opt == null,
                 .none => false,
             };
         }
@@ -491,7 +491,7 @@ test "sysUpdateCache - retains loaded entries outside prefetch window until budg
 
     // Now enforce a small VRAM budget (less than slot 6's 500MB)
     state.cache.enforceVramBudget(
-        state.gpu_device,
+        state.gpu_state.device(),
         &state.viewer.navigation,
         state.viewer.navigation.getVisibleNeighbors(),
         null,
@@ -1395,7 +1395,7 @@ test "sysUpdateCache - debug_show_thumb reloads unloaded thumb asynchronously" {
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
     defer state.deinit();
-    state.gpu_enabled = true;
+    state.gpu_state = .deferred;
 
     const fixture_path = "testfiles/images/000_0_1024x682.jpg";
     var real_jpg = try std.Io.Dir.openFile(

@@ -356,8 +356,8 @@ fn handleExifThumbnailEvent(
     }
 
     const entry = state.cache.get(key) orelse return false;
-    if (state.gpu_enabled or state.gpu_device != null) {
-        entry.resident.thumbnail.deinit(state.gpu_device);
+    if (state.gpu_state.isEnabled()) {
+        entry.resident.thumbnail.deinit(state.gpu_state.device());
         entry.resident.thumbnail = .{
             .staged_cpu = .{
                 .surface = thumb_data.surface,
@@ -1446,13 +1446,15 @@ test "drainWorkerEvents - decode_failed clears current image_transition" {
             .decoding = .{ .ticket = ticket1 },
         },
     });
-    state.viewer.image_transition = .{ .active = .{
-        .prev_index = 0,
-        .prev_rotation = 0.0,
-        .prev_zoom = 1.0,
-        .prev_pan_x = 0.0,
-        .prev_pan_y = 0.0,
-    } };
+    state.viewer.image_transition = .{
+        .pending_upload = .{
+            .prev_index = 0,
+            .prev_rotation = 0.0,
+            .prev_zoom = 1.0,
+            .prev_pan_x = 0.0,
+            .prev_pan_y = 0.0,
+        },
+    };
     state.viewer.animations.setImmediate(.image_crossfade, 0.0);
 
     try state.workers.event_queue.push(allocator, io, .{
@@ -1807,7 +1809,7 @@ test "drainWorkerEvents - stages staged_cpu and cancels on image_decoded" {
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
     defer state.deinit();
-    state.gpu_enabled = true;
+    state.gpu_state = .deferred;
 
     const id0 = MediaId.fromU32(1);
     const ticket0 = state.cache.allocJob().?;
@@ -1886,7 +1888,7 @@ test "drainWorkerEvents - neighbor thumb_decoded then decode_failed" {
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
     defer state.deinit();
-    state.gpu_enabled = true;
+    state.gpu_state = .deferred;
 
     const dir_alloc = state.viewer.navigation.directory_arena.allocator();
     _ = try state.viewer.navigation.appendEntry(allocator, .{
@@ -1972,7 +1974,7 @@ test "drainWorkerEvents - thumb_only thumb_decoded queues decode" {
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
     defer state.deinit();
-    state.gpu_enabled = true;
+    state.gpu_state = .deferred;
 
     const id0 = MediaId.fromU32(1);
     const ticket0 = state.cache.allocJob().?;

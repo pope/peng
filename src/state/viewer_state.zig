@@ -83,7 +83,6 @@ pub const ViewerState = struct {
     touch_tracker: TouchTracker = .{},
     last_win_dims: LogicalDims = .{},
 
-    server_mode: bool = false,
     running: bool = true,
 
     /// Resets all viewport, adjustment, filter, overlay, snackbar, animation,
@@ -153,10 +152,9 @@ pub const ViewerState = struct {
     pub fn deinit(
         self: *ViewerState,
         allocator: std.mem.Allocator,
-        io: std.Io,
     ) void {
         self.navigation.deinit(allocator);
-        self.ui.deinit(io, allocator);
+        self.ui.deinit(allocator);
         self.clearRotationMap(allocator);
         self.rotation_map.deinit(allocator);
     }
@@ -211,10 +209,9 @@ pub const ViewerState = struct {
 
 test "ViewerState.resetToDefaults restores configured startup defaults" {
     const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
 
     var viewer = try ViewerState.initHeadless(allocator);
-    defer viewer.deinit(allocator, io);
+    defer viewer.deinit(allocator);
 
     viewer.defaults = .{
         .default_scale = .shrink,

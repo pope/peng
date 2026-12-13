@@ -82,8 +82,7 @@ pub fn updateFrame(
     const was_hidden = app_state.display.isHidden();
     if (!was_hidden and !app_state.display.isSuspended()) {
         const is_slider_active =
-            (app_state.viewer.drag_state == .slider) or
-            (app_state.viewer.ui.overlays.edit_panel.active_slider != null);
+            app_state.viewer.drag_state.activeSliderParam() != null;
 
         app_state.viewer.ui.interaction.syncFrameInput(
             input,
@@ -112,10 +111,8 @@ pub fn updateFrame(
     );
 
     // Phase 3: Render Phase
-    if (app_state.gpu_device == null or resources_opt == null) {
-        if (parsed_headless or
-            app_state.viewer.ui.screenshot_mode == .capturing)
-        {
+    if (app_state.gpu_state.device() == null or resources_opt == null) {
+        if (parsed_headless or app_state.screenshot == .capturing) {
             app_state.handleScreenshotPostRender(error.GpuNotInitialized);
             return error.GpuNotInitialized;
         }
@@ -136,7 +133,7 @@ pub fn updateFrame(
                 app_state.allocator,
             );
             if (!was_hidden or released_ui) {
-                if (app_state.gpu_device) |dev| {
+                if (app_state.gpu_state.device()) |dev| {
                     dev.reclaimMemory();
                 }
                 sdl.reclaimProcessHeap();
@@ -145,9 +142,7 @@ pub fn updateFrame(
         },
         .visible => {},
     }
-    if (app_state.display.isSuspended() and
-        app_state.viewer.ui.screenshot_mode == .idle)
-    {
+    if (app_state.display.isSuspended() and app_state.screenshot == .idle) {
         return;
     }
 
@@ -156,7 +151,7 @@ pub fn updateFrame(
     const ui_model = buildUiViewModel(app_state, resources, input.now_ms);
 
     // Draw / Render
-    const capture_filename = switch (app_state.viewer.ui.screenshot_mode) {
+    const capture_filename = switch (app_state.screenshot) {
         .idle => null,
         .capturing => |s| s.path,
     };
@@ -221,8 +216,9 @@ pub fn updateFrame(
     if (resources.frame_index == 1 and
         resources.unpack_compute_pipeline == .uninitialized)
     {
-        app_state.unpack_compute_pipeline =
-            resources.ensureUnpackComputePipeline();
+        app_state.gpu_state.setUnpackPipeline(
+            resources.ensureUnpackComputePipeline(),
+        );
     }
 }
 
@@ -538,7 +534,7 @@ fn buildUiViewModel(
         if (dissolve_progress < 0.999 and !cur_failed) {
             switch (app_state.viewer.image_transition) {
                 .none => {},
-                .active => |t| {
+                .pending_upload, .dissolving => |t| {
                     if (app_state.getTransitionPrevEntry()) |prev| {
                         if (prev.resident.asset.hasGpuTexture()) {
                             break :blk .{ .image_dissolve = .{
@@ -566,7 +562,7 @@ fn buildUiViewModel(
         };
         const is_dissolve_none = switch (app_state.viewer.image_transition) {
             .none => true,
-            .active => false,
+            .pending_upload, .dissolving => false,
         };
         if (entry.resident.asset.hasGpuTexture() and
             thumb_loaded and
@@ -590,6 +586,7 @@ fn buildUiViewModel(
         .slideshow = app_state.viewer.navigation.slideshow,
         .manga_mode = app_state.viewer.navigation.manga_mode,
         .overlays = overlays.*,
+        .active_slider = app_state.viewer.drag_state.activeSliderParam(),
         .window_title = blk: {
             if (nav.getCurrentImageEntry()) |media| {
                 break :blk media.getBasename();

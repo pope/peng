@@ -42,17 +42,18 @@ pub fn sysUpdateAnimations(ctx: FrameContext) void {
 
     // Check if transient snackbar auto-hide timeout has expired
     switch (state.viewer.ui.snackbar.notification) {
-        .active => |*active| {
-            if (active.timeout_ms > 0) {
-                if (now >= active.timeout_ms) {
-                    active.timeout_ms = 0;
+        .active => |*active| switch (active.phase) {
+            .visible => |deadline_ms| {
+                if (now >= deadline_ms) {
+                    active.phase = .fading_out;
                     anim.startSpring(
                         .snackbar,
                         0.0,
                         state_pkg.SPRING_OMEGA_SNACKBAR,
                     );
                 }
-            }
+            },
+            .fading_out => {},
         },
         .none => {},
     }
@@ -60,10 +61,9 @@ pub fn sysUpdateAnimations(ctx: FrameContext) void {
     // Clear snackbar message buffer once fade-out has completely settled
     if (!anim.isActive(.snackbar) and anim.get(.snackbar) <= 0.001) {
         switch (state.viewer.ui.snackbar.notification) {
-            .active => |active| {
-                if (active.timeout_ms == 0) {
-                    state.viewer.ui.snackbar.clear();
-                }
+            .active => |active| switch (active.phase) {
+                .fading_out => state.viewer.ui.snackbar.clear(),
+                .visible => {},
             },
             .none => {},
         }
@@ -81,12 +81,14 @@ pub fn sysUpdateAnimations(ctx: FrameContext) void {
         .closed, .open => {},
     }
 
-    // If image crossfade has settled to 1.0 (or is no longer active),
-    // release protected outgoing slide
-    if (state.viewer.image_transition != .none) {
-        if (!anim.isActive(.image_crossfade) and anim.get(.image_crossfade) >= 0.999) {
-            state.viewer.image_transition = .none;
-        }
+    // If image crossfade has settled, release protected outgoing slide.
+    switch (state.viewer.image_transition) {
+        .none, .pending_upload => {},
+        .dissolving => {
+            if (!anim.isActive(.image_crossfade)) {
+                state.viewer.image_transition = .none;
+            }
+        },
     }
 }
 
@@ -389,7 +391,9 @@ test "sysUpdateAnimations image_crossfade settling clears image_transition" {
     var state = try AppState.initHeadless(allocator, io);
     defer state.deinit();
 
-    state.viewer.image_transition = .{ .active = .{ .prev_index = 3, .prev_rotation = 90.0 } };
+    state.viewer.image_transition = .{
+        .dissolving = .{ .prev_index = 3, .prev_rotation = 90.0 },
+    };
     state.viewer.animations.startFrom(
         .image_crossfade,
         0.0,

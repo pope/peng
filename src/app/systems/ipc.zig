@@ -5,7 +5,6 @@ const context = @import("context.zig");
 const intents = @import("intents");
 const intents_system = @import("intents.zig");
 const ipc = @import("ipc");
-const state_pkg = @import("state");
 const std = @import("std");
 const workers_mod = @import("../workers/root.zig");
 
@@ -192,7 +191,7 @@ fn handleScreenshotCommand(
         );
         return;
     }
-    if (state.viewer.ui.screenshot_mode == .capturing) {
+    if (state.screenshot == .capturing) {
         ipc.respondErrorName(state.io, cmd_data.client_stream, "Busy");
         return;
     }
@@ -204,8 +203,8 @@ fn handleScreenshotCommand(
         );
         return;
     };
-    state.viewer.ui.screenshot_mode = .{
-        .capturing = state_pkg.ActiveScreenshot{
+    state.screenshot = .{
+        .capturing = app_state.ActiveScreenshot{
             .path = dup_path,
             .stream = cmd_data.client_stream,
         },
@@ -396,7 +395,7 @@ fn handleIntentCommand(
     };
     switch (parsed) {
         .open => will_be_hidden.* = false,
-        .close => if (state.viewer.server_mode) {
+        .close => if (state.server.isResident()) {
             will_be_hidden.* = true;
         },
         .zoom,
@@ -704,14 +703,14 @@ test "sysExecuteIpcCommands - screenshot spaces and swapchain miss error" {
     const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
     sysExecuteIpcCommands(ctx);
 
-    try std.testing.expect(state.viewer.ui.screenshot_mode == .capturing);
+    try std.testing.expect(state.screenshot == .capturing);
     try std.testing.expectEqualStrings(
         "/tmp/dir with spaces/capture.png",
-        state.viewer.ui.screenshot_mode.capturing.path,
+        state.screenshot.capturing.path,
     );
 
     state.handleScreenshotPostRender(error.SwapchainTextureUnavailable);
-    try std.testing.expect(state.viewer.ui.screenshot_mode == .idle);
+    try std.testing.expect(state.screenshot == .idle);
 
     var read_buf: [64]u8 = undefined;
     var reader = client.reader(io, &read_buf);
@@ -958,7 +957,7 @@ test "sysExecuteIpcCommands - rejects navigation when hidden (WindowHidden)" {
     var state = try AppState.initHeadless(allocator, io);
     defer state.deinit();
 
-    state.viewer.server_mode = true;
+    state.server = .{ .resident = .{} };
     state.hideWindow();
     try std.testing.expect(state.display.isHidden());
 
@@ -1005,7 +1004,7 @@ test "sysExecuteIpcCommands - preview while hidden and bare open window" {
     var state = try AppState.initHeadless(allocator, io);
     defer state.deinit();
 
-    state.viewer.server_mode = true;
+    state.server = .{ .resident = .{} };
     state.hideWindow();
     try std.testing.expect(state.display.isHidden());
 

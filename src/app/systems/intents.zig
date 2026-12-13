@@ -445,14 +445,15 @@ fn executeIntent(
                 old_index.? != nav.current_index.?;
             if (changed_image) {
                 const old_key = self.cache.activeKey(old_id.?);
+                const has_gpu_device = self.gpu_state.device() != null;
                 const old_entry_loaded = if (self.cache.getEntry(old_key)) |e|
                     switch (e.resident.asset) {
                         .loaded_gpu, .promoting_gpu => true,
-                        .loaded_cpu, .none => self.gpu_device == null,
+                        .loaded_cpu, .none => !has_gpu_device,
                         .failed => false,
                     }
                 else
-                    self.gpu_device == null;
+                    !has_gpu_device;
                 const cur_entry = self.getCurrentEntry();
                 const target_failed = if (cur_entry) |e|
                     e.resident.asset.isFailed()
@@ -461,7 +462,7 @@ fn executeIntent(
                 const target_decoded = if (cur_entry) |e|
                     e.resident.asset.isLoaded()
                 else
-                    self.gpu_device == null;
+                    !has_gpu_device;
                 const is_animating =
                     self.viewer.animations.isActive(.image_crossfade) or
                     self.viewer.image_transition != .none;
@@ -478,20 +479,21 @@ fn executeIntent(
                         !is_animating and old_entry_loaded and target_decoded);
 
                 if (should_crossfade) {
-                    self.viewer.image_transition = .{
-                        .active = .{
-                            .prev_index = old_index.?,
-                            .prev_rotation = old_rot,
-                            .prev_zoom = old_zoom,
-                            .prev_pan_x = old_pan_x,
-                            .prev_pan_y = old_pan_y,
-                        },
+                    const transition: state.ActiveImageTransition = .{
+                        .prev_index = old_index.?,
+                        .prev_rotation = old_rot,
+                        .prev_zoom = old_zoom,
+                        .prev_pan_x = old_pan_x,
+                        .prev_pan_y = old_pan_y,
                     };
                     const is_ready = if (cur_entry) |e|
                         e.resident.asset.hasGpuTexture()
                     else
                         false;
                     if (is_ready) {
+                        self.viewer.image_transition = .{
+                            .dissolving = transition,
+                        };
                         self.viewer.animations.startFrom(
                             .image_crossfade,
                             0.0,
@@ -500,7 +502,13 @@ fn executeIntent(
                             .ease_in_out_cubic,
                         );
                     } else {
-                        self.viewer.animations.setImmediate(.image_crossfade, 0.0);
+                        self.viewer.image_transition = .{
+                            .pending_upload = transition,
+                        };
+                        self.viewer.animations.setImmediate(
+                            .image_crossfade,
+                            0.0,
+                        );
                     }
                 } else {
                     self.viewer.image_transition = .none;
@@ -610,6 +618,7 @@ fn executeIntent(
         .toggle_edit_panel => {
             const new_vis = !ui.overlays.edit_panel.visible;
             ui.overlays.edit_panel.visible = new_vis;
+            if (!new_vis) clearSliderDrag(&self.viewer);
             self.viewer.animations.startSpring(
                 .edit_panel,
                 if (new_vis) 1.0 else 0.0,
@@ -618,6 +627,7 @@ fn executeIntent(
         },
         .set_edit_panel => |val| {
             ui.overlays.edit_panel.visible = val;
+            if (!val) clearSliderDrag(&self.viewer);
             self.viewer.animations.startSpring(
                 .edit_panel,
                 if (val) 1.0 else 0.0,
@@ -628,6 +638,7 @@ fn executeIntent(
             _ = ui.overlays.dismissFloatingPanels();
             if (ui.overlays.edit_panel.visible) {
                 ui.overlays.edit_panel.visible = false;
+                clearSliderDrag(&self.viewer);
                 self.viewer.animations.startSpring(
                     .edit_panel,
                     0.0,
@@ -762,13 +773,20 @@ fn executeIntent(
         .toggle_manga_mode => nav.manga_mode = !nav.manga_mode,
         .set_manga_mode => |val| nav.manga_mode = val,
         .quit => {
-            if (self.viewer.server_mode) {
+            if (self.server.isResident()) {
                 self.hideWindow();
             } else {
                 self.viewer.running = false;
             }
         },
         .quit_server => self.viewer.running = false,
+    }
+}
+
+fn clearSliderDrag(viewer: *state.ViewerState) void {
+    switch (viewer.drag_state) {
+        .slider => viewer.drag_state = .none,
+        .none, .viewport, .info, .stats, .atlas => {},
     }
 }
 
@@ -1237,7 +1255,9 @@ test "sysExecuteIntents slideshow dissolve transitions and interval threshold" {
     try testing.expectEqual(@as(f32, 1.0), app_st.viewer.animations.get(.image_crossfade));
 
     // 3. Stop slideshow: clears previous slide and settles crossfade
-    app_st.viewer.image_transition = .{ .active = .{ .prev_index = 1, .prev_rotation = 0.0 } };
+    app_st.viewer.image_transition = .{
+        .dissolving = .{ .prev_index = 1, .prev_rotation = 0.0 },
+    };
     try app_st.pushIntent(.stop_slideshow);
     try sysExecuteIntents(.{
         .state = &app_st,
@@ -2183,7 +2203,7 @@ test "executeIntent - server_mode hides on quit and exits on quit_server" {
     var app_st = try AppState.initHeadless(allocator, io);
     defer app_st.deinit();
 
-    app_st.viewer.server_mode = true;
+    app_st.server = .{ .resident = .{} };
     app_st.viewer.defaults = .{
         .default_scale = .shrink,
         .enable_blur = false,

@@ -2677,7 +2677,9 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
         // is presented so cold-start time-to-first-pixel is never blocked.
         if (!unpack_warmed and (frame_presented or image_changed)) {
             unpack_warmed = true;
-            app_state.unpack_compute_pipeline = renderer.ensureUnpackPipeline();
+            app_state.gpu_state.setUnpackPipeline(
+                renderer.ensureUnpackPipeline(),
+            );
         }
     }
 

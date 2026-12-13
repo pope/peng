@@ -134,7 +134,6 @@ pub fn runUpdatePhase(
         app_state.viewer.image_transition = .none;
         app_state.viewer.pan_controller.reset();
         app_state.viewer.drag_state = .none;
-        app_state.viewer.ui.overlays.edit_panel.active_slider = null;
         switch (app_state.viewer.ui.palette.lifecycle) {
             .closing => app_state.viewer.ui.palette.reset(),
             .closed, .open => {},
@@ -148,9 +147,12 @@ pub fn runUpdatePhase(
         }
         switch (app_state.viewer.ui.snackbar.notification) {
             .active => |active| {
-                if (active.timeout_ms > 0 or
-                    app_state.viewer.animations.get(.snackbar) <= 0.001)
-                {
+                const should_clear = switch (active.phase) {
+                    .visible => true,
+                    .fading_out => app_state.viewer.animations.get(.snackbar) <=
+                        0.001,
+                };
+                if (should_clear) {
                     app_state.viewer.ui.snackbar.clear();
                     app_state.viewer.animations.setImmediate(.snackbar, 0.0);
                 }
