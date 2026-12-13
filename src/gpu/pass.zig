@@ -407,10 +407,7 @@ pub fn getOrRasterizeGlyph(
     const offset_x: f32 = @floatFromInt(@min(0, metrics.minx));
 
     if (metrics.maxx <= metrics.minx or metrics.maxy <= metrics.miny) {
-        const val = GlyphCacheValue{
-            .advance = advance,
-            .has_pixels = false,
-        };
+        const val = GlyphCacheValue{ .advance = advance };
         try gpu_res.text_cache.putGlyph(build_ctx.gpa_allocator, key, val);
         return val;
     }
@@ -431,10 +428,7 @@ pub fn getOrRasterizeGlyph(
     const surf_w: u32 = @intCast(@max(0, converted.w()));
     const surf_h: u32 = @intCast(@max(0, converted.h()));
     if (surf_w == 0 or surf_h == 0) {
-        const val = GlyphCacheValue{
-            .advance = advance,
-            .has_pixels = false,
-        };
+        const val = GlyphCacheValue{ .advance = advance };
         try gpu_res.text_cache.putGlyph(build_ctx.gpa_allocator, key, val);
         return val;
     }
@@ -461,10 +455,7 @@ pub fn getOrRasterizeGlyph(
         }
     }
     if (min_x > max_x or min_y > max_y) {
-        const val = GlyphCacheValue{
-            .advance = advance,
-            .has_pixels = false,
-        };
+        const val = GlyphCacheValue{ .advance = advance };
         try gpu_res.text_cache.putGlyph(build_ctx.gpa_allocator, key, val);
         return val;
     }
@@ -528,16 +519,17 @@ pub fn getOrRasterizeGlyph(
     const inner_x = pos.x + 1;
     const inner_y = pos.y + 1;
     const val = GlyphCacheValue{
-        .u1 = @as(f32, @floatFromInt(inner_x)) / atlas_f,
-        .v1 = @as(f32, @floatFromInt(inner_y)) / atlas_f,
-        .u2 = @as(f32, @floatFromInt(inner_x + tight_w)) / atlas_f,
-        .v2 = @as(f32, @floatFromInt(inner_y + tight_h)) / atlas_f,
-        .w = @floatFromInt(tight_w),
-        .h = @floatFromInt(tight_h),
-        .offset_x = offset_x + @as(f32, @floatFromInt(min_x)),
-        .offset_y = @floatFromInt(min_y),
+        .bitmap = .{
+            .u1 = @as(f32, @floatFromInt(inner_x)) / atlas_f,
+            .v1 = @as(f32, @floatFromInt(inner_y)) / atlas_f,
+            .u2 = @as(f32, @floatFromInt(inner_x + tight_w)) / atlas_f,
+            .v2 = @as(f32, @floatFromInt(inner_y + tight_h)) / atlas_f,
+            .w = @floatFromInt(tight_w),
+            .h = @floatFromInt(tight_h),
+            .offset_x = offset_x + @as(f32, @floatFromInt(min_x)),
+            .offset_y = @floatFromInt(min_y),
+        },
         .advance = advance,
-        .has_pixels = true,
     };
 
     try gpu_res.text_cache.putGlyph(build_ctx.gpa_allocator, key, val);

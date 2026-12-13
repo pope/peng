@@ -917,7 +917,7 @@ pub const DecodePayload = struct {
                 if (loc_bytes) |*lb| {
                     defer lb.deinit(args.allocator);
                     if (cancel.isCanceled()) return error.Canceled;
-                    if (sdl.Surface.loadConstMemOpt(lb.bytes)) |surf| {
+                    if (sdl.Surface.loadConstMemOpt(lb.slice())) |surf| {
                         _ = args.workers.thumb_positional_hits
                             .fetchAdd(1, .monotonic);
                         return .{

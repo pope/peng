@@ -978,7 +978,7 @@ fn encodeEmbeddedRangePng(
     if (cancel.isCanceled()) return error.Canceled;
     const res = encode_fn(
         allocator,
-        loc_bytes.bytes,
+        loc_bytes.slice(),
         tier,
         orientation,
     );
@@ -1196,7 +1196,7 @@ pub fn precacheFileThumbnail(
 
     const encoded = encode_fn(
         allocator,
-        full_bytes.bytes,
+        full_bytes.slice(),
         cfg.write_tier,
         orientation,
     ) orelse return .failed;

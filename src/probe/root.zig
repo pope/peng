@@ -980,24 +980,41 @@ pub const NoCancel = struct {
     }
 };
 
+/// Storage backing for `LocationBytes`: either a zero-copy borrow from the
+/// initial header slice or an owned heap allocation.
+pub const LocationStorage = union(enum) {
+    borrowed: []const u8,
+    owned: []u8,
+};
+
 /// Holds an extracted byte slice for a thumbnail or preview location, either
 /// borrowed from the header buffer or owned by a heap buffer.
 pub const LocationBytes = struct {
-    bytes: []const u8,
-    owned_buf: ?[]u8 = null,
+    storage: LocationStorage,
     read_time_ms: f64 = 0.0,
+
+    /// Returns the extracted byte slice regardless of storage backing.
+    pub inline fn slice(self: LocationBytes) []const u8 {
+        return switch (self.storage) {
+            .borrowed => |b| b,
+            .owned => |o| o,
+        };
+    }
 
     /// Frees heap-allocated buffer if present.
     pub fn deinit(self: *LocationBytes, allocator: std.mem.Allocator) void {
-        if (self.owned_buf) |buf| {
-            allocator.free(buf);
-            self.owned_buf = null;
+        switch (self.storage) {
+            .owned => |buf| {
+                allocator.free(buf);
+                self.storage = .{ .borrowed = &.{} };
+            },
+            .borrowed => {},
         }
     }
 
     /// Returns `true` when satisfied zero-copy from the initial header buffer.
     pub inline fn isFromHeader(self: LocationBytes) bool {
-        return self.owned_buf == null;
+        return self.storage == .borrowed;
     }
 };
 
@@ -1041,7 +1058,7 @@ pub fn readFileBytesWithHeader(
     const file_usize = std.math.cast(usize, file_size) orelse
         return error.FileTooLarge;
     if (file_usize <= header_slice.len) {
-        return .{ .bytes = header_slice[0..file_usize] };
+        return .{ .storage = .{ .borrowed = header_slice[0..file_usize] } };
     }
 
     const buf = try allocator.alloc(u8, file_usize);
@@ -1055,7 +1072,7 @@ pub fn readFileBytesWithHeader(
         header_slice.len,
     );
     if (header_slice.len + rem_n != file_usize) return error.UnexpectedEof;
-    return .{ .bytes = buf, .owned_buf = buf };
+    return .{ .storage = .{ .owned = buf } };
 }
 
 /// Reads bytes for `loc` either directly by slicing `header_slice` (if within
@@ -1072,8 +1089,8 @@ pub fn readLocationBytes(
     max_bytes: ?u32,
 ) !?LocationBytes {
     if (!loc.isValid(file_size, max_bytes)) return null;
-    if (loc.sliceInBounds(header_slice)) |slice| {
-        return LocationBytes{ .bytes = slice };
+    if (loc.sliceInBounds(header_slice)) |header_bytes| {
+        return .{ .storage = .{ .borrowed = header_bytes } };
     }
     const t_len: usize = @intCast(loc.length);
     const buf = try allocator.alloc(u8, t_len);
@@ -1093,9 +1110,8 @@ pub fn readLocationBytes(
     }
     const read_time_ms =
         @as(f64, @floatFromInt(@max(0, elapsed_ns))) / 1_000_000.0;
-    return LocationBytes{
-        .bytes = buf,
-        .owned_buf = buf,
+    return .{
+        .storage = .{ .owned = buf },
         .read_time_ms = read_time_ms,
     };
 }
@@ -1141,8 +1157,8 @@ test "readLocationBytes - in-bounds header slice vs positional read" {
         null,
     );
     try std.testing.expect(res1 != null);
-    try std.testing.expectEqualStrings("56789", res1.?.bytes);
-    try std.testing.expect(res1.?.owned_buf == null);
+    try std.testing.expectEqualStrings("56789", res1.?.slice());
+    try std.testing.expect(res1.?.isFromHeader());
     try std.testing.expectEqual(@as(f64, 0.0), res1.?.read_time_ms);
     res1.?.deinit(allocator);
 
@@ -1159,8 +1175,8 @@ test "readLocationBytes - in-bounds header slice vs positional read" {
         null,
     );
     try std.testing.expect(res2 != null);
-    try std.testing.expectEqualStrings("KLMNOP", res2.?.bytes);
-    try std.testing.expect(res2.?.owned_buf != null);
+    try std.testing.expectEqualStrings("KLMNOP", res2.?.slice());
+    try std.testing.expect(!res2.?.isFromHeader());
     res2.?.deinit(allocator);
 
     // Case 3: Invalid location returns null

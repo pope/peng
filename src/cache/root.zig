@@ -680,8 +680,16 @@ pub const MAX_DECODE_JOBS: usize = 16;
 
 /// Zero-allocation ticket binding a decode job to a pinned atomic epoch slot.
 pub const JobTicket = struct {
-    job_id: u8,
+    job_id: u4,
     epoch: u32,
+};
+
+/// Active VRAM-constrained prefetch radius bound to a specific navigation
+/// neighborhood and optional protected outgoing image index.
+pub const VramPrefetchCap = struct {
+    neighbors: VisibleNeighbors,
+    prev_index: ?usize = null,
+    max_prefetch_dist: usize = 2,
 };
 
 /// Structure-of-Arrays (SoA) associative cache managing decoded image slots,
@@ -689,9 +697,7 @@ pub const JobTicket = struct {
 pub const ImageCache = struct {
     slots: std.MultiArrayList(CacheSlot) = .empty,
     generation: std.atomic.Value(usize) = .init(0),
-    vram_capped_neighbors: ?VisibleNeighbors = null,
-    vram_capped_prev_index: ?usize = null,
-    max_prefetch_dist: usize = 2,
+    vram_cap: ?VramPrefetchCap = null,
     current_image_cache_hit: bool = false,
     /// Monotonic main-thread counter stamping every GPU texture upload
     /// (primary assets and thumbnails) to prevent pointer-reuse ABA bugs.
@@ -715,25 +721,22 @@ pub const ImageCache = struct {
     pub fn allocJob(self: *ImageCache) ?JobTicket {
         const free_mask = ~self.job_alloc_mask;
         if (free_mask == 0) return null;
-        const job_id: u8 = @truncate(@ctz(free_mask));
-        if (job_id >= MAX_DECODE_JOBS) return null;
-        self.job_alloc_mask |= (@as(u16, 1) << @as(u4, @truncate(job_id)));
+        const job_id: u4 = @intCast(@ctz(free_mask));
+        self.job_alloc_mask |= (@as(u16, 1) << job_id);
         const epoch = self.job_epochs[job_id].load(.acquire);
         return .{ .job_id = job_id, .epoch = epoch };
     }
 
     /// Releases a completed or aborted job ID back to the allocation mask,
     /// advancing its atomic epoch to prevent ABA epoch reuse.
-    pub fn releaseJob(self: *ImageCache, job_id: u8) void {
-        if (job_id < MAX_DECODE_JOBS) {
-            _ = self.job_epochs[job_id].fetchAdd(1, .release);
-            self.job_alloc_mask &= ~(@as(u16, 1) << @as(u4, @truncate(job_id)));
-        }
+    pub fn releaseJob(self: *ImageCache, job_id: u4) void {
+        _ = self.job_epochs[job_id].fetchAdd(1, .release);
+        self.job_alloc_mask &= ~(@as(u16, 1) << job_id);
     }
 
     /// Immediately signals cancellation to the worker running `job_id`
     /// by advancing its atomic epoch counter, then releasing the job slot.
-    pub fn cancelJob(self: *ImageCache, job_id: u8) void {
+    pub fn cancelJob(self: *ImageCache, job_id: u4) void {
         self.releaseJob(job_id);
     }
 
@@ -741,9 +744,9 @@ pub const ImageCache = struct {
     pub fn cancelAllJobs(self: *ImageCache) void {
         var mask = self.job_alloc_mask;
         while (mask != 0) {
-            const job_id: u8 = @truncate(@ctz(mask));
+            const job_id: u4 = @intCast(@ctz(mask));
             _ = self.job_epochs[job_id].fetchAdd(1, .release);
-            mask &= ~(@as(u16, 1) << @as(u4, @truncate(job_id)));
+            mask &= ~(@as(u16, 1) << job_id);
         }
         self.job_alloc_mask = 0;
     }
@@ -767,9 +770,7 @@ pub const ImageCache = struct {
     /// in-flight asynchronous decode tasks.
     pub fn advanceGeneration(self: *ImageCache) usize {
         self.cancelAllJobs();
-        self.vram_capped_neighbors = null;
-        self.vram_capped_prev_index = null;
-        self.max_prefetch_dist = 2;
+        self.vram_cap = null;
         self.current_image_cache_hit = false;
         return self.generation.fetchAdd(1, .release) +% 1;
     }
@@ -813,9 +814,7 @@ pub const ImageCache = struct {
             entry.deinit(gpu_device);
         }
         self.slots.clearRetainingCapacity();
-        self.vram_capped_neighbors = null;
-        self.vram_capped_prev_index = null;
-        self.max_prefetch_dist = 2;
+        self.vram_cap = null;
         self.current_image_cache_hit = false;
     }
 
@@ -940,9 +939,9 @@ pub const ImageCache = struct {
         self: *const ImageCache,
         neighbors: VisibleNeighbors,
     ) usize {
-        if (self.vram_capped_neighbors) |capped| {
-            if (std.meta.eql(capped, neighbors)) {
-                return self.max_prefetch_dist;
+        if (self.vram_cap) |cap| {
+            if (std.meta.eql(cap.neighbors, neighbors)) {
+                return cap.max_prefetch_dist;
             }
         }
         return 2;
@@ -967,12 +966,21 @@ pub const ImageCache = struct {
         total_items: usize,
         max_bytes: usize,
     ) void {
-        if (!std.meta.eql(neighbors_opt, self.vram_capped_neighbors) or
-            protected_prev_index != self.vram_capped_prev_index)
-        {
-            self.vram_capped_neighbors = neighbors_opt;
-            self.vram_capped_prev_index = protected_prev_index;
-            self.max_prefetch_dist = 2;
+        if (neighbors_opt) |neighbors| {
+            const matches = if (self.vram_cap) |cap|
+                std.meta.eql(cap.neighbors, neighbors) and
+                    cap.prev_index == protected_prev_index
+            else
+                false;
+            if (!matches) {
+                self.vram_cap = .{
+                    .neighbors = neighbors,
+                    .prev_index = protected_prev_index,
+                    .max_prefetch_dist = 2,
+                };
+            }
+        } else {
+            self.vram_cap = null;
         }
 
         var total_vram = self.getTotalVramBytes();
@@ -1024,14 +1032,18 @@ pub const ImageCache = struct {
                 total_vram -|= entryVramBytes(entries[v_i]);
                 self.removeAndDeinit(v_i, gpu_device);
             } else if (neighbor_victim) |v_i| {
-                self.max_prefetch_dist = @min(
-                    self.max_prefetch_dist,
-                    max_neighbor_dist -| 1,
-                );
+                if (self.vram_cap) |*cap| {
+                    cap.max_prefetch_dist = @min(
+                        cap.max_prefetch_dist,
+                        max_neighbor_dist -| 1,
+                    );
+                }
                 total_vram -|= entryVramBytes(entries[v_i]);
                 self.removeAndDeinit(v_i, gpu_device);
             } else {
-                self.max_prefetch_dist = 0;
+                if (self.vram_cap) |*cap| {
+                    cap.max_prefetch_dist = 0;
+                }
                 break;
             }
         }
@@ -1590,7 +1602,7 @@ test "ImageCache.setResidentAsset and setInFlight" {
         ticket20.epoch + 1,
         cache.job_epochs[ticket20.job_id].load(.acquire),
     );
-    const bit10 = @as(u16, 1) << @as(u4, @truncate(ticket10.job_id));
+    const bit10 = @as(u16, 1) << ticket10.job_id;
     try std.testing.expectEqual(bit10, cache.job_alloc_mask);
 
     // Transitioning .decoding -> .queued_decode also cancels the job ticket
@@ -1726,7 +1738,7 @@ test "ImageCache - Job ticket allocation, reuse and epoch incrementing" {
     var tickets: [MAX_DECODE_JOBS]JobTicket = undefined;
     for (0..MAX_DECODE_JOBS) |i| {
         tickets[i] = cache.allocJob().?;
-        try std.testing.expectEqual(@as(u8, @truncate(i)), tickets[i].job_id);
+        try std.testing.expectEqual(@as(u4, @intCast(i)), tickets[i].job_id);
         try std.testing.expectEqual(@as(u32, 1), tickets[i].epoch);
     }
 
@@ -1742,7 +1754,7 @@ test "ImageCache - Job ticket allocation, reuse and epoch incrementing" {
 
     // Re-allocating reuses slot 5 with incremented epoch
     const reused = cache.allocJob().?;
-    try std.testing.expectEqual(@as(u8, 5), reused.job_id);
+    try std.testing.expectEqual(@as(u4, 5), reused.job_id);
     try std.testing.expectEqual(@as(u32, 2), reused.epoch);
 
     // Release job 5 and cancel all remaining

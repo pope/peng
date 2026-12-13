@@ -531,57 +531,57 @@ fn appendSingleTextRun(
             break :blk rasterized_opt orelse continue;
         };
 
-        if (glyph.has_pixels) {
-            min_ink_y = @min(min_ink_y, glyph.offset_y);
-            max_ink_y = @max(max_ink_y, glyph.offset_y + glyph.h);
-            const gx = world_x.* + glyph.offset_x;
-            const gy = world_y + glyph.offset_y;
+        if (glyph.bitmap) |bm| {
+            min_ink_y = @min(min_ink_y, bm.offset_y);
+            max_ink_y = @max(max_ink_y, bm.offset_y + bm.h);
+            const gx = world_x.* + bm.offset_x;
+            const gy = world_y + bm.offset_y;
             const x1 = gx * inv_win_w - 1.0;
-            const x2 = (gx + glyph.w) * inv_win_w - 1.0;
+            const x2 = (gx + bm.w) * inv_win_w - 1.0;
             const y1 = 1.0 - gy * inv_win_h;
-            const y2 = 1.0 - (gy + glyph.h) * inv_win_h;
+            const y2 = 1.0 - (gy + bm.h) * inv_win_h;
 
             vertices.addManyAsArrayAssumeCapacity(6).* = .{
                 .{
                     .x = x1,
                     .y = y1,
-                    .u = glyph.u1,
-                    .v = glyph.v1,
+                    .u = bm.u1,
+                    .v = bm.v1,
                     .color = vert_color,
                 },
                 .{
                     .x = x2,
                     .y = y1,
-                    .u = glyph.u2,
-                    .v = glyph.v1,
+                    .u = bm.u2,
+                    .v = bm.v1,
                     .color = vert_color,
                 },
                 .{
                     .x = x1,
                     .y = y2,
-                    .u = glyph.u1,
-                    .v = glyph.v2,
+                    .u = bm.u1,
+                    .v = bm.v2,
                     .color = vert_color,
                 },
                 .{
                     .x = x2,
                     .y = y1,
-                    .u = glyph.u2,
-                    .v = glyph.v1,
+                    .u = bm.u2,
+                    .v = bm.v1,
                     .color = vert_color,
                 },
                 .{
                     .x = x2,
                     .y = y2,
-                    .u = glyph.u2,
-                    .v = glyph.v2,
+                    .u = bm.u2,
+                    .v = bm.v2,
                     .color = vert_color,
                 },
                 .{
                     .x = x1,
                     .y = y2,
-                    .u = glyph.u1,
-                    .v = glyph.v2,
+                    .u = bm.u1,
+                    .v = bm.v2,
                     .color = vert_color,
                 },
             };

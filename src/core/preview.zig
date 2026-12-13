@@ -115,7 +115,7 @@ fn decodeEmbeddedLocSurface(
     defer loc_bytes.deinit(allocator);
     if (cancel.isCanceled()) return error.Canceled;
     return sdl.Surface.loadConstMemScaledOpt(
-        loc_bytes.bytes,
+        loc_bytes.slice(),
         raw_max.w,
         raw_max.h,
     );
@@ -299,7 +299,7 @@ fn decodePreviewSourceSurface(
 
     if (cancel.isCanceled()) return error.Canceled;
     const surf = sdl.Surface.loadConstMemScaledOpt(
-        full_bytes.bytes,
+        full_bytes.slice(),
         raw_max.w,
         raw_max.h,
     ) orelse return error.DecodeFailed;

@@ -2076,7 +2076,7 @@ test "AppState.openPath acquires job ticket and epoch for single image" {
     try std.testing.expect(dec.ticket.job_id < cache.MAX_DECODE_JOBS);
     try std.testing.expect(dec.ticket.epoch >= 1);
 
-    const job_bit = @as(u16, 1) << @as(u4, @truncate(dec.ticket.job_id));
+    const job_bit = @as(u16, 1) << dec.ticket.job_id;
     try std.testing.expect((state.cache.job_alloc_mask & job_bit) != 0);
     try std.testing.expectEqual(
         dec.ticket.epoch,

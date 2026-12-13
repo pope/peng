@@ -225,7 +225,7 @@ pub fn decodeRawFile(
         return .handled;
     }
     defer loc_bytes.?.deinit(alloc);
-    const prev_bytes = loc_bytes.?.bytes;
+    const prev_bytes = loc_bytes.?.slice();
     const read_time_ms = header_read_time_ms + loc_bytes.?.read_time_ms;
 
     if (is_fuji and orientation == .normal) {
@@ -306,7 +306,7 @@ fn loadRawPlaceholder(
         };
         if (loc_bytes) |*lb| {
             defer lb.deinit(args.allocator);
-            if (sdl.Surface.loadConstMemOpt(lb.bytes)) |surf| {
+            if (sdl.Surface.loadConstMemOpt(lb.slice())) |surf| {
                 if (lb.isFromHeader()) {
                     _ = args.workers.thumb_header_hits.fetchAdd(1, .monotonic);
                     return .{

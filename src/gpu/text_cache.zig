@@ -89,8 +89,8 @@ pub const GlyphCacheKey = struct {
     codepoint: u32,
 };
 
-/// Cached UV coordinates and horizontal layout metrics for a rasterized glyph.
-pub const GlyphCacheValue = struct {
+/// Atlas UV rectangle and pixel offsets for a glyph with rasterized pixels.
+pub const GlyphBitmap = struct {
     u1: f32 = 0.0,
     v1: f32 = 0.0,
     u2: f32 = 0.0,
@@ -99,8 +99,13 @@ pub const GlyphCacheValue = struct {
     h: f32 = 0.0,
     offset_x: f32 = 0.0,
     offset_y: f32 = 0.0,
+};
+
+/// Cached horizontal layout metrics and optional atlas bitmap for a rasterized
+/// glyph.
+pub const GlyphCacheValue = struct {
+    bitmap: ?GlyphBitmap = null,
     advance: f32 = 0.0,
-    has_pixels: bool = false,
     cached: bool = false,
 };
 
@@ -767,21 +772,22 @@ test "TextCache.putGlyph populates ASCII page and non-ASCII map" {
         .codepoint = 'A',
     };
     try cache.putGlyph(allocator, ascii_key, .{
-        .u1 = 0.01,
-        .v1 = 0.01,
-        .u2 = 0.02,
-        .v2 = 0.03,
-        .w = 10.0,
-        .h = 18.0,
-        .offset_x = 0.0,
+        .bitmap = .{
+            .u1 = 0.01,
+            .v1 = 0.01,
+            .u2 = 0.02,
+            .v2 = 0.03,
+            .w = 10.0,
+            .h = 18.0,
+            .offset_x = 0.0,
+        },
         .advance = 11.0,
-        .has_pixels = true,
     });
     try std.testing.expect(cache.hasResources());
     try std.testing.expectEqual(@as(usize, 1), cache.page_count);
     const found = cache.getGlyph(ascii_key).?;
     try std.testing.expectEqual(@as(f32, 11.0), found.advance);
-    try std.testing.expect(found.has_pixels);
+    try std.testing.expect(found.bitmap != null);
     try std.testing.expect(found.cached);
 
     // Non-ASCII codepoint falls back to hash map
@@ -791,8 +797,8 @@ test "TextCache.putGlyph populates ASCII page and non-ASCII map" {
         .codepoint = 0x2026,
     };
     try cache.putGlyph(allocator, unicode_key, .{
+        .bitmap = .{},
         .advance = 14.0,
-        .has_pixels = true,
     });
     try std.testing.expectEqual(
         @as(f32, 14.0),
@@ -955,12 +961,8 @@ test "TextCache.resetAtlas clears ASCII pages and bumps reset_epoch" {
         .font_size = 14,
         .codepoint = 'A',
     }, .{
-        .u1 = 0.1,
-        .v1 = 0.2,
-        .u2 = 0.3,
-        .v2 = 0.4,
+        .bitmap = .{ .u1 = 0.1, .v1 = 0.2, .u2 = 0.3, .v2 = 0.4 },
         .advance = 9.0,
-        .has_pixels = true,
     });
     try std.testing.expect(page.ascii['A'].cached);
     const epoch_before = cache.reset_epoch;
@@ -979,9 +981,8 @@ test "TextCache.resetAtlas clears ASCII pages and bumps reset_epoch" {
         .font_size = 14,
         .codepoint = '.',
     }, .{
-        .h = 2.0,
+        .bitmap = .{ .h = 2.0 },
         .advance = 4.0,
-        .has_pixels = true,
     });
     const recreated = cache.findPage(0, 14).?;
     try std.testing.expectEqual(@as(f32, 0.0), recreated.line_height);
