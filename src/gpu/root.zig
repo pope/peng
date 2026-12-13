@@ -7,10 +7,13 @@
 /// 2D vertex generation, color packing, and rounded rectangle tessellation.
 pub const geometry = @import("geometry.zig");
 
+/// Lazy UI/font atlas creation, font-size pages, and glyph raster uploads.
+pub const glyph_upload = @import("glyph_upload.zig");
+
 /// SDL GPU device lifecycle, pipeline creation, and offscreen render targets.
 pub const graphics = @import("graphics.zig");
 
-/// GPU render pass execution, text glyph upload, and frame target lifecycle.
+/// GPU render pass execution and frame target submission lifecycle.
 pub const pass = @import("pass.zig");
 
 /// GPU offscreen texture readback and compute post-processing (PNG filter,
@@ -73,6 +76,7 @@ pub const cancelAsyncUpload = upload.cancelAsyncUpload;
 
 test {
     _ = geometry;
+    _ = glyph_upload;
     _ = graphics;
     _ = pass;
     _ = readback;

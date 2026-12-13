@@ -20,6 +20,7 @@ const MediaEntry = vfs.MediaEntry;
 const PairStreamTarget = vfs.PairStreamTarget;
 const RawMetadata = probe.RawMetadata;
 const sysUpdateAnimations = animation.sysUpdateAnimations;
+const ZoomPreset = intents.ZoomPreset;
 
 fn showCustomSnackbar(self: *AppState, msg: []const u8, now_ms: u64) void {
     if (!self.viewer.ui.snackbar.enabled or self.display.isHidden()) return;
@@ -209,7 +210,8 @@ fn applyZoomStep(self: *AppState, dir: state.ZoomDirection) void {
     vp.pan_y *= ratio;
 }
 
-/// Central intent dispatcher. Maps an AppIntent variant to domain state mutations.
+/// Central intent dispatcher. Maps an AppIntent variant to domain state
+/// mutations.
 fn executeIntent(
     self: *AppState,
     intent: intents.AppIntent,
@@ -242,34 +244,16 @@ fn executeIntent(
         .zoom_step_out => applyZoomStep(self, .out),
         .set_pan => |p| vp.setPan(p.x, p.y),
         .pan_by => |p| vp.panBy(p.dx, p.dy),
-        .reset_zoom => {
-            self.viewer.pan_controller.reset();
-            self.viewer.zoom_controller.reset();
-            vp.fit_mode = .full;
-            vp.reset();
-            vp.zoom_factor = state.ZoomFactor.init(self.getBaseScale());
-        },
-        .set_scale => |mode| {
-            self.viewer.pan_controller.reset();
-            self.viewer.zoom_controller.reset();
-            vp.fit_mode = mode;
-            vp.reset();
-            vp.zoom_factor = state.ZoomFactor.init(self.getBaseScale());
-        },
-        .cycle_scale_mode => {
-            self.viewer.pan_controller.reset();
-            self.viewer.zoom_controller.reset();
-            vp.fit_mode = switch (vp.fit_mode) {
-                .shrink => .full,
-                .full => .crop,
-                .crop => .none,
-                .none => .fit_width,
-                .fit_width => .fit_height,
-                .fit_height => .shrink,
-            };
-            vp.reset();
-            vp.zoom_factor = state.ZoomFactor.init(self.getBaseScale());
-        },
+        .reset_zoom => applyFitMode(self, .full),
+        .set_scale => |mode| applyFitMode(self, mode),
+        .cycle_scale_mode => applyFitMode(self, switch (vp.fit_mode) {
+            .shrink => .full,
+            .full => .crop,
+            .crop => .none,
+            .none => .fit_width,
+            .fit_width => .fit_height,
+            .fit_height => .shrink,
+        }),
         .set_filter => |mode| vp.scale_filter = mode,
         .cycle_filter => {
             vp.scale_filter = switch (vp.scale_filter) {
@@ -293,241 +277,22 @@ fn executeIntent(
                 .linear => .nearest,
             };
         },
-        .adjust => |adj| switch (adj) {
-            .set => |s| {
-                vp.edits.set(s.param, s.value);
-                vp.compare_original = false;
-            },
-            .step => |s| {
-                const spec = intents.getSpec(s.param);
-                const dir_f: f32 = @floatFromInt(@backingInt(s.direction));
-                const delta = spec.step * dir_f;
-                vp.edits.set(s.param, vp.edits.get(s.param) + delta);
-                vp.compare_original = false;
-            },
-            .batch_tone => |bt| {
-                vp.edits.set(.highlights, bt.highlights);
-                vp.edits.set(.shadows, bt.shadows);
-                vp.edits.set(.whites, bt.whites);
-                vp.edits.set(.blacks, bt.blacks);
-                vp.compare_original = false;
-            },
-            .batch_color => |bc| {
-                vp.edits.set(.temperature, bc.temperature);
-                vp.edits.set(.tint, bc.tint);
-                vp.edits.set(.vibrance, bc.vibrance);
-                vp.edits.set(.saturation, bc.saturation);
-                vp.compare_original = false;
-            },
-            .batch_presence => |bp| {
-                vp.edits.set(.clarity, bp.clarity);
-                vp.edits.set(.texture, bp.texture);
-                vp.compare_original = false;
-            },
-            .reset_param => |p| {
-                vp.edits.resetParam(p);
-                vp.compare_original = false;
-            },
-            .reset_all => {
-                vp.edits.reset();
-                vp.compare_original = false;
-            },
-            .toggle_compare => vp.toggleCompare(),
-            .set_compare => |val| {
-                if (vp.hasAdjustments()) {
-                    vp.compare_original = val;
-                } else {
-                    vp.compare_original = false;
-                }
-            },
-        },
+        .adjust => |adj| executeAdjustIntent(vp, adj),
 
-        .rotate_cw => {
-            vp.rotateCw();
-            if (vp.mode != .manual) {
-                vp.zoom_factor = state.ZoomFactor.init(self.getBaseScale());
-            }
-            if (nav.getCurrentImageEntry()) |entry| {
-                try self.putRotation(entry.getPath(), vp.rotation_angle);
-            }
-        },
-        .rotate_ccw => {
-            vp.rotateCcw();
-            if (vp.mode != .manual) {
-                vp.zoom_factor = state.ZoomFactor.init(self.getBaseScale());
-            }
-            if (nav.getCurrentImageEntry()) |entry| {
-                try self.putRotation(entry.getPath(), vp.rotation_angle);
-            }
-        },
-        .reset_rotation => {
-            if (nav.getCurrentImageEntry()) |entry| {
-                const path = entry.getPath();
-                const exif_rot = if (self.getCurrentEntry()) |e|
-                    e.metadata.orientation
-                else
-                    .normal;
-                vp.rotation_angle = exif_rot.toDegrees();
-                if (vp.mode != .manual) {
-                    vp.zoom_factor = state.ZoomFactor.init(self.getBaseScale());
-                }
-                try self.putRotation(path, vp.rotation_angle);
-            } else {
-                vp.rotation_angle = 0.0;
-                if (vp.mode != .manual) {
-                    vp.zoom_factor = state.ZoomFactor.init(self.getBaseScale());
-                }
-            }
-        },
+        .rotate_cw => try applyRotation(self, .cw),
+        .rotate_ccw => try applyRotation(self, .ccw),
+        .reset_rotation => try applyRotation(self, .reset),
 
-        .next_image, .prev_image, .first_image, .last_image, .go_to_image => {
-            const prev_cadence = nav.cadence;
-            const should_show_auto_title = ui.overlays.auto_title and
-                nav.count() > 0 and
-                prev_cadence.shouldBypassCrossfade(now_ms);
-            if (should_show_auto_title) {
-                if (!ui.overlays.title_display.isPinned()) {
-                    ui.overlays.title_display = .{
-                        .transient = .{ .timeout_ms = now_ms +| 1500 },
-                    };
-                    self.viewer.animations.startSpring(
-                        .title_overlay,
-                        1.0,
-                        state.SPRING_OMEGA_TITLE_OVERLAY,
-                    );
-                }
-            }
-            const is_slideshow = nav.isSlideshowActive();
-            const old_index = nav.current_index;
-            const old_id = nav.getCurrentMediaId();
-            const old_rot = self.viewer.viewport.rotation_angle;
-            const old_zoom = vp.zoom_factor.get();
-            const old_pan_x = vp.pan_x;
-            const old_pan_y = vp.pan_y;
-
-            self.viewer.pan_controller.reset();
-            self.viewer.zoom_controller.reset();
-            vp.reset();
-            _ = switch (intent) {
-                .next_image => if (nav.manga_mode)
-                    nav.prevIndex(now_ms)
-                else
-                    nav.nextIndex(now_ms),
-                .prev_image => if (nav.manga_mode)
-                    nav.nextIndex(now_ms)
-                else
-                    nav.prevIndex(now_ms),
-                .first_image => blk: {
-                    const res = nav.goToIndex(0, now_ms);
-                    nav.direction = .forward;
-                    break :blk res;
-                },
-                .last_image => blk: {
-                    const last_idx = if (nav.count() > 0)
-                        nav.count() - 1
-                    else
-                        0;
-                    const res = nav.goToIndex(last_idx, now_ms);
-                    nav.direction = .backward;
-                    break :blk res;
-                },
-                .go_to_image => |idx| nav.goToIndex(idx, now_ms),
-                else => unreachable,
-            };
-            self.updateCurrentRotation();
-
-            if (vp.mode != .manual) {
-                vp.zoom_factor = state.ZoomFactor.init(self.getBaseScale());
-            }
-
-            const changed_image = old_index != null and
-                nav.current_index != null and
-                old_index.? != nav.current_index.?;
-            if (changed_image) {
-                const old_key = self.cache.activeKey(old_id.?);
-                const has_gpu_device = self.gpu_state.device() != null;
-                const old_entry_loaded = if (self.cache.getEntry(old_key)) |e|
-                    switch (e.resident.asset) {
-                        .loaded_gpu, .promoting_gpu => true,
-                        .loaded_cpu, .none => !has_gpu_device,
-                        .failed => false,
-                    }
-                else
-                    !has_gpu_device;
-                const cur_entry = self.getCurrentEntry();
-                const target_failed = if (cur_entry) |e|
-                    e.resident.asset.isFailed()
-                else
-                    false;
-                const target_decoded = if (cur_entry) |e|
-                    e.resident.asset.isLoaded()
-                else
-                    !has_gpu_device;
-                const is_animating =
-                    self.viewer.animations.isActive(.image_crossfade) or
-                    self.viewer.image_transition != .none;
-                const should_crossfade = !target_failed and if (is_slideshow)
-                    switch (nav.slideshow) {
-                        .active => |s| s.interval_s >=
-                            state.MIN_SLIDESHOW_DISSOLVE_INTERVAL_S and
-                            old_entry_loaded,
-                        .inactive => false,
-                    }
-                else
-                    (nav.crossfade and
-                        !prev_cadence.shouldBypassCrossfade(now_ms) and
-                        !is_animating and old_entry_loaded and target_decoded);
-
-                if (should_crossfade) {
-                    const transition: state.ActiveImageTransition = .{
-                        .prev_index = old_index.?,
-                        .prev_rotation = old_rot,
-                        .prev_zoom = old_zoom,
-                        .prev_pan_x = old_pan_x,
-                        .prev_pan_y = old_pan_y,
-                    };
-                    const is_ready = if (cur_entry) |e|
-                        e.resident.asset.hasGpuTexture()
-                    else
-                        false;
-                    if (is_ready) {
-                        self.viewer.image_transition = .{
-                            .dissolving = transition,
-                        };
-                        self.viewer.animations.startFrom(
-                            .image_crossfade,
-                            0.0,
-                            1.0,
-                            state.DURATION_IMAGE_DISSOLVE_MS,
-                            .ease_in_out_cubic,
-                        );
-                    } else {
-                        self.viewer.image_transition = .{
-                            .pending_upload = transition,
-                        };
-                        self.viewer.animations.setImmediate(
-                            .image_crossfade,
-                            0.0,
-                        );
-                    }
-                } else {
-                    self.viewer.image_transition = .none;
-                    self.viewer.animations.setImmediate(.image_crossfade, 1.0);
-                }
-            } else {
-                self.viewer.image_transition = .none;
-                self.viewer.animations.setImmediate(.image_crossfade, 1.0);
-            }
-
-            self.viewer.animations.setImmediate(.thumb_crossfade, 1.0);
-        },
-        .refresh_directory => {
-            if (nav.getCurrentImageEntry()) |entry| {
-                try self.reloadPath(entry.getSourcePath(), now_ms);
-            } else if (nav.last_scanned_dir.items.len > 0) {
-                try self.reloadPath(nav.last_scanned_dir.items, now_ms);
-            }
-        },
+        .next_image => executeNavigationIntent(self, .next, now_ms),
+        .prev_image => executeNavigationIntent(self, .prev, now_ms),
+        .first_image => executeNavigationIntent(self, .first, now_ms),
+        .last_image => executeNavigationIntent(self, .last, now_ms),
+        .go_to_image => |idx| executeNavigationIntent(
+            self,
+            .{ .go_to = idx },
+            now_ms,
+        ),
+        .refresh_directory => try reloadCurrentDirectory(self, now_ms),
         .mark_pick => {
             const old_idx = nav.current_index;
             _ = try nav.markCurrentPick(self.allocator);
@@ -546,24 +311,7 @@ fn executeIntent(
             _ = nav.adjustIndexForVisibility();
             syncNavIndexChange(self, old_idx);
         },
-        .clear_classifications => {
-            const old_idx = nav.current_index;
-            const had_flags = nav.clearAllClassifications();
-            _ = nav.adjustIndexForVisibility();
-            syncNavIndexChange(self, old_idx);
-            const msg = if (had_flags)
-                "Cleared all picks and rejects"
-            else
-                "No classifications to clear";
-            showCustomSnackbar(self, msg, now_ms);
-            if (ui.palette.openMode()) |mode| switch (mode) {
-                .files => try self.viewer.ui.palette.rebuildFileMatches(
-                    self.allocator,
-                    self.viewer.navigation.getEntries(),
-                ),
-                .actions, .directory_navigator, .prompt => {},
-            };
-        },
+        .clear_classifications => try clearAllClassifications(self, now_ms),
         .cycle_view_mode => {
             const old_idx = nav.current_index;
             _ = nav.cycleViewMode();
@@ -574,169 +322,57 @@ fn executeIntent(
             _ = nav.setViewMode(mode);
             syncNavIndexChange(self, old_idx);
         },
-        .toggle_raw_jpeg_stacking => {
-            nav.stack_raw_jpeg = !nav.stack_raw_jpeg;
-            const msg = if (nav.stack_raw_jpeg)
-                "RAW+JPEG stacking enabled"
-            else
-                "RAW+JPEG stacking disabled";
-            showCustomSnackbar(self, msg, now_ms);
-            _ = self.cache.advanceGeneration();
-            if (nav.getCurrentImageEntry()) |entry| {
-                try self.reloadPath(entry.getSourcePath(), now_ms);
-            } else if (nav.last_scanned_dir.items.len > 0) {
-                try self.reloadPath(nav.last_scanned_dir.items, now_ms);
-            }
-        },
+        .toggle_raw_jpeg_stacking => try setRawJpegStacking(
+            self,
+            !nav.stack_raw_jpeg,
+            now_ms,
+        ),
         .set_raw_jpeg_stacking => |enable| {
             if (nav.stack_raw_jpeg != enable) {
-                nav.stack_raw_jpeg = enable;
-                const msg = if (enable)
-                    "RAW+JPEG stacking enabled"
-                else
-                    "RAW+JPEG stacking disabled";
-                showCustomSnackbar(self, msg, now_ms);
-                _ = self.cache.advanceGeneration();
-                if (nav.getCurrentImageEntry()) |entry| {
-                    try self.reloadPath(entry.getSourcePath(), now_ms);
-                } else if (nav.last_scanned_dir.items.len > 0) {
-                    try self.reloadPath(nav.last_scanned_dir.items, now_ms);
-                }
+                try setRawJpegStacking(self, enable, now_ms);
             }
         },
         .toggle_pair_stream => togglePairStream(self, now_ms),
         .precache_directory => try precacheCurrentDirectory(self, now_ms),
         .set_palette => |p| try handleSetPaletteIntent(self, p),
-        .toggle_info => ui.overlays.info_panel.visible = !ui.overlays.info_panel.visible,
+        .toggle_info => ui.overlays.info_panel.visible =
+            !ui.overlays.info_panel.visible,
         .set_info => |val| ui.overlays.info_panel.visible = val,
-        .toggle_stats => ui.overlays.stats_panel.visible = !ui.overlays.stats_panel.visible,
+        .toggle_stats => ui.overlays.stats_panel.visible =
+            !ui.overlays.stats_panel.visible,
         .set_stats => |val| ui.overlays.stats_panel.visible = val,
         .toggle_atlas => {
             ui.overlays.atlas_panel.visible = !ui.overlays.atlas_panel.visible;
         },
         .set_atlas => |val| ui.overlays.atlas_panel.visible = val,
-        .toggle_edit_panel => {
-            const new_vis = !ui.overlays.edit_panel.visible;
-            ui.overlays.edit_panel.visible = new_vis;
-            if (!new_vis) clearSliderDrag(&self.viewer);
-            self.viewer.animations.startSpring(
-                .edit_panel,
-                if (new_vis) 1.0 else 0.0,
-                state.SPRING_OMEGA_EDIT_PANEL,
-            );
-        },
-        .set_edit_panel => |val| {
-            ui.overlays.edit_panel.visible = val;
-            if (!val) clearSliderDrag(&self.viewer);
-            self.viewer.animations.startSpring(
-                .edit_panel,
-                if (val) 1.0 else 0.0,
-                state.SPRING_OMEGA_EDIT_PANEL,
-            );
-        },
+        .toggle_edit_panel => setEditPanelVisible(
+            self,
+            !ui.overlays.edit_panel.visible,
+        ),
+        .set_edit_panel => |val| setEditPanelVisible(self, val),
         .dismiss_overlays => {
             _ = ui.overlays.dismissFloatingPanels();
             if (ui.overlays.edit_panel.visible) {
-                ui.overlays.edit_panel.visible = false;
-                clearSliderDrag(&self.viewer);
-                self.viewer.animations.startSpring(
-                    .edit_panel,
-                    0.0,
-                    state.SPRING_OMEGA_EDIT_PANEL,
-                );
+                setEditPanelVisible(self, false);
             }
         },
-        .toggle_title => {
-            const new_pinned = !ui.overlays.title_display.isPinned();
-            ui.overlays.title_display = if (new_pinned) .pinned else .hidden;
-            self.viewer.animations.startSpring(
-                .title_overlay,
-                if (new_pinned) 1.0 else 0.0,
-                state.SPRING_OMEGA_TITLE_OVERLAY,
-            );
-        },
-        .set_title => |val| {
-            ui.overlays.title_display = if (val) .pinned else .hidden;
-            self.viewer.animations.startSpring(
-                .title_overlay,
-                if (val) 1.0 else 0.0,
-                state.SPRING_OMEGA_TITLE_OVERLAY,
-            );
-        },
-        .toggle_snackbar => {
-            ui.snackbar.enabled = !ui.snackbar.enabled;
-            if (!ui.snackbar.enabled) {
-                ui.snackbar.clear();
-                self.viewer.animations.startSpring(
-                    .snackbar,
-                    0.0,
-                    state.SPRING_OMEGA_SNACKBAR,
-                );
-            }
-        },
-        .set_snackbar => |val| {
-            ui.snackbar.enabled = val;
-            if (!val) {
-                ui.snackbar.clear();
-                self.viewer.animations.startSpring(
-                    .snackbar,
-                    0.0,
-                    state.SPRING_OMEGA_SNACKBAR,
-                );
-            }
-        },
+        .toggle_title => setTitlePinned(
+            self,
+            !ui.overlays.title_display.isPinned(),
+        ),
+        .set_title => |val| setTitlePinned(self, val),
+        .toggle_snackbar => setSnackbarEnabled(self, !ui.snackbar.enabled),
+        .set_snackbar => |val| setSnackbarEnabled(self, val),
         .toggle_blur => ui.overlays.enable_blur = !ui.overlays.enable_blur,
         .set_blur => |val| ui.overlays.enable_blur = val,
-        .toggle_fullscreen => {
-            switch (self.display.backendPtr().*) {
-                .headless => {},
-                .windowed => |*win| {
-                    win.is_fullscreen = !win.is_fullscreen;
-                    win.handle.setFullscreen(win.is_fullscreen) catch |err| {
-                        std.log.err("setFullscreen failed: {}", .{err});
-                    };
-                },
-            }
-        },
-        .set_fullscreen => |val| {
-            switch (self.display.backendPtr().*) {
-                .headless => {},
-                .windowed => |*win| {
-                    win.is_fullscreen = val;
-                    win.handle.setFullscreen(val) catch |err| {
-                        std.log.err("setFullscreen failed: {}", .{err});
-                    };
-                },
-            }
-        },
-        .toggle_windowless => {
-            switch (self.display.backendPtr().*) {
-                .headless => {},
-                .windowed => |*win| {
-                    win.is_borderless = !win.is_borderless;
-                    if (!win.handle.setBordered(!win.is_borderless)) {
-                        std.log.err("SDL_SetWindowBordered failed: {s}", .{sdl.getError()});
-                    }
-                },
-            }
-        },
-        .set_windowless => |val| {
-            switch (self.display.backendPtr().*) {
-                .headless => {},
-                .windowed => |*win| {
-                    win.is_borderless = val;
-                    if (!win.handle.setBordered(!win.is_borderless)) {
-                        std.log.err("SDL_SetWindowBordered failed: {s}", .{sdl.getError()});
-                    }
-                },
-            }
-        },
+        .toggle_fullscreen => applyFullscreen(self, null),
+        .set_fullscreen => |val| applyFullscreen(self, val),
+        .toggle_windowless => applyWindowless(self, null),
+        .set_windowless => |val| applyWindowless(self, val),
         .toggle_debug_thumb => {
             ui.overlays.debug_show_thumb = !ui.overlays.debug_show_thumb;
         },
-        .set_debug_thumb => |val| {
-            ui.overlays.debug_show_thumb = val;
-        },
+        .set_debug_thumb => |val| ui.overlays.debug_show_thumb = val,
         .start_slideshow => {
             try self.openPalette(.{ .prompt = .slideshow_interval });
         },
@@ -780,6 +416,367 @@ fn executeIntent(
             }
         },
         .quit_server => self.viewer.running = false,
+    }
+}
+
+fn applyFitMode(self: *AppState, mode: ZoomPreset) void {
+    const vp = &self.viewer.viewport;
+    self.viewer.pan_controller.reset();
+    self.viewer.zoom_controller.reset();
+    vp.fit_mode = mode;
+    vp.reset();
+    vp.zoom_factor = state.ZoomFactor.init(self.getBaseScale());
+}
+
+fn executeAdjustIntent(
+    vp: *state.ViewportParams,
+    adj: intents.AdjustIntent,
+) void {
+    switch (adj) {
+        .set => |s| {
+            vp.edits.set(s.param, s.value);
+            vp.compare_original = false;
+        },
+        .step => |s| {
+            const spec = intents.getSpec(s.param);
+            const dir_f: f32 = @floatFromInt(@backingInt(s.direction));
+            const delta = spec.step * dir_f;
+            vp.edits.set(s.param, vp.edits.get(s.param) + delta);
+            vp.compare_original = false;
+        },
+        .batch_tone => |bt| {
+            vp.edits.set(.highlights, bt.highlights);
+            vp.edits.set(.shadows, bt.shadows);
+            vp.edits.set(.whites, bt.whites);
+            vp.edits.set(.blacks, bt.blacks);
+            vp.compare_original = false;
+        },
+        .batch_color => |bc| {
+            vp.edits.set(.temperature, bc.temperature);
+            vp.edits.set(.tint, bc.tint);
+            vp.edits.set(.vibrance, bc.vibrance);
+            vp.edits.set(.saturation, bc.saturation);
+            vp.compare_original = false;
+        },
+        .batch_presence => |bp| {
+            vp.edits.set(.clarity, bp.clarity);
+            vp.edits.set(.texture, bp.texture);
+            vp.compare_original = false;
+        },
+        .reset_param => |p| {
+            vp.edits.resetParam(p);
+            vp.compare_original = false;
+        },
+        .reset_all => {
+            vp.edits.reset();
+            vp.compare_original = false;
+        },
+        .toggle_compare => vp.toggleCompare(),
+        .set_compare => |val| {
+            if (vp.hasAdjustments()) {
+                vp.compare_original = val;
+            } else {
+                vp.compare_original = false;
+            }
+        },
+    }
+}
+
+const RotationAction = enum { cw, ccw, reset };
+
+fn applyRotation(self: *AppState, action: RotationAction) !void {
+    const vp = &self.viewer.viewport;
+    const nav = &self.viewer.navigation;
+
+    switch (action) {
+        .cw => vp.rotateCw(),
+        .ccw => vp.rotateCcw(),
+        .reset => {
+            if (nav.getCurrentImageEntry() != null) {
+                const exif_rot = if (self.getCurrentEntry()) |e|
+                    e.metadata.orientation
+                else
+                    .normal;
+                vp.rotation_angle = exif_rot.toDegrees();
+            } else {
+                vp.rotation_angle = 0.0;
+            }
+        },
+    }
+
+    if (vp.mode != .manual) {
+        vp.zoom_factor = state.ZoomFactor.init(self.getBaseScale());
+    }
+    if (nav.getCurrentImageEntry()) |entry| {
+        try self.putRotation(entry.getPath(), vp.rotation_angle);
+    }
+}
+
+const NavStep = union(enum) {
+    next,
+    prev,
+    first,
+    last,
+    go_to: usize,
+};
+
+fn executeNavigationIntent(
+    self: *AppState,
+    step: NavStep,
+    now_ms: u64,
+) void {
+    const vp = &self.viewer.viewport;
+    const nav = &self.viewer.navigation;
+    const ui = &self.viewer.ui;
+
+    const prev_cadence = nav.cadence;
+    const should_show_auto_title = ui.overlays.auto_title and
+        nav.count() > 0 and
+        prev_cadence.shouldBypassCrossfade(now_ms);
+    if (should_show_auto_title and !ui.overlays.title_display.isPinned()) {
+        ui.overlays.title_display = .{
+            .transient = .{ .timeout_ms = now_ms +| 1500 },
+        };
+        self.viewer.animations.startSpring(
+            .title_overlay,
+            1.0,
+            state.SPRING_OMEGA_TITLE_OVERLAY,
+        );
+    }
+
+    const is_slideshow = nav.isSlideshowActive();
+    const old_index = nav.current_index;
+    const old_id = nav.getCurrentMediaId();
+    const old_rot = vp.rotation_angle;
+    const old_zoom = vp.zoom_factor.get();
+    const old_pan_x = vp.pan_x;
+    const old_pan_y = vp.pan_y;
+
+    self.viewer.pan_controller.reset();
+    self.viewer.zoom_controller.reset();
+    vp.reset();
+    _ = switch (step) {
+        .next => if (nav.manga_mode)
+            nav.prevIndex(now_ms)
+        else
+            nav.nextIndex(now_ms),
+        .prev => if (nav.manga_mode)
+            nav.nextIndex(now_ms)
+        else
+            nav.prevIndex(now_ms),
+        .first => blk: {
+            const res = nav.goToIndex(0, now_ms);
+            nav.direction = .forward;
+            break :blk res;
+        },
+        .last => blk: {
+            const last_idx = if (nav.count() > 0) nav.count() - 1 else 0;
+            const res = nav.goToIndex(last_idx, now_ms);
+            nav.direction = .backward;
+            break :blk res;
+        },
+        .go_to => |idx| nav.goToIndex(idx, now_ms),
+    };
+    self.updateCurrentRotation();
+
+    if (vp.mode != .manual) {
+        vp.zoom_factor = state.ZoomFactor.init(self.getBaseScale());
+    }
+
+    const changed_image = old_index != null and
+        nav.current_index != null and
+        old_index.? != nav.current_index.?;
+    if (changed_image) {
+        updateImageCrossfade(
+            self,
+            .{
+                .prev_index = old_index.?,
+                .prev_rotation = old_rot,
+                .prev_zoom = old_zoom,
+                .prev_pan_x = old_pan_x,
+                .prev_pan_y = old_pan_y,
+            },
+            old_id.?,
+            is_slideshow,
+            prev_cadence,
+            now_ms,
+        );
+    } else {
+        self.viewer.image_transition = .none;
+        self.viewer.animations.setImmediate(.image_crossfade, 1.0);
+    }
+
+    self.viewer.animations.setImmediate(.thumb_crossfade, 1.0);
+}
+
+fn updateImageCrossfade(
+    self: *AppState,
+    transition: state.ActiveImageTransition,
+    old_id: vfs.MediaId,
+    is_slideshow: bool,
+    prev_cadence: state.ScrollCadence,
+    now_ms: u64,
+) void {
+    const nav = &self.viewer.navigation;
+    const old_key = self.cache.activeKey(old_id);
+    const has_gpu_device = self.gpu_state.device() != null;
+    const old_entry_loaded = if (self.cache.getEntry(old_key)) |e|
+        switch (e.resident.asset) {
+            .loaded_gpu, .promoting_gpu => true,
+            .loaded_cpu, .none => !has_gpu_device,
+            .failed => false,
+        }
+    else
+        !has_gpu_device;
+
+    const cur_entry = self.getCurrentEntry();
+    const target_failed = if (cur_entry) |e|
+        e.resident.asset.isFailed()
+    else
+        false;
+    const target_decoded = if (cur_entry) |e|
+        e.resident.asset.isLoaded()
+    else
+        !has_gpu_device;
+    const is_animating =
+        self.viewer.animations.isActive(.image_crossfade) or
+        self.viewer.image_transition != .none;
+
+    const should_crossfade = !target_failed and if (is_slideshow)
+        switch (nav.slideshow) {
+            .active => |s| s.interval_s >=
+                state.MIN_SLIDESHOW_DISSOLVE_INTERVAL_S and
+                old_entry_loaded,
+            .inactive => false,
+        }
+    else
+        (nav.crossfade and
+            !prev_cadence.shouldBypassCrossfade(now_ms) and
+            !is_animating and old_entry_loaded and target_decoded);
+
+    if (!should_crossfade) {
+        self.viewer.image_transition = .none;
+        self.viewer.animations.setImmediate(.image_crossfade, 1.0);
+        return;
+    }
+
+    const is_ready = if (cur_entry) |e|
+        e.resident.asset.hasGpuTexture()
+    else
+        false;
+    if (is_ready) {
+        self.viewer.image_transition = .{ .dissolving = transition };
+        self.viewer.animations.startFrom(
+            .image_crossfade,
+            0.0,
+            1.0,
+            state.DURATION_IMAGE_DISSOLVE_MS,
+            .ease_in_out_cubic,
+        );
+    } else {
+        self.viewer.image_transition = .{ .pending_upload = transition };
+        self.viewer.animations.setImmediate(.image_crossfade, 0.0);
+    }
+}
+
+fn reloadCurrentDirectory(self: *AppState, now_ms: u64) !void {
+    const nav = &self.viewer.navigation;
+    if (nav.getCurrentImageEntry()) |entry| {
+        try self.reloadPath(entry.getSourcePath(), now_ms);
+    } else if (nav.last_scanned_dir.items.len > 0) {
+        try self.reloadPath(nav.last_scanned_dir.items, now_ms);
+    }
+}
+
+fn setRawJpegStacking(self: *AppState, enable: bool, now_ms: u64) !void {
+    self.viewer.navigation.stack_raw_jpeg = enable;
+    const msg = if (enable)
+        "RAW+JPEG stacking enabled"
+    else
+        "RAW+JPEG stacking disabled";
+    showCustomSnackbar(self, msg, now_ms);
+    _ = self.cache.advanceGeneration();
+    try reloadCurrentDirectory(self, now_ms);
+}
+
+fn clearAllClassifications(self: *AppState, now_ms: u64) !void {
+    const nav = &self.viewer.navigation;
+    const ui = &self.viewer.ui;
+    const old_idx = nav.current_index;
+    const had_flags = nav.clearAllClassifications();
+    _ = nav.adjustIndexForVisibility();
+    syncNavIndexChange(self, old_idx);
+    const msg = if (had_flags)
+        "Cleared all picks and rejects"
+    else
+        "No classifications to clear";
+    showCustomSnackbar(self, msg, now_ms);
+    if (ui.palette.openMode()) |mode| switch (mode) {
+        .files => try self.viewer.ui.palette.rebuildFileMatches(
+            self.allocator,
+            self.viewer.navigation.getEntries(),
+        ),
+        .actions, .directory_navigator, .prompt => {},
+    };
+}
+
+fn setEditPanelVisible(self: *AppState, visible: bool) void {
+    self.viewer.ui.overlays.edit_panel.visible = visible;
+    if (!visible) clearSliderDrag(&self.viewer);
+    self.viewer.animations.startSpring(
+        .edit_panel,
+        if (visible) 1.0 else 0.0,
+        state.SPRING_OMEGA_EDIT_PANEL,
+    );
+}
+
+fn setTitlePinned(self: *AppState, pinned: bool) void {
+    self.viewer.ui.overlays.title_display = if (pinned) .pinned else .hidden;
+    self.viewer.animations.startSpring(
+        .title_overlay,
+        if (pinned) 1.0 else 0.0,
+        state.SPRING_OMEGA_TITLE_OVERLAY,
+    );
+}
+
+fn setSnackbarEnabled(self: *AppState, enabled: bool) void {
+    self.viewer.ui.snackbar.enabled = enabled;
+    if (!enabled) {
+        self.viewer.ui.snackbar.clear();
+        self.viewer.animations.startSpring(
+            .snackbar,
+            0.0,
+            state.SPRING_OMEGA_SNACKBAR,
+        );
+    }
+}
+
+fn applyFullscreen(self: *AppState, target: ?bool) void {
+    switch (self.display.backendPtr().*) {
+        .headless => {},
+        .windowed => |*win| {
+            const next = target orelse !win.is_fullscreen;
+            win.is_fullscreen = next;
+            win.handle.setFullscreen(next) catch |err| {
+                std.log.err("setFullscreen failed: {}", .{err});
+            };
+        },
+    }
+}
+
+fn applyWindowless(self: *AppState, target: ?bool) void {
+    switch (self.display.backendPtr().*) {
+        .headless => {},
+        .windowed => |*win| {
+            const next = target orelse !win.is_borderless;
+            win.is_borderless = next;
+            if (!win.handle.setBordered(!next)) {
+                std.log.err(
+                    "SDL_SetWindowBordered failed: {s}",
+                    .{sdl.getError()},
+                );
+            }
+        },
     }
 }
 

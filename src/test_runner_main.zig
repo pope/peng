@@ -157,16 +157,67 @@ fn compareScreenshots(
     };
 }
 
-var global_io: std.Io = undefined;
-
 const ipc_timeout_dur: std.Io.Clock.Duration = .{
     .raw = std.Io.Duration.fromSeconds(15),
     .clock = .awake,
 };
 
-fn sendCommand(socket_path: []const u8, command: []const u8) !void {
+const Harness = struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    sock: []const u8,
+    base: []const u8,
+    run: []const u8,
+    update: bool,
+    tolerance: f64,
+
+    fn send(self: Harness, command: []const u8) !void {
+        return sendCommand(self.io, self.sock, command);
+    }
+
+    fn expectFailure(self: Harness, command: []const u8) !void {
+        return expectCommandFailure(self.io, self.sock, command);
+    }
+
+    fn expectSelections(
+        self: Harness,
+        expected_picks: []const []const u8,
+        expected_rejects: []const []const u8,
+    ) !void {
+        return expectSelectionsResponse(
+            self.allocator,
+            self.io,
+            self.sock,
+            expected_picks,
+            expected_rejects,
+        );
+    }
+
+    fn verify(
+        self: Harness,
+        run_name: []const u8,
+        baseline_name: []const u8,
+    ) !bool {
+        return captureAndVerify(
+            self.allocator,
+            self.io,
+            self.sock,
+            self.base,
+            self.run,
+            run_name,
+            baseline_name,
+            self.update,
+            self.tolerance,
+        );
+    }
+};
+
+fn sendCommand(
+    io: std.Io,
+    socket_path: []const u8,
+    command: []const u8,
+) !void {
     std.log.info("Sending IPC command: {s}", .{command});
-    const io = global_io;
     const address = try std.Io.net.UnixAddress.init(socket_path);
     const stream = try address.connect(io);
     defer stream.close(io);
@@ -195,12 +246,12 @@ fn sendCommand(socket_path: []const u8, command: []const u8) !void {
 
 fn expectSelectionsResponse(
     allocator: std.mem.Allocator,
+    io: std.Io,
     socket_path: []const u8,
     expected_picks: []const []const u8,
     expected_rejects: []const []const u8,
 ) !void {
     std.log.info("Sending IPC query command: selections", .{});
-    const io = global_io;
     const address = try std.Io.net.UnixAddress.init(socket_path);
     const stream = try address.connect(io);
     defer stream.close(io);
@@ -256,8 +307,11 @@ fn expectSelectionsResponse(
     }
 }
 
-fn expectCommandFailure(socket_path: []const u8, command: []const u8) !void {
-    const io = global_io;
+fn expectCommandFailure(
+    io: std.Io,
+    socket_path: []const u8,
+    command: []const u8,
+) !void {
     const address = try std.Io.net.UnixAddress.init(socket_path);
     const stream = try address.connect(io);
     defer stream.close(io);
@@ -289,6 +343,7 @@ fn expectCommandFailure(socket_path: []const u8, command: []const u8) !void {
 
 fn captureAndVerify(
     gpa: std.mem.Allocator,
+    io: std.Io,
     socket_path: []const u8,
     base_dir: []const u8,
     run_dir: []const u8,
@@ -305,7 +360,7 @@ fn captureAndVerify(
         defer gpa.free(base_path);
         const cmd = try gpa.print("screenshot {s}", .{base_path});
         defer gpa.free(cmd);
-        try sendCommand(socket_path, cmd);
+        try sendCommand(io, socket_path, cmd);
         return false;
     }
 
@@ -313,7 +368,7 @@ fn captureAndVerify(
     defer gpa.free(run_path);
     const cmd = try gpa.print("screenshot {s}", .{run_path});
     defer gpa.free(cmd);
-    try sendCommand(socket_path, cmd);
+    try sendCommand(io, socket_path, cmd);
 
     const base_path = try gpa.print("{s}/{s}", .{ base_dir, baseline_name });
     defer gpa.free(base_path);
@@ -471,7 +526,7 @@ fn verifyServerModeAndAutoSpawn(
 
     // 4. Verify navigation/view commands are rejected with WindowHidden while
     // hidden, whereas 'selections' and 'preview' succeed while staying hidden
-    try expectCommandFailure(default_sock, "next");
+    try expectCommandFailure(io, default_sock, "next");
     var exp_pick_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const exp_pick_len = try std.Io.Dir.realPathFile(
         std.Io.Dir.cwd(),
@@ -482,6 +537,7 @@ fn verifyServerModeAndAutoSpawn(
     const exp_pick = exp_pick_buf[0..exp_pick_len];
     try expectSelectionsResponse(
         gpa,
+        io,
         default_sock,
         &[_][]const u8{exp_pick},
         &[_][]const u8{},
@@ -529,7 +585,7 @@ fn verifyServerModeAndAutoSpawn(
         );
         if (st.size != 160 * 107 * 4) return error.InvalidPreviewFileSize;
     }
-    try expectCommandFailure(default_sock, "next");
+    try expectCommandFailure(io, default_sock, "next");
 
     // 4c. Verify bare 'open' re-shows the window
     {
@@ -559,7 +615,6 @@ fn verifyServerModeAndAutoSpawn(
 /// Visual regression and integration test harness runner that executes automated
 /// IPC test sequences and compares screenshots against goldens.
 pub fn main(init: std.process.Init) !void {
-    global_io = init.io;
     const gpa = init.gpa;
 
     var args_it = try std.process.Args.Iterator.initAllocator(init.minimal.args, gpa);
@@ -697,29 +752,9 @@ pub fn main(init: std.process.Init) !void {
         std.log.err("Failed to create run dir '{s}': {}", .{ run_dir, err });
     };
 
-    const Harness = struct {
-        allocator: std.mem.Allocator,
-        sock: []const u8,
-        base: []const u8,
-        run: []const u8,
-        update: bool,
-        tolerance: f64,
-
-        fn verify(self: @This(), run_name: []const u8, baseline_name: []const u8) !bool {
-            return captureAndVerify(
-                self.allocator,
-                self.sock,
-                self.base,
-                self.run,
-                run_name,
-                baseline_name,
-                self.update,
-                self.tolerance,
-            );
-        }
-    };
     const harness: Harness = .{
         .allocator = gpa,
+        .io = init.io,
         .sock = socket_path,
         .base = base_dir,
         .run = run_dir,
@@ -731,7 +766,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Initial Render
     {
-        try sendCommand(socket_path, "wait_load");
+        try harness.send("wait_load");
         if (try harness.verify("init.png", "init.png")) {
             steps_with_discrepancies += 1;
         }
@@ -739,8 +774,8 @@ pub fn main(init: std.process.Init) !void {
 
     // Zoom & Pan
     {
-        try sendCommand(socket_path, "zoom 2.0");
-        try sendCommand(socket_path, "pan 50 -30");
+        try harness.send("zoom 2.0");
+        try harness.send("pan 50 -30");
         if (try harness.verify("zoom_pan.png", "zoom_pan.png")) {
             steps_with_discrepancies += 1;
         }
@@ -748,18 +783,19 @@ pub fn main(init: std.process.Init) !void {
 
     // Adjustments
     {
-        try sendCommand(socket_path, "reset_view");
-        try sendCommand(socket_path, "adjust 0.3 1.4");
+        try harness.send("reset_view");
+        try harness.send("adjust 0.3 1.4");
         if (try harness.verify("adjust.png", "adjust.png")) {
             steps_with_discrepancies += 1;
         }
-        // Verify Before/After comparison: compare on matches unadjusted init.png baseline
-        try sendCommand(socket_path, "compare on");
+        // Verify Before/After comparison: compare on matches unadjusted
+        // init.png baseline.
+        try harness.send("compare on");
         if (try harness.verify("adjust_compare_before.png", "init.png")) {
             steps_with_discrepancies += 1;
         }
-        // Verify compare off restores adjusted rendering
-        try sendCommand(socket_path, "compare off");
+        // Verify compare off restores adjusted rendering.
+        try harness.send("compare off");
         if (try harness.verify("adjust_compare_after.png", "adjust.png")) {
             steps_with_discrepancies += 1;
         }
@@ -767,64 +803,74 @@ pub fn main(init: std.process.Init) !void {
 
     // Scaling Filters (Standard / Fit-to-Window)
     {
-        try sendCommand(socket_path, "reset_adjustments");
-        try sendCommand(socket_path, "filter mitchell");
+        try harness.send("reset_adjustments");
+        try harness.send("filter mitchell");
         if (try harness.verify("filter_mitchell.png", "filter_mitchell.png")) {
             steps_with_discrepancies += 1;
         }
-        try sendCommand(socket_path, "filter lanczos3");
+        try harness.send("filter lanczos3");
         if (try harness.verify("filter_lanczos3.png", "filter_lanczos3.png")) {
             steps_with_discrepancies += 1;
         }
-        try sendCommand(socket_path, "filter linear");
+        try harness.send("filter linear");
     }
 
     // Magnified Resampling & Neural Upscaling Filters (> 100% Zoom)
-    // Exercises shaders gated behind is_magnified (FSR 1.0, Tiny CNN, Pixel Art, Lanczos3)
+    // Exercises shaders gated behind is_magnified (FSR 1.0, Tiny CNN,
+    // Pixel Art, Lanczos3).
     {
-        try sendCommand(socket_path, "zoom 2.5");
-        try sendCommand(socket_path, "pan 100 -50");
+        try harness.send("zoom 2.5");
+        try harness.send("pan 100 -50");
 
-        try sendCommand(socket_path, "filter lanczos3");
-        if (try harness.verify("filter_lanczos3_zoom.png", "filter_lanczos3_zoom.png")) {
+        try harness.send("filter lanczos3");
+        if (try harness.verify(
+            "filter_lanczos3_zoom.png",
+            "filter_lanczos3_zoom.png",
+        )) {
             steps_with_discrepancies += 1;
         }
 
-        try sendCommand(socket_path, "filter fsr");
+        try harness.send("filter fsr");
         if (try harness.verify("filter_fsr_zoom.png", "filter_fsr_zoom.png")) {
             steps_with_discrepancies += 1;
         }
 
-        try sendCommand(socket_path, "filter tiny_cnn");
-        if (try harness.verify("filter_tiny_cnn_zoom.png", "filter_tiny_cnn_zoom.png")) {
+        try harness.send("filter tiny_cnn");
+        if (try harness.verify(
+            "filter_tiny_cnn_zoom.png",
+            "filter_tiny_cnn_zoom.png",
+        )) {
             steps_with_discrepancies += 1;
         }
 
-        try sendCommand(socket_path, "filter pixel_art");
-        if (try harness.verify("filter_pixel_art_zoom.png", "filter_pixel_art_zoom.png")) {
+        try harness.send("filter pixel_art");
+        if (try harness.verify(
+            "filter_pixel_art_zoom.png",
+            "filter_pixel_art_zoom.png",
+        )) {
             steps_with_discrepancies += 1;
         }
 
-        try sendCommand(socket_path, "reset_view");
-        try sendCommand(socket_path, "filter linear");
+        try harness.send("reset_view");
+        try harness.send("filter linear");
     }
 
     // Scale / Fit Modes
     {
-        try sendCommand(socket_path, "scale crop");
+        try harness.send("scale crop");
         if (try harness.verify("scale_crop.png", "scale_crop.png")) {
             steps_with_discrepancies += 1;
         }
-        try sendCommand(socket_path, "scale none");
+        try harness.send("scale none");
         if (try harness.verify("scale_original.png", "scale_original.png")) {
             steps_with_discrepancies += 1;
         }
-        try sendCommand(socket_path, "scale full");
+        try harness.send("scale full");
     }
 
     // Action Palette
     {
-        try sendCommand(socket_path, "palette action");
+        try harness.send("palette action");
         if (try harness.verify("palette_action.png", "palette_action.png")) {
             steps_with_discrepancies += 1;
         }
@@ -832,15 +878,18 @@ pub fn main(init: std.process.Init) !void {
 
     // Action Palette Search ("filterh")
     {
-        try sendCommand(socket_path, "palette action filterh");
-        if (try harness.verify("palette_action_search.png", "palette_action_search.png")) {
+        try harness.send("palette action filterh");
+        if (try harness.verify(
+            "palette_action_search.png",
+            "palette_action_search.png",
+        )) {
             steps_with_discrepancies += 1;
         }
     }
 
     // Files Palette
     {
-        try sendCommand(socket_path, "palette files");
+        try harness.send("palette files");
         if (try harness.verify("palette_files.png", "palette_files.png")) {
             steps_with_discrepancies += 1;
         }
@@ -848,31 +897,31 @@ pub fn main(init: std.process.Init) !void {
 
     // Slideshow Palette
     {
-        try sendCommand(socket_path, "palette slideshow");
-        if (try harness.verify("palette_slideshow.png", "palette_slideshow.png")) {
+        try harness.send("palette slideshow");
+        if (try harness.verify(
+            "palette_slideshow.png",
+            "palette_slideshow.png",
+        )) {
             steps_with_discrepancies += 1;
         }
     }
 
     // Navigation (Next, Prev & Open)
     {
-        try sendCommand(socket_path, "palette none");
-        try sendCommand(socket_path, "next");
-        try sendCommand(socket_path, "wait_load");
+        try harness.send("palette none");
+        try harness.send("next");
+        try harness.send("wait_load");
         if (try harness.verify("next_image.png", "next_image.png")) {
             steps_with_discrepancies += 1;
         }
-        try sendCommand(socket_path, "prev");
-        try sendCommand(socket_path, "wait_load");
+        try harness.send("prev");
+        try harness.send("wait_load");
         if (try harness.verify("prev_image.png", "init.png")) {
             steps_with_discrepancies += 1;
         }
-        try sendCommand(socket_path, "zoom 2.0");
-        try sendCommand(
-            socket_path,
-            "open testfiles/images/001_1_1024x682.jpg",
-        );
-        try sendCommand(socket_path, "wait_load");
+        try harness.send("zoom 2.0");
+        try harness.send("open testfiles/images/001_1_1024x682.jpg");
+        try harness.send("wait_load");
         if (try harness.verify("open_image.png", "next_image.png")) {
             steps_with_discrepancies += 1;
         }
@@ -880,157 +929,186 @@ pub fn main(init: std.process.Init) !void {
 
     // Title Overlay
     {
-        try sendCommand(socket_path, "title");
-        if (try harness.verify("title_toggle_on.png", "title_overlay_on.png")) {
+        try harness.send("title");
+        if (try harness.verify(
+            "title_toggle_on.png",
+            "title_overlay_on.png",
+        )) {
             steps_with_discrepancies += 1;
         }
-        try sendCommand(socket_path, "title toggle");
-        if (try harness.verify("title_toggle_off.png", "title_overlay_off.png")) {
+        try harness.send("title toggle");
+        if (try harness.verify(
+            "title_toggle_off.png",
+            "title_overlay_off.png",
+        )) {
             steps_with_discrepancies += 1;
         }
-        try sendCommand(socket_path, "title true");
-        if (try harness.verify("title_explicit_on.png", "title_overlay_on.png")) {
+        try harness.send("title true");
+        if (try harness.verify(
+            "title_explicit_on.png",
+            "title_overlay_on.png",
+        )) {
             steps_with_discrepancies += 1;
         }
-        try sendCommand(socket_path, "title false");
-        if (try harness.verify("title_explicit_off.png", "title_overlay_off.png")) {
+        try harness.send("title false");
+        if (try harness.verify(
+            "title_explicit_off.png",
+            "title_overlay_off.png",
+        )) {
             steps_with_discrepancies += 1;
         }
     }
 
     // Snackbar Overlay Tests
     {
-        // 1. Explicitly enable snackbar notifications in test mode (triggers .testing rule -> "Test Notification")
-        try sendCommand(socket_path, "snackbar true");
-        if (try harness.verify("snackbar_centered.png", "snackbar_centered.png")) {
+        // 1. Explicitly enable snackbar notifications in test mode
+        // (triggers .testing rule -> "Test Notification").
+        try harness.send("snackbar true");
+        if (try harness.verify(
+            "snackbar_centered.png",
+            "snackbar_centered.png",
+        )) {
             steps_with_discrepancies += 1;
         }
 
-        // 2. Turn title ON -> Side-by-side Test (Title on left, Snackbar on right, group centered)
-        try sendCommand(socket_path, "title true");
-        if (try harness.verify("snackbar_with_title.png", "snackbar_with_title.png")) {
+        // 2. Turn title ON -> Side-by-side Test (Title on left, Snackbar on
+        // right, group centered).
+        try harness.send("title true");
+        if (try harness.verify(
+            "snackbar_with_title.png",
+            "snackbar_with_title.png",
+        )) {
             steps_with_discrepancies += 1;
         }
 
         // 3. Dismissal & Settlement Test
-        try sendCommand(socket_path, "snackbar false");
-        try sendCommand(socket_path, "title false");
-        if (try harness.verify("snackbar_dismissed.png", "title_overlay_off.png")) {
+        try harness.send("snackbar false");
+        try harness.send("title false");
+        if (try harness.verify(
+            "snackbar_dismissed.png",
+            "title_overlay_off.png",
+        )) {
             steps_with_discrepancies += 1;
         }
     }
 
     // Windowless / Borderless IPC Tests
     {
-        try sendCommand(socket_path, "windowless true");
-        try sendCommand(socket_path, "windowless false");
-        try sendCommand(socket_path, "windowless");
-        try sendCommand(socket_path, "borderless toggle");
-        try sendCommand(socket_path, "borderless on");
-        try sendCommand(socket_path, "borderless off");
+        try harness.send("windowless true");
+        try harness.send("windowless false");
+        try harness.send("windowless");
+        try harness.send("borderless toggle");
+        try harness.send("borderless on");
+        try harness.send("borderless off");
     }
 
     // Edit Side Panel Tests
     {
         // 1. Open edit side panel and verify docked layout and typography
-        try sendCommand(socket_path, "edit on");
+        try harness.send("edit on");
         if (try harness.verify("edit_panel_open.png", "edit_panel_open.png")) {
             steps_with_discrepancies += 1;
         }
 
         // 2. Test toggling, resetting, and closing
-        try sendCommand(socket_path, "edit toggle");
-        try sendCommand(socket_path, "edit toggle");
-        try sendCommand(socket_path, "edit reset");
-        try sendCommand(socket_path, "edit off");
+        try harness.send("edit toggle");
+        try harness.send("edit toggle");
+        try harness.send("edit reset");
+        try harness.send("edit off");
     }
 
     // Classification & Filter View Tests
     {
         // Reset state
-        try sendCommand(socket_path, "reset_view");
-        try sendCommand(socket_path, "view default");
-        try sendCommand(socket_path, "title false");
-        try sendCommand(socket_path, "palette none");
+        try harness.send("reset_view");
+        try harness.send("view default");
+        try harness.send("title false");
+        try harness.send("palette none");
 
         // 1. Pick current image and verify title overlay with [ PICK ] badge
-        try sendCommand(socket_path, "pick");
-        try sendCommand(socket_path, "title true");
-        if (try harness.verify("title_overlay_pick.png", "title_overlay_pick.png")) {
+        try harness.send("pick");
+        try harness.send("title true");
+        if (try harness.verify(
+            "title_overlay_pick.png",
+            "title_overlay_pick.png",
+        )) {
             steps_with_discrepancies += 1;
         }
 
-        // 2. Switch to 'view picks' and verify title overlay with [ PICK ] and [ PICKS ONLY ] badges
-        try sendCommand(socket_path, "view picks");
-        if (try harness.verify("title_overlay_view_picks.png", "title_overlay_view_picks.png")) {
+        // 2. Switch to 'view picks' and verify title overlay with [ PICK ]
+        // and [ PICKS ONLY ] badges.
+        try harness.send("view picks");
+        if (try harness.verify(
+            "title_overlay_view_picks.png",
+            "title_overlay_view_picks.png",
+        )) {
             steps_with_discrepancies += 1;
         }
-        try sendCommand(socket_path, "title false");
+        try harness.send("title false");
 
-        // 3. Switch to 'view rejects' (0 images match) -> verify informative empty filter canvas
-        try sendCommand(socket_path, "view rejects");
-        if (try harness.verify("empty_filter_rejects.png", "empty_filter_rejects.png")) {
+        // 3. Switch to 'view rejects' (0 images match) -> verify informative
+        // empty filter canvas.
+        try harness.send("view rejects");
+        if (try harness.verify(
+            "empty_filter_rejects.png",
+            "empty_filter_rejects.png",
+        )) {
             steps_with_discrepancies += 1;
         }
 
-        // 4. In All view, advance to next image and reject it, then open palette files to verify badges
-        try sendCommand(socket_path, "view all");
-        try sendCommand(socket_path, "next");
-        try sendCommand(socket_path, "wait_load");
-        try sendCommand(socket_path, "reject");
-        try sendCommand(socket_path, "palette files");
-        if (try harness.verify("palette_files_classified.png", "palette_files_classified.png")) {
+        // 4. In All view, advance to next image and reject it, then open
+        // palette files to verify badges.
+        try harness.send("view all");
+        try harness.send("next");
+        try harness.send("wait_load");
+        try harness.send("reject");
+        try harness.send("palette files");
+        if (try harness.verify(
+            "palette_files_classified.png",
+            "palette_files_classified.png",
+        )) {
             steps_with_discrepancies += 1;
         }
-        try sendCommand(socket_path, "palette none");
+        try harness.send("palette none");
 
         // 5. Query JSON selections, clear all classifications via
-        // clear_selections, and restore default view
-        try expectSelectionsResponse(
-            gpa,
-            socket_path,
+        // clear_selections, and restore default view.
+        try harness.expectSelections(
             &[_][]const u8{"testfiles/images/001_1_1024x682.jpg"},
             &[_][]const u8{"testfiles/images/002_2_1024x682.jpg"},
         );
-        try sendCommand(socket_path, "clear_selections");
-        try expectSelectionsResponse(
-            gpa,
-            socket_path,
-            &[_][]const u8{},
-            &[_][]const u8{},
-        );
-        try sendCommand(socket_path, "prev");
-        try sendCommand(socket_path, "wait_load");
-        try sendCommand(socket_path, "view default");
+        try harness.send("clear_selections");
+        try harness.expectSelections(&[_][]const u8{}, &[_][]const u8{});
+        try harness.send("prev");
+        try harness.send("wait_load");
+        try harness.send("view default");
     }
 
     // Safety Validation Tests
     {
-        try expectCommandFailure(socket_path, "zoom nan");
-        try expectCommandFailure(socket_path, "zoom inf");
-        try expectCommandFailure(socket_path, "zoom -inf");
-        try expectCommandFailure(socket_path, "pan nan 1.0");
-        try expectCommandFailure(socket_path, "pan 1.0 inf");
-        try expectCommandFailure(socket_path, "adjust nan 1.0");
-        try expectCommandFailure(socket_path, "title invalid");
-        try expectCommandFailure(socket_path, "snackbar invalid");
-        try expectCommandFailure(socket_path, "windowless invalid");
-        try expectCommandFailure(socket_path, "borderless invalid");
-        try expectCommandFailure(socket_path, "edit invalid");
-        try expectCommandFailure(socket_path, "filter invalid");
-        try expectCommandFailure(socket_path, "view invalid");
-        try expectCommandFailure(socket_path, "scale invalid");
-        try expectCommandFailure(socket_path, "manga invalid");
-        try expectCommandFailure(socket_path, "palette invalid");
-        try expectCommandFailure(socket_path, "thumb invalid");
-        try expectCommandFailure(socket_path, "compare invalid");
-        try expectCommandFailure(socket_path, "preview");
-        try expectCommandFailure(
-            socket_path,
+        try harness.expectFailure("zoom nan");
+        try harness.expectFailure("zoom inf");
+        try harness.expectFailure("zoom -inf");
+        try harness.expectFailure("pan nan 1.0");
+        try harness.expectFailure("pan 1.0 inf");
+        try harness.expectFailure("adjust nan 1.0");
+        try harness.expectFailure("title invalid");
+        try harness.expectFailure("snackbar invalid");
+        try harness.expectFailure("windowless invalid");
+        try harness.expectFailure("borderless invalid");
+        try harness.expectFailure("edit invalid");
+        try harness.expectFailure("filter invalid");
+        try harness.expectFailure("view invalid");
+        try harness.expectFailure("scale invalid");
+        try harness.expectFailure("manga invalid");
+        try harness.expectFailure("palette invalid");
+        try harness.expectFailure("thumb invalid");
+        try harness.expectFailure("compare invalid");
+        try harness.expectFailure("preview");
+        try harness.expectFailure(
             "preview testfiles/images/does_not_exist.jpg",
         );
-        try expectCommandFailure(
-            socket_path,
+        try harness.expectFailure(
             "open testfiles/images/does_not_exist.jpg",
         );
 
@@ -1042,11 +1120,11 @@ pub fn main(init: std.process.Init) !void {
             .{long_path_buf[0..513]},
         );
         defer gpa.free(long_cmd);
-        try expectCommandFailure(socket_path, long_cmd);
+        try harness.expectFailure(long_cmd);
     }
 
     // Quit
-    try sendCommand(socket_path, "quit");
+    try harness.send("quit");
 
     const term = try child.wait(init.io);
     child.id = null;
