@@ -1006,55 +1006,52 @@ pub const FuzzyHighlighter = struct {
         is_pair: bool,
         query_str: []const u8,
     ) !std.ArrayList(usize) {
-        var basename_matches: std.ArrayList(usize) = try .initCapacity(
-            allocator,
-            16,
-        );
-        errdefer basename_matches.deinit(allocator);
-
-        if (query_str.len == 0 or basename.len == 0) return basename_matches;
+        if (query_str.len == 0 or basename.len == 0) return .empty;
         const searcher = if (self.searcher) |*s|
             s
         else
-            return basename_matches;
+            return .empty;
 
         const jpeg_base = if (jpeg_path_opt) |jp|
             std.Io.Dir.path.basename(jp)
         else
             "";
 
-        var best_score: ?i32 = searcher.score(basename, query_str);
-        var best_source: enum { base, jpeg, tag } = .base;
+        // Score secondary sources BEFORE `scoreMatches(basename, ...)` because
+        // `fuzzig.Searcher.score` resets the shared `traceback_buffer` backing
+        // `scoreMatches().matches`.
+        var alt_score: ?i32 = null;
+        var alt_source: enum { jpeg, tag } = .jpeg;
 
         if (jpeg_base.len > 0) {
             if (searcher.score(jpeg_base, query_str)) |jpeg_score| {
-                if (best_score == null or jpeg_score > best_score.?) {
-                    best_score = jpeg_score;
-                    best_source = .jpeg;
-                }
+                alt_score = jpeg_score;
+                alt_source = .jpeg;
             }
         }
         if (is_pair) {
             if (searcher.score("RAW+JPG", query_str)) |tag_score| {
-                if (best_score == null or tag_score > best_score.?) {
-                    best_score = tag_score;
-                    best_source = .tag;
+                if (alt_score == null or tag_score > alt_score.?) {
+                    alt_score = tag_score;
+                    alt_source = .tag;
                 }
             }
         }
 
-        if (best_score == null) return basename_matches;
+        const base_res = searcher.scoreMatches(basename, query_str);
+        const base_wins = if (base_res.score) |bs|
+            (alt_score == null or bs >= alt_score.?)
+        else
+            false;
 
-        switch (best_source) {
-            .base => {
-                const base_res = searcher.scoreMatches(basename, query_str);
-                if (base_res.score != null) {
-                    try basename_matches.appendSlice(
-                        allocator,
-                        base_res.matches,
-                    );
-                }
-            },
+        if (!base_wins and alt_score == null) return .empty;
+
+        var basename_matches: std.ArrayList(usize) = .empty;
+        errdefer basename_matches.deinit(allocator);
+
+        if (base_wins) {
+            try basename_matches.appendSlice(allocator, base_res.matches);
+        } else switch (alt_source) {
             .jpeg => {
                 const jpeg_res = searcher.scoreMatches(jpeg_base, query_str);
                 if (jpeg_res.score != null) {
@@ -1066,9 +1063,13 @@ pub const FuzzyHighlighter = struct {
                     {
                         shared_len += 1;
                     }
+                    try basename_matches.ensureTotalCapacity(
+                        allocator,
+                        jpeg_res.matches.len,
+                    );
                     for (jpeg_res.matches) |idx| {
                         if (idx < shared_len) {
-                            try basename_matches.append(allocator, idx);
+                            basename_matches.appendAssumeCapacity(idx);
                         }
                     }
                 }
@@ -1811,6 +1812,22 @@ test "FuzzyHighlighter.matchFileItem - stem match on jpeg pair" {
     );
     defer m1.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 11), m1.items.len);
+
+    // 1b. Tied stem match ("DSC0001" matches both ARW and JPG identically;
+    //     secondary jpeg/tag scoring must not clobber basename match indices)
+    var m1b = try highlighter.matchFileItem(
+        alloc,
+        "DSC0001.ARW",
+        "/photos/DSC0001.JPG",
+        true,
+        "DSC0001",
+    );
+    defer m1b.deinit(alloc);
+    try std.testing.expectEqualSlices(
+        usize,
+        &[_]usize{ 0, 1, 2, 3, 4, 5, 6 },
+        m1b.items,
+    );
 
     // 2. JPEG sibling match ("DSC0001.JPG" query on "DSC0001.ARW" basename)
     // Shared prefix is "DSC0001." (length 8); ".JPG" indices >= 8 are dropped

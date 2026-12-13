@@ -546,8 +546,67 @@ pub const FontMeasurer = struct {
         };
     }
 
-    /// Measures how many bytes of `text` fit within `max_w` logical pixels
-    /// using `fonts[font_id]` at logical `target_size`.
+    fn codepointAdvance(
+        self: FontMeasurer,
+        font_id_u16: u16,
+        phys: PhysicalScale,
+        font_opt: ?*sdl.Font,
+        page_opt: ?*const FontSizePage,
+        font_size_set: *bool,
+        utf8_bytes: []const u8,
+    ) f32 {
+        if (utf8_bytes.len == 0) return 0.0;
+        const first_byte = utf8_bytes[0];
+        if (first_byte < 0x80) {
+            if (page_opt) |page| {
+                const entry = page.ascii[first_byte];
+                if (entry.cached) return entry.advance;
+            }
+            if (font_opt) |font| {
+                if (!font_size_set.*) {
+                    if (font.getFontSize() != phys.physical_size) {
+                        _ = font.setFontSize(phys.physical_size);
+                    }
+                    font_size_set.* = true;
+                }
+                if (font.getGlyphMetrics(first_byte)) |m| {
+                    return @floatFromInt(m.advance);
+                }
+            }
+            return 0.0;
+        }
+        const cp: u32 = if (utf8_bytes.len >= 2)
+            std.unicode.utf8Decode(utf8_bytes) catch 0xFFFD
+        else
+            0xFFFD;
+        if (self.cache) |c| {
+            if (c.glyphs.get(.{
+                .font_id = font_id_u16,
+                .font_size = phys.size_u16,
+                .codepoint = cp,
+            })) |entry| {
+                return entry.advance;
+            }
+        }
+        if (font_opt) |font| {
+            if (self.fallback_attempted) |attempted| {
+                ensureFallbackFont(font, attempted);
+            }
+            if (!font_size_set.*) {
+                if (font.getFontSize() != phys.physical_size) {
+                    _ = font.setFontSize(phys.physical_size);
+                }
+                font_size_set.* = true;
+            }
+            if (font.getGlyphMetrics(cp)) |m| {
+                return @floatFromInt(m.advance);
+            }
+        }
+        return 0.0;
+    }
+
+    /// Measures how many leading bytes of `text` fit within `max_w` logical
+    /// pixels using `fonts[font_id]` at logical `target_size`.
     pub fn measurePrefix(
         self: FontMeasurer,
         font_id: usize,
@@ -574,71 +633,22 @@ pub const FontMeasurer = struct {
         var byte_idx: usize = 0;
         while (byte_idx < text.len) {
             const first_byte = text[byte_idx];
-            var next_idx: usize = byte_idx + 1;
-            var step_w: f32 = 0.0;
-
-            if (first_byte < 0x80) {
-                var hit = false;
-                if (page_opt) |page| {
-                    const entry = page.ascii[first_byte];
-                    if (entry.cached) {
-                        step_w = entry.advance;
-                        hit = true;
-                    }
-                }
-                if (!hit) {
-                    if (font_opt) |font| {
-                        if (!font_size_set) {
-                            if (font.getFontSize() != phys.physical_size) {
-                                _ = font.setFontSize(phys.physical_size);
-                            }
-                            font_size_set = true;
-                        }
-                        if (font.getGlyphMetrics(first_byte)) |m| {
-                            step_w = @floatFromInt(m.advance);
-                        }
-                    }
-                }
-            } else {
+            const next_idx: usize = if (first_byte < 0x80)
+                byte_idx + 1
+            else blk: {
                 const cp_len = std.unicode.utf8ByteSequenceLength(
                     first_byte,
                 ) catch 1;
-                const cp: u32 = if (byte_idx + cp_len <= text.len)
-                    std.unicode.utf8Decode(
-                        text[byte_idx .. byte_idx + cp_len],
-                    ) catch 0xFFFD
-                else
-                    0xFFFD;
-                next_idx = byte_idx + @min(cp_len, text.len - byte_idx);
-
-                var hit = false;
-                if (self.cache) |c| {
-                    if (c.glyphs.get(.{
-                        .font_id = font_id_u16,
-                        .font_size = phys.size_u16,
-                        .codepoint = cp,
-                    })) |entry| {
-                        step_w = entry.advance;
-                        hit = true;
-                    }
-                }
-                if (!hit) {
-                    if (font_opt) |font| {
-                        if (self.fallback_attempted) |attempted| {
-                            ensureFallbackFont(font, attempted);
-                        }
-                        if (!font_size_set) {
-                            if (font.getFontSize() != phys.physical_size) {
-                                _ = font.setFontSize(phys.physical_size);
-                            }
-                            font_size_set = true;
-                        }
-                        if (font.getGlyphMetrics(cp)) |m| {
-                            step_w = @floatFromInt(m.advance);
-                        }
-                    }
-                }
-            }
+                break :blk byte_idx + @min(cp_len, text.len - byte_idx);
+            };
+            const step_w = self.codepointAdvance(
+                font_id_u16,
+                phys,
+                font_opt,
+                page_opt,
+                &font_size_set,
+                text[byte_idx..next_idx],
+            );
 
             if (total_w + step_w > physical_max_w) break;
             total_w += step_w;
@@ -646,6 +656,63 @@ pub const FontMeasurer = struct {
         }
         return .{
             .len = byte_idx,
+            .w = total_w * phys.inv_scale,
+        };
+    }
+
+    /// Measures how many trailing bytes of `text` fit within `max_w` logical
+    /// pixels using `fonts[font_id]` at logical `target_size`, walking
+    /// backwards on UTF-8 codepoint boundaries in a single pass.
+    pub fn measureSuffix(
+        self: FontMeasurer,
+        font_id: usize,
+        target_size: f32,
+        text: []const u8,
+        max_w: f32,
+    ) ?MeasuredPrefix {
+        if (text.len == 0 or !(max_w > 0.0)) return null;
+        const font_id_u16 = std.math.cast(u16, font_id) orelse return null;
+        const phys = self.resolvePhysicalScale(target_size) orelse return null;
+        const physical_max_w: f32 = max_w * phys.scale;
+        const font_opt: ?*sdl.Font = if (font_id < self.fonts.len)
+            if (self.fonts[font_id]) |*f| f else null
+        else
+            null;
+        const page_opt = if (self.cache) |c|
+            c.findPage(font_id_u16, phys.size_u16)
+        else
+            null;
+        if (font_opt == null and page_opt == null) return null;
+
+        var font_size_set = false;
+        var total_w: f32 = 0.0;
+        var start_idx: usize = text.len;
+        while (start_idx > 0) {
+            var cp_start = start_idx - 1;
+            while (cp_start > 0 and (text[cp_start] & 0xC0) == 0x80) {
+                cp_start -= 1;
+            }
+            const expected = std.unicode.utf8ByteSequenceLength(
+                text[cp_start],
+            ) catch 0;
+            if (expected != start_idx - cp_start) {
+                cp_start = start_idx - 1;
+            }
+            const step_w = self.codepointAdvance(
+                font_id_u16,
+                phys,
+                font_opt,
+                page_opt,
+                &font_size_set,
+                text[cp_start..start_idx],
+            );
+
+            if (total_w + step_w > physical_max_w) break;
+            total_w += step_w;
+            start_idx = cp_start;
+        }
+        return .{
+            .len = text.len - start_idx,
             .w = total_w * phys.inv_scale,
         };
     }
@@ -920,4 +987,60 @@ test "TextCache.resetAtlas clears ASCII pages and bumps reset_epoch" {
     try std.testing.expectEqual(@as(f32, 0.0), recreated.line_height);
     const hydrated = cache.getOrCreatePage(0, 14, 18.0).?;
     try std.testing.expectEqual(@as(f32, 18.0), hydrated.line_height);
+}
+
+test "FontMeasurer.measureSuffix respects ASCII and UTF-8 boundaries" {
+    const alloc = std.testing.allocator;
+    var cache = TextCache{};
+    defer cache.deinit(alloc, null);
+
+    const page = cache.getOrCreatePage(0, 14, 16.0).?;
+    for (0..128) |ch| {
+        page.ascii[ch] = .{ .cached = true, .advance = 10.0 };
+    }
+    // 2-byte UTF-8 'é' (U+00E9) = 12px, 3-byte UTF-8 '日' (U+65E5) = 14px
+    try cache.putGlyph(alloc, .{
+        .font_id = 0,
+        .font_size = 14,
+        .codepoint = 0x00E9,
+    }, .{ .advance = 12.0 });
+    try cache.putGlyph(alloc, .{
+        .font_id = 0,
+        .font_size = 14,
+        .codepoint = 0x65E5,
+    }, .{ .advance = 14.0 });
+
+    const measurer = FontMeasurer{ .cache = &cache, .dpi_scale = 1.0 };
+
+    // "abé日c" -> widths [10, 10, 12, 14, 10], byte lens [1, 1, 2, 3, 1]
+    const text = "ab\xC3\xA9\xE6\x97\xA5c";
+    const s1 = measurer.measureSuffix(0, 14.0, text, 24.0).?;
+    try std.testing.expectEqualStrings(
+        "\xE6\x97\xA5c",
+        text[text.len - s1.len ..],
+    );
+    try std.testing.expectApproxEqAbs(@as(f32, 24.0), s1.w, 0.001);
+
+    const s2 = measurer.measureSuffix(0, 14.0, text, 23.0).?;
+    try std.testing.expectEqualStrings("c", text[text.len - s2.len ..]);
+    try std.testing.expectApproxEqAbs(@as(f32, 10.0), s2.w, 0.001);
+
+    const s_all = measurer.measureSuffix(0, 14.0, text, 100.0).?;
+    try std.testing.expectEqual(text.len, s_all.len);
+    try std.testing.expectApproxEqAbs(@as(f32, 56.0), s_all.w, 0.001);
+
+    try std.testing.expect(measurer.measureSuffix(0, 14.0, text, 0.0) == null);
+    try std.testing.expect(measurer.measureSuffix(0, 14.0, "", 50.0) == null);
+
+    // Malformed UTF-8 (stray continuation byte 0xA9) must step 1 byte as U+FFFD
+    try cache.putGlyph(alloc, .{
+        .font_id = 0,
+        .font_size = 14,
+        .codepoint = 0xFFFD,
+    }, .{ .advance = 9.0 });
+    const bad = "a\xA9b";
+    // 'b' (10) + 0xA9->FFFD (9) = 19px; 'a' (10) would exceed 20px
+    const s_bad = measurer.measureSuffix(0, 14.0, bad, 20.0).?;
+    try std.testing.expectEqualStrings("\xA9b", bad[bad.len - s_bad.len ..]);
+    try std.testing.expectApproxEqAbs(@as(f32, 19.0), s_bad.w, 0.001);
 }

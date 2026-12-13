@@ -89,33 +89,14 @@ pub fn truncateFilenameMiddle(
 
     const tail_available_w = available_w - head_w;
 
-    var tail_len: usize = 0;
-    var low: usize = 0;
-    var high: usize = if (text.len > head_len) text.len - head_len else 0;
+    const tail_len: usize = if (data.measurer.measureSuffix(
+        0,
+        target_size,
+        text[head_len..],
+        tail_available_w,
+    )) |m| m.len else 0;
 
-    while (low <= high) {
-        const mid = (low + high) / 2;
-        const start_idx = text.len - mid;
-        var byte_start = start_idx;
-        while (byte_start < text.len and (text[byte_start] & 0xC0) == 0x80) {
-            byte_start += 1;
-        }
-
-        const suffix = text[byte_start..];
-        const suf_size = data.measurer.measure(0, target_size, suffix);
-        if (suf_size.w <= tail_available_w) {
-            tail_len = text.len - byte_start;
-            low = mid + 1;
-        } else {
-            if (mid == 0) break;
-            high = mid - 1;
-        }
-    }
-
-    var tail_start_idx = text.len - tail_len;
-    if (tail_start_idx < head_len) {
-        tail_start_idx = head_len;
-    }
+    const tail_start_idx = text.len - tail_len;
 
     const display = allocator.print(
         "{s}...{s}",
@@ -166,30 +147,16 @@ pub fn truncateDirectory(
     }
 
     const dots_w = measureText("...", 0, font_size, data).w;
+    const available_w = max_w - dots_w;
+    if (available_w <= 0) return "...";
 
-    var low: usize = 0;
-    var high: usize = text.len;
-    var best_len: usize = 0;
-
-    while (low <= high) {
-        const mid = (low + high) / 2;
-        const start_idx = text.len - mid;
-        // Verify UTF-8 boundary
-        var byte_start = start_idx;
-        while (byte_start < text.len and (text[byte_start] & 0xC0) == 0x80) {
-            byte_start += 1;
-        }
-
-        const part_w = measureText(text[byte_start..], 0, font_size, data).w;
-
-        if (part_w + dots_w <= max_w) {
-            best_len = text.len - byte_start;
-            low = mid + 1;
-        } else {
-            if (mid == 0) break;
-            high = mid - 1;
-        }
-    }
+    const target_size = @as(f32, @floatFromInt(font_size));
+    const best_len: usize = if (data.measurer.measureSuffix(
+        0,
+        target_size,
+        text,
+        available_w,
+    )) |m| m.len else 0;
 
     return allocator.print(
         "...{s}",
