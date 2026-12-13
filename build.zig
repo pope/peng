@@ -338,6 +338,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "gpu", .module = gpu_module },
             .{ .name = "intents", .module = intents_module },
             .{ .name = "palette", .module = palette_module },
+            .{ .name = "probe", .module = probe_module },
             .{ .name = "state", .module = state_module },
             .{ .name = "triage", .module = triage_module },
             .{ .name = "vfs", .module = vfs_module },

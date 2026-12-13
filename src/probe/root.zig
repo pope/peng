@@ -75,81 +75,221 @@ pub const RawMetadata = union(enum) {
     }
 };
 
+/// Identified image container format derived from magic bytes or file
+/// extension.
+pub const ImageFormat = enum {
+    png,
+    jpeg,
+    gif,
+    bmp,
+    webp,
+    tga,
+    tiff,
+    fuji_raf,
+    sony_arw,
+    canon_cr2,
+    nikon_nef,
+    adobe_dng,
+    olympus_orf,
+    panasonic_rw2,
+    pentax_pef,
+    unknown,
+
+    /// Returns the canonical MIME type string for this format.
+    pub fn mimeType(self: ImageFormat) []const u8 {
+        return switch (self) {
+            .png => "image/png",
+            .jpeg => "image/jpeg",
+            .gif => "image/gif",
+            .bmp => "image/bmp",
+            .webp => "image/webp",
+            .tga => "image/x-tga",
+            .tiff => "image/tiff",
+            .fuji_raf => "image/x-fuji-raf",
+            .sony_arw => "image/x-sony-arw",
+            .canon_cr2 => "image/x-canon-cr2",
+            .nikon_nef => "image/x-nikon-nef",
+            .adobe_dng => "image/x-adobe-dng",
+            .olympus_orf => "image/x-olympus-orf",
+            .panasonic_rw2 => "image/x-panasonic-rw2",
+            .pentax_pef => "image/x-pentax-pef",
+            .unknown => "unknown",
+        };
+    }
+
+    /// Returns `true` if this format is a Camera RAW container.
+    pub fn isRaw(self: ImageFormat) bool {
+        return switch (self) {
+            .fuji_raf,
+            .sony_arw,
+            .canon_cr2,
+            .nikon_nef,
+            .adobe_dng,
+            .olympus_orf,
+            .panasonic_rw2,
+            .pentax_pef,
+            => true,
+            .png,
+            .jpeg,
+            .gif,
+            .bmp,
+            .webp,
+            .tga,
+            .tiff,
+            .unknown,
+            => false,
+        };
+    }
+
+    /// Returns `true` if this format uses a TIFF/EXIF IFD container header.
+    pub fn isTiffBased(self: ImageFormat) bool {
+        return switch (self) {
+            .tiff,
+            .sony_arw,
+            .canon_cr2,
+            .nikon_nef,
+            .adobe_dng,
+            .olympus_orf,
+            .panasonic_rw2,
+            .pentax_pef,
+            => true,
+            .png,
+            .jpeg,
+            .gif,
+            .bmp,
+            .webp,
+            .tga,
+            .fuji_raf,
+            .unknown,
+            => false,
+        };
+    }
+
+    /// Returns the human-readable Camera RAW container label, or `null` for
+    /// non-RAW formats.
+    pub fn rawContainerName(self: ImageFormat) ?[]const u8 {
+        return switch (self) {
+            .fuji_raf => "RAW (Fujifilm RAF)",
+            .sony_arw => "RAW (Sony ARW)",
+            .canon_cr2 => "RAW (Canon CR2)",
+            .nikon_nef => "RAW (Nikon NEF)",
+            .adobe_dng => "RAW (Adobe DNG)",
+            .olympus_orf => "RAW (Olympus ORF)",
+            .panasonic_rw2 => "RAW (Panasonic RW2)",
+            .pentax_pef => "RAW (Pentax PEF)",
+            .png,
+            .jpeg,
+            .gif,
+            .bmp,
+            .webp,
+            .tga,
+            .tiff,
+            .unknown,
+            => null,
+        };
+    }
+
+    /// Maps a MIME type string back to its `ImageFormat` variant.
+    pub fn fromMimeType(mime: []const u8) ImageFormat {
+        if (std.mem.eql(u8, mime, "image/png")) return .png;
+        if (std.mem.eql(u8, mime, "image/jpeg")) return .jpeg;
+        if (std.mem.eql(u8, mime, "image/gif")) return .gif;
+        if (std.mem.eql(u8, mime, "image/bmp")) return .bmp;
+        if (std.mem.eql(u8, mime, "image/webp")) return .webp;
+        if (std.mem.eql(u8, mime, "image/x-tga")) return .tga;
+        if (std.mem.eql(u8, mime, "image/tiff")) return .tiff;
+        if (std.mem.eql(u8, mime, "image/x-fuji-raf")) return .fuji_raf;
+        if (std.mem.eql(u8, mime, "image/x-sony-arw")) return .sony_arw;
+        if (std.mem.eql(u8, mime, "image/x-canon-cr2")) return .canon_cr2;
+        if (std.mem.eql(u8, mime, "image/x-nikon-nef")) return .nikon_nef;
+        if (std.mem.eql(u8, mime, "image/x-adobe-dng")) return .adobe_dng;
+        if (std.mem.eql(u8, mime, "image/x-olympus-orf")) return .olympus_orf;
+        if (std.mem.eql(u8, mime, "image/x-panasonic-rw2")) {
+            return .panasonic_rw2;
+        }
+        if (std.mem.eql(u8, mime, "image/x-pentax-pef")) return .pentax_pef;
+        return .unknown;
+    }
+
+    /// Maps a file extension (including leading `.`, case-insensitive) to its
+    /// `ImageFormat` variant.
+    pub fn fromExtension(ext: []const u8) ImageFormat {
+        if (std.ascii.eqlIgnoreCase(ext, ".png")) return .png;
+        if (std.ascii.eqlIgnoreCase(ext, ".jpg") or
+            std.ascii.eqlIgnoreCase(ext, ".jpeg"))
+        {
+            return .jpeg;
+        }
+        if (std.ascii.eqlIgnoreCase(ext, ".gif")) return .gif;
+        if (std.ascii.eqlIgnoreCase(ext, ".bmp")) return .bmp;
+        if (std.ascii.eqlIgnoreCase(ext, ".webp")) return .webp;
+        if (std.ascii.eqlIgnoreCase(ext, ".tga")) return .tga;
+        if (std.ascii.eqlIgnoreCase(ext, ".tif") or
+            std.ascii.eqlIgnoreCase(ext, ".tiff"))
+        {
+            return .tiff;
+        }
+        if (std.ascii.eqlIgnoreCase(ext, ".raf")) return .fuji_raf;
+        if (std.ascii.eqlIgnoreCase(ext, ".arw")) return .sony_arw;
+        if (std.ascii.eqlIgnoreCase(ext, ".cr2")) return .canon_cr2;
+        if (std.ascii.eqlIgnoreCase(ext, ".nef")) return .nikon_nef;
+        if (std.ascii.eqlIgnoreCase(ext, ".dng")) return .adobe_dng;
+        if (std.ascii.eqlIgnoreCase(ext, ".orf")) return .olympus_orf;
+        if (std.ascii.eqlIgnoreCase(ext, ".rw2")) return .panasonic_rw2;
+        if (std.ascii.eqlIgnoreCase(ext, ".pef")) return .pentax_pef;
+        return .unknown;
+    }
+
+    /// Identifies `ImageFormat` from magic bytes in `header`, falling back to
+    /// the file extension of `path` when magic bytes are ambiguous or absent.
+    pub fn detect(header: []const u8, path: []const u8) ImageFormat {
+        const png_magic = [_]u8{
+            0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+        };
+        if (header.len >= 8 and std.mem.startsWith(u8, header, &png_magic)) {
+            return .png;
+        }
+        if (header.len >= 3 and
+            std.mem.startsWith(u8, header, &[_]u8{ 0xFF, 0xD8, 0xFF }))
+        {
+            return .jpeg;
+        }
+        if (header.len >= 6 and
+            (std.mem.startsWith(u8, header, "GIF87a") or
+                std.mem.startsWith(u8, header, "GIF89a")))
+        {
+            return .gif;
+        }
+        if (header.len >= 2 and std.mem.startsWith(u8, header, "BM")) {
+            return .bmp;
+        }
+        if (header.len >= 12 and
+            std.mem.startsWith(u8, header, "RIFF") and
+            std.mem.eql(u8, header[8..12], "WEBP"))
+        {
+            return .webp;
+        }
+        if (header.len >= 8 and std.mem.startsWith(u8, header, "FUJIFILM")) {
+            return .fuji_raf;
+        }
+        const ext_fmt = fromExtension(std.Io.Dir.path.extension(path));
+        if (header.len >= 4) {
+            const is_tiff_le = header[0] == 0x49 and header[1] == 0x49 and
+                header[2] == 0x2A and header[3] == 0x00;
+            const is_tiff_be = header[0] == 0x4D and header[1] == 0x4D and
+                header[2] == 0x00 and header[3] == 0x2A;
+            if (is_tiff_le or is_tiff_be) {
+                return if (ext_fmt.isTiffBased()) ext_fmt else .tiff;
+            }
+        }
+        return ext_fmt;
+    }
+};
+
 /// Identifies image MIME container type using magic bytes from header buffer,
 /// falling back to file extension matching if magic bytes are ambiguous.
 pub fn detectMimeType(header: []const u8, path: []const u8) []const u8 {
-    const png_magic = [_]u8{ 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-    if (header.len >= 8 and std.mem.startsWith(u8, header, &png_magic)) {
-        return "image/png";
-    }
-    if (header.len >= 3 and
-        std.mem.startsWith(u8, header, &[_]u8{ 0xFF, 0xD8, 0xFF }))
-    {
-        return "image/jpeg";
-    }
-    if (header.len >= 6 and
-        (std.mem.startsWith(u8, header, "GIF87a") or
-            std.mem.startsWith(u8, header, "GIF89a")))
-    {
-        return "image/gif";
-    }
-    if (header.len >= 2 and std.mem.startsWith(u8, header, "BM")) {
-        return "image/bmp";
-    }
-    if (header.len >= 12 and
-        std.mem.startsWith(u8, header, "RIFF") and
-        std.mem.eql(u8, header[8..12], "WEBP"))
-    {
-        return "image/webp";
-    }
-    if (header.len >= 8 and std.mem.startsWith(u8, header, "FUJIFILM")) {
-        return "image/x-fuji-raf";
-    }
-    if (header.len >= 4) {
-        const is_tiff_le = header[0] == 0x49 and header[1] == 0x49 and
-            header[2] == 0x2A and header[3] == 0x00;
-        const is_tiff_be = header[0] == 0x4D and header[1] == 0x4D and
-            header[2] == 0x00 and header[3] == 0x2A;
-        if (is_tiff_le or is_tiff_be) {
-            const ext = std.Io.Dir.path.extension(path);
-            if (std.ascii.eqlIgnoreCase(ext, ".arw")) return "image/x-sony-arw";
-            if (std.ascii.eqlIgnoreCase(ext, ".cr2"))
-                return "image/x-canon-cr2";
-            if (std.ascii.eqlIgnoreCase(ext, ".nef"))
-                return "image/x-nikon-nef";
-            if (std.ascii.eqlIgnoreCase(ext, ".dng"))
-                return "image/x-adobe-dng";
-            if (std.ascii.eqlIgnoreCase(ext, ".orf"))
-                return "image/x-olympus-orf";
-            if (std.ascii.eqlIgnoreCase(ext, ".rw2"))
-                return "image/x-panasonic-rw2";
-            if (std.ascii.eqlIgnoreCase(ext, ".pef"))
-                return "image/x-pentax-pef";
-            return "image/tiff";
-        }
-    }
-
-    const ext = std.Io.Dir.path.extension(path);
-    if (std.ascii.eqlIgnoreCase(ext, ".png")) return "image/png";
-    if (std.ascii.eqlIgnoreCase(ext, ".jpg") or
-        std.ascii.eqlIgnoreCase(ext, ".jpeg"))
-    {
-        return "image/jpeg";
-    }
-    if (std.ascii.eqlIgnoreCase(ext, ".gif")) return "image/gif";
-    if (std.ascii.eqlIgnoreCase(ext, ".bmp")) return "image/bmp";
-    if (std.ascii.eqlIgnoreCase(ext, ".webp")) return "image/webp";
-    if (std.ascii.eqlIgnoreCase(ext, ".tga")) return "image/x-tga";
-    if (std.ascii.eqlIgnoreCase(ext, ".raf")) return "image/x-fuji-raf";
-    if (std.ascii.eqlIgnoreCase(ext, ".arw")) return "image/x-sony-arw";
-    if (std.ascii.eqlIgnoreCase(ext, ".cr2")) return "image/x-canon-cr2";
-    if (std.ascii.eqlIgnoreCase(ext, ".nef")) return "image/x-nikon-nef";
-    if (std.ascii.eqlIgnoreCase(ext, ".dng")) return "image/x-adobe-dng";
-    if (std.ascii.eqlIgnoreCase(ext, ".orf")) return "image/x-olympus-orf";
-    if (std.ascii.eqlIgnoreCase(ext, ".rw2")) return "image/x-panasonic-rw2";
-    if (std.ascii.eqlIgnoreCase(ext, ".pef")) return "image/x-pentax-pef";
-
-    return "unknown";
+    return ImageFormat.detect(header, path).mimeType();
 }
 
 /// Returns true when `mime_type` is `"image/x-fuji-raf"` or `header_slice`
@@ -158,19 +298,19 @@ pub fn isFujiRafHeader(
     header_slice: []const u8,
     mime_type: []const u8,
 ) bool {
-    return std.mem.eql(u8, mime_type, "image/x-fuji-raf") or
+    return ImageFormat.fromMimeType(mime_type) == .fuji_raf or
         (header_slice.len >= 8 and
             std.mem.startsWith(u8, header_slice, "FUJIFILM"));
 }
 
 /// Returns true when `header_slice` or `mime_type` represents a Camera RAW
-/// container (Fujifilm RAF or `image/x-*` format).
+/// container (Fujifilm RAF or TIFF-based Camera RAW format).
 pub inline fn isRawContainer(
     header_slice: []const u8,
     mime_type: []const u8,
 ) bool {
     return isFujiRafHeader(header_slice, mime_type) or
-        std.mem.startsWith(u8, mime_type, "image/x-");
+        ImageFormat.fromMimeType(mime_type).isRaw();
 }
 
 /// Advances past a ZIP `LocalFileHeader` (plus variable-length filename
@@ -219,8 +359,7 @@ pub fn parseImageDimensions(
                 }
             }
         }
-    } else if (std.mem.startsWith(u8, mime_type, "image/x-") or
-        std.mem.eql(u8, mime_type, "image/tiff") or
+    } else if (ImageFormat.fromMimeType(mime_type).isTiffBased() or
         (header.len >= 4 and ((header[0] == 0x49 and header[1] == 0x49 and
             header[2] == 0x2A and header[3] == 0x00) or
             (header[0] == 0x4D and header[1] == 0x4D and
@@ -4059,11 +4198,39 @@ test "RawMetadata tagged union invariants and constructor" {
 }
 
 test "isRawContainer, isValid, and synthetic RAW builders" {
-    // 1. isRawContainer
+    // 1. isRawContainer & ImageFormat (.tga must NOT be treated as RAW)
     try std.testing.expect(isRawContainer("FUJIFILM\x00\x00", "unknown"));
     try std.testing.expect(isRawContainer("", "image/x-sony-arw"));
+    try std.testing.expect(!isRawContainer("", "image/x-tga"));
     try std.testing.expect(!isRawContainer("", "image/jpeg"));
     try std.testing.expect(!isRawContainer("", "image/png"));
+    try std.testing.expectEqual(
+        ImageFormat.tga,
+        ImageFormat.detect(&.{}, "sprite.TGA"),
+    );
+    try std.testing.expect(!ImageFormat.tga.isRaw());
+    try std.testing.expect(!ImageFormat.tga.isTiffBased());
+    try std.testing.expectEqual(
+        @as(?[]const u8, null),
+        ImageFormat.tga.rawContainerName(),
+    );
+    try std.testing.expectEqualStrings(
+        "RAW (Sony ARW)",
+        ImageFormat.sony_arw.rawContainerName().?,
+    );
+    const tiff_le_magic = [_]u8{ 0x49, 0x49, 0x2A, 0x00 };
+    try std.testing.expectEqual(
+        ImageFormat.tiff,
+        ImageFormat.detect(&tiff_le_magic, "misnamed.tga"),
+    );
+    try std.testing.expectEqual(
+        ImageFormat.tiff,
+        ImageFormat.detect(&tiff_le_magic, "misnamed.raf"),
+    );
+    try std.testing.expectEqual(
+        ImageFormat.sony_arw,
+        ImageFormat.detect(&tiff_le_magic, "photo.ARW"),
+    );
 
     // 2. ThumbnailLocation.isValid
     const loc = ThumbnailLocation{ .file_offset = 100, .length = 200 };

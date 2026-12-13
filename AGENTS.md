@@ -75,8 +75,8 @@ ______________________________________________________________________
     controllers), `config` (CLI).
   - `ui`: Immediate-mode `RectCut` layouts, `UiViewModel`, `UiDrawList` & 2-pass
     `RenderPacket` builder. **Zero `@import("sdl")`, zero `@import("core")`**
-    (imports `cache`, `geom`, `gpu`, `intents`, `palette`, `state`, `triage`,
-    `vfs`).
+    (imports `cache`, `geom`, `gpu`, `intents`, `palette`, `probe`, `state`,
+    `triage`, `vfs`).
   - `tui`: `libvaxis`-backed terminal input adapter, `ViewportLayout` /
     `ImageCellCrop`, infobar, overlays, `encoder.zig` (`FrameEncoder`),
     `present.zig` (`PresentationState`, `writePostRenderSync`), and CLI.

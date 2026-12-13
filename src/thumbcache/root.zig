@@ -19,7 +19,6 @@ const std = @import("std");
 const vfs = @import("vfs");
 
 const isImageFile = vfs.isImageFile;
-const isRawFile = vfs.isRawFile;
 const Orientation = probe.Orientation;
 const PositiveDimsU32 = geom.PositiveDimsU32;
 const readLocationBytes = probe.readLocationBytes;
@@ -954,11 +953,10 @@ pub fn precacheFileThumbnail(
     if (header_n == 0) return .failed;
     const header_slice = header_buf[0..header_n];
 
-    const mime_type = probe.detectMimeType(header_slice, path);
-    const is_raw = isRawFile(path) or
-        probe.isRawContainer(header_slice, mime_type);
+    const fmt = probe.ImageFormat.detect(header_slice, path);
+    const mime_type = fmt.mimeType();
 
-    if (is_raw) {
+    if (fmt.isRaw()) {
         const raw_probe = probe.probeRawFileHeader(
             io,
             &file,

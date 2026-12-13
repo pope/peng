@@ -1107,15 +1107,14 @@ pub fn decodeWorker(args: *DecodeArgs) void {
 
     const header_buf = payload.headerSlice();
     const path = payload.path;
-    const mime_type = probe.detectMimeType(header_buf, path);
-    const is_raw_archive = isRawFile(path) or
-        std.mem.startsWith(u8, mime_type, "image/x-");
+    const fmt = probe.ImageFormat.detect(header_buf, path);
+    const mime_type = fmt.mimeType();
 
     var raw_preview_slice: ?[]const u8 = null;
     var raw_sensor_dims: ?PhysicalDims = null;
     var orientation: probe.Orientation = .normal;
 
-    if (is_raw_archive) {
+    if (fmt.isRaw()) {
         const raw_bytes = payload.readRemaining(args) orelse return;
         const raw_probe = probe.probeRawBuffer(raw_bytes, mime_type);
         const target_prev = switch (args.mode) {
@@ -1211,7 +1210,7 @@ pub fn decodeWorker(args: *DecodeArgs) void {
         .speculative_thumb => {
             if (cancel.isCanceled()) return;
             const source_dims = full_dims;
-            const raw_metadata: RawMetadata = if (is_raw_archive)
+            const raw_metadata: RawMetadata = if (fmt.isRaw())
                 (if (raw_sensor_dims) |d|
                     RawMetadata.fromDims(d)
                 else if (source_dims) |sd|
@@ -1292,7 +1291,7 @@ pub fn decodeWorker(args: *DecodeArgs) void {
         const orig_h: f32 = @floatFromInt(f_surf.h());
         const source_dims = full_dims orelse
             PhysicalDims.initPositive(unscaled_w, unscaled_h);
-        const raw_metadata: RawMetadata = if (is_raw_archive)
+        const raw_metadata: RawMetadata = if (fmt.isRaw())
             (if (raw_sensor_dims) |d|
                 RawMetadata.fromDims(d)
             else if (source_dims) |sd|

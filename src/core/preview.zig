@@ -16,7 +16,6 @@ const vfs = @import("vfs");
 
 const createTempPreviewFile = termgfx.createTempPreviewFile;
 const decompressCbzMediaEntry = vfs.decompressCbzMediaEntry;
-const isRawFile = vfs.isRawFile;
 const KittyTransferKind = termgfx.KittyTransferKind;
 const KittyTransferResult = termgfx.KittyTransferResult;
 const loadCachedThumbnail = thumbcache_sdl.loadCachedThumbnail;
@@ -195,11 +194,10 @@ fn decodePreviewSourceSurface(
     if (header_n == 0) return error.EmptyFile;
     const header_slice = header_buf[0..header_n];
 
-    const mime_type = probe.detectMimeType(header_slice, path);
-    const is_raw = isRawFile(path) or
-        probe.isRawContainer(header_slice, mime_type);
+    const fmt = probe.ImageFormat.detect(header_slice, path);
+    const mime_type = fmt.mimeType();
 
-    if (is_raw) {
+    if (fmt.isRaw()) {
         const raw_probe = probe.probeRawFileHeader(
             io,
             &file,

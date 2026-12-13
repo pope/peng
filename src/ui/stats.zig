@@ -2,6 +2,7 @@ const edit_panel = @import("edit_panel.zig");
 const geom = @import("geom");
 const intents = @import("intents");
 const palette_pkg = @import("palette");
+const probe = @import("probe");
 const renderer = @import("renderer.zig");
 const state = @import("state");
 const std = @import("std");
@@ -122,27 +123,12 @@ fn renderFloatingHudHeader(
 }
 
 fn getRawContainerName(mime_type: []const u8, filename: []const u8) []const u8 {
-    const RawFormat = struct {
-        mime: []const u8,
-        ext: []const u8,
-        name: []const u8,
-    };
-    const formats = [_]RawFormat{
-        .{ .mime = "image/x-fuji-raf", .ext = ".raf", .name = "RAW (Fujifilm RAF)" },
-        .{ .mime = "image/x-sony-arw", .ext = ".arw", .name = "RAW (Sony ARW)" },
-        .{ .mime = "image/x-canon-cr2", .ext = ".cr2", .name = "RAW (Canon CR2)" },
-        .{ .mime = "image/x-nikon-nef", .ext = ".nef", .name = "RAW (Nikon NEF)" },
-        .{ .mime = "image/x-adobe-dng", .ext = ".dng", .name = "RAW (Adobe DNG)" },
-        .{ .mime = "image/x-olympus-orf", .ext = ".orf", .name = "RAW (Olympus ORF)" },
-        .{ .mime = "image/x-panasonic-rw2", .ext = ".rw2", .name = "RAW (Panasonic RW2)" },
-        .{ .mime = "image/x-pentax-pef", .ext = ".pef", .name = "RAW (Pentax PEF)" },
-    };
-    for (formats) |f| {
-        if (std.mem.eql(u8, mime_type, f.mime) or
-            std.ascii.endsWithIgnoreCase(filename, f.ext))
-        {
-            return f.name;
-        }
+    if (probe.ImageFormat.fromMimeType(mime_type).rawContainerName()) |name| {
+        return name;
+    }
+    const ext = std.Io.Dir.path.extension(filename);
+    if (probe.ImageFormat.fromExtension(ext).rawContainerName()) |name| {
+        return name;
     }
     return "Camera RAW";
 }
