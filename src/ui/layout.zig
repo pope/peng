@@ -55,7 +55,7 @@ pub fn renderFrame(
     const dpi_scale = input.dpiScale();
     measure_data.measurer.dpi_scale = dpi_scale.x;
     const current_entry = ui_model.current_entry;
-    const total_images = ui_model.total_images;
+    const total_images = ui_model.totalImages();
 
     interaction.beginFrameLayout();
 
@@ -270,30 +270,34 @@ fn renderTitlePill(
     });
     cur_x += title_dims.w + 14.0;
 
-    if (ui_model.current_classification == .pick) {
-        const bw = try renderPillBadge(
-            list,
-            cur_x,
-            badge_center_y,
-            "PICK",
-            theme.withAlpha(theme.green, 0.25 * progress),
-            theme.green,
-            progress,
-            measure_data,
-        );
-        cur_x += bw + 14.0;
-    } else if (ui_model.current_classification == .reject) {
-        const bw = try renderPillBadge(
-            list,
-            cur_x,
-            badge_center_y,
-            "REJECT",
-            theme.withAlpha(theme.red, 0.25 * progress),
-            theme.red,
-            progress,
-            measure_data,
-        );
-        cur_x += bw + 14.0;
+    switch (ui_model.currentClassification()) {
+        .pick => {
+            const bw = try renderPillBadge(
+                list,
+                cur_x,
+                badge_center_y,
+                "PICK",
+                theme.withAlpha(theme.green, 0.25 * progress),
+                theme.green,
+                progress,
+                measure_data,
+            );
+            cur_x += bw + 14.0;
+        },
+        .reject => {
+            const bw = try renderPillBadge(
+                list,
+                cur_x,
+                badge_center_y,
+                "REJECT",
+                theme.withAlpha(theme.red, 0.25 * progress),
+                theme.red,
+                progress,
+                measure_data,
+            );
+            cur_x += bw + 14.0;
+        },
+        .unflagged => {},
     }
 
     if (ui_model.view_mode.badgeText()) |mode_txt| {
@@ -324,8 +328,10 @@ fn renderTitlePill(
         cur_x += bw + 14.0;
     }
 
-    const is_pair_item = (ui_model.current_image_entry != null and
-        ui_model.current_image_entry.?.isPair());
+    const is_pair_item = if (ui_model.currentMediaEntry()) |media|
+        media.isPair()
+    else
+        false;
     if (is_pair_item) {
         const bw = try renderPillBadge(
             list,
@@ -414,17 +420,16 @@ fn renderBottomOverlayBar(
 
     const raw_title = ui_model.window_title;
     const is_loading = ui_model.is_loading_files;
-    const total_images = ui_model.total_images;
     var count_str: ?[]const u8 = null;
-    if (total_images > 0) {
-        if (ui_model.current_index) |raw_idx| {
+    switch (ui_model.visible_state) {
+        .selected => |sel| {
             const count_buf = try frame_allocator.alloc(u8, 128);
             const is_filtered = switch (ui_model.view_mode) {
                 .default, .all => false,
                 .unflagged, .picks, .rejects => true,
             };
-            const vis_pos = ui_model.visible_position orelse (raw_idx + 1);
-            const vis_cnt = ui_model.visible_count;
+            const vis_pos = sel.visible_index;
+            const vis_cnt = sel.visible_count;
 
             switch (ui_model.slideshow) {
                 .active => |s| {
@@ -432,7 +437,12 @@ fn renderBottomOverlayBar(
                         count_str = try std.mem.print(
                             count_buf,
                             "Image {} of {} ({} total) [Slide Show {d:.1}s]",
-                            .{ vis_pos, vis_cnt, total_images, s.interval_s },
+                            .{
+                                vis_pos,
+                                vis_cnt,
+                                sel.total_count,
+                                s.interval_s,
+                            },
                         );
                     } else {
                         count_str = try std.mem.print(
@@ -447,7 +457,7 @@ fn renderBottomOverlayBar(
                         count_str = try std.mem.print(
                             count_buf,
                             "Image {} of {} ({} total)",
-                            .{ vis_pos, vis_cnt, total_images },
+                            .{ vis_pos, vis_cnt, sel.total_count },
                         );
                     } else if (is_loading) {
                         count_str = try std.mem.print(
@@ -464,9 +474,13 @@ fn renderBottomOverlayBar(
                     }
                 },
             }
-        }
-    } else if (is_loading) {
-        count_str = "Loading images...";
+        },
+        .empty_directory => {
+            if (is_loading) {
+                count_str = "Loading images...";
+            }
+        },
+        .filtered_empty => {},
     }
 
     var count_w: f32 = 0.0;
@@ -475,18 +489,22 @@ fn renderBottomOverlayBar(
     }
 
     var extra_w: f32 = 0.0;
-    const is_pair_item = (ui_model.current_image_entry != null and
-        ui_model.current_image_entry.?.isPair());
+    const is_pair_item = if (ui_model.currentMediaEntry()) |media|
+        media.isPair()
+    else
+        false;
     if (is_pair_item) {
         extra_w += measureText("RAW+JPG", 0, 11, measure_data).w + 26.0;
     }
     if (ui_model.manga_mode) {
         extra_w += measureText("RTL", 0, 11, measure_data).w + 26.0;
     }
-    if (ui_model.current_classification == .pick) {
-        extra_w += measureText("PICK", 0, 11, measure_data).w + 26.0;
-    } else if (ui_model.current_classification == .reject) {
-        extra_w += measureText("REJECT", 0, 11, measure_data).w + 26.0;
+    switch (ui_model.currentClassification()) {
+        .pick => extra_w += measureText("PICK", 0, 11, measure_data).w + 26.0,
+        .reject => {
+            extra_w += measureText("REJECT", 0, 11, measure_data).w + 26.0;
+        },
+        .unflagged => {},
     }
     if (ui_model.view_mode.badgeText()) |mode_txt| {
         extra_w += measureText(mode_txt, 0, 11, measure_data).w + 26.0;
@@ -689,14 +707,17 @@ fn renderImageCanvas(
 ) !void {
     const draw_w = draw_dims.w;
     const draw_h = draw_dims.h;
-    const is_image_dissolve = switch (ui_model.image_dissolve) {
-        .active => true,
-        .none => false,
+    const is_image_dissolve = switch (ui_model.transition) {
+        .image_dissolve => true,
+        .none, .thumb_crossfade => false,
     };
     if (is_image_dissolve and !entry.resident.asset.hasGpuTexture()) {
         return;
     }
-    const is_thumb_crossfade = ui_model.is_thumb_crossfading;
+    const is_thumb_crossfade = switch (ui_model.transition) {
+        .thumb_crossfade => true,
+        .none, .image_dissolve => false,
+    };
     const auth = entry.getAuthoritativeDims();
 
     const canvas_x = (view_dims.w - draw_w) * 0.5;
@@ -725,7 +746,7 @@ fn renderImageCanvas(
     var drew_thumb = false;
     switch (entry.resident.thumbnail) {
         .loaded => |thumb| {
-            const show_thumb = ui_model.debug_show_thumb or
+            const show_thumb = ui_model.overlays.debug_show_thumb or
                 (!entry.resident.asset.hasGpuTexture() and
                     !is_thumb_crossfade);
             if (show_thumb) {
@@ -748,12 +769,15 @@ fn renderImageCanvas(
     if (!drew_thumb) switch (entry.resident.asset.displayView()) {
         .gpu => |gpu| {
             const tex = gpu.gpu_texture;
-            const full_alpha = if (is_image_dissolve)
-                std.math.clamp(ui_model.anim(.image_crossfade), 0.0, 1.0)
-            else if (is_thumb_crossfade)
-                ui_model.anim(.thumb_crossfade)
-            else
-                1.0;
+            const full_alpha = switch (ui_model.transition) {
+                .image_dissolve => std.math.clamp(
+                    ui_model.anim(.image_crossfade),
+                    0.0,
+                    1.0,
+                ),
+                .thumb_crossfade => ui_model.anim(.thumb_crossfade),
+                .none => 1.0,
+            };
             const uv = UvRect{
                 .alpha = full_alpha,
                 .rotation_angle = rotation_angle,
@@ -773,13 +797,8 @@ fn renderImageCanvas(
 
                 if (show_loading) {
                     const filename_opt: ?[]const u8 =
-                        if (ui_model.current_image_entry) |entry_item|
-                            entry_item.getBasename()
-                        else if (ui_model.current_index) |idx|
-                            (if (ui_model.getMediaEntry(idx)) |media|
-                                media.getBasename()
-                            else
-                                null)
+                        if (ui_model.currentMediaEntry()) |media|
+                            media.getBasename()
                         else
                             null;
 
@@ -837,9 +856,9 @@ fn renderDissolvePrevQuad(
     view_dims: LogicalDims,
     scale: DpiScale,
 ) !void {
-    const dissolve = switch (ui_model.image_dissolve) {
-        .none => return,
-        .active => |d| d,
+    const dissolve = switch (ui_model.transition) {
+        .none, .thumb_crossfade => return,
+        .image_dissolve => |d| d,
     };
     const prev_entry = dissolve.prev_entry;
     const gpu = prev_entry.resident.asset.activeGpu() orelse return;
@@ -918,75 +937,79 @@ fn renderViewport(
             frame_allocator,
             measure_data,
         );
-    } else if (ui_model.visible_state == .filtered_empty) {
-        const fe = ui_model.visible_state.filtered_empty;
-        const subtext = frame_allocator.print(
-            "{s}: 0 of {} images match -- press 'v' to cycle filter",
-            .{ fe.mode.label(), fe.total_count },
-        ) catch "No images match current filter";
+    } else switch (ui_model.visible_state) {
+        .filtered_empty => |fe| {
+            const subtext = frame_allocator.print(
+                "{s}: 0 of {} images match -- press 'v' to cycle filter",
+                .{ fe.mode.label(), fe.total_count },
+            ) catch "No images match current filter";
 
-        const title_msg = "No matching images in active filter";
-        const dims1 = measureText(title_msg, 0, 22, measure_data);
-        const dims2 = measureText(subtext, 0, 14, measure_data);
-        const total_h = dims1.h + 12.0 + dims2.h;
-        const start_y = (view_dims.h - total_h) * 0.5;
+            const title_msg = "No matching images in active filter";
+            const dims1 = measureText(title_msg, 0, 22, measure_data);
+            const dims2 = measureText(subtext, 0, 14, measure_data);
+            const total_h = dims1.h + 12.0 + dims2.h;
+            const start_y = (view_dims.h - total_h) * 0.5;
 
-        try list.addText(.{
-            .x = (view_dims.w - dims1.w) * 0.5,
-            .y = start_y,
-            .w = dims1.w,
-            .h = dims1.h,
-        }, .{
-            .text = title_msg,
-            .color = theme.yellow,
-            .font_size = 22,
-            .font_id = 0,
-        });
+            try list.addText(.{
+                .x = (view_dims.w - dims1.w) * 0.5,
+                .y = start_y,
+                .w = dims1.w,
+                .h = dims1.h,
+            }, .{
+                .text = title_msg,
+                .color = theme.yellow,
+                .font_size = 22,
+                .font_id = 0,
+            });
 
-        try list.addText(.{
-            .x = (view_dims.w - dims2.w) * 0.5,
-            .y = start_y + dims1.h + 12.0,
-            .w = dims2.w,
-            .h = dims2.h,
-        }, .{
-            .text = subtext,
-            .color = theme.subtext0,
-            .font_size = 14,
-            .font_id = 0,
-        });
-    } else if (ui_model.is_loading_files or total_images > 0) {
-        const title_msg = "Loading Images...";
-        const subtext = "Discovering files in background...";
-        const dims1 = measureText(title_msg, 0, 22, measure_data);
-        const dims2 = measureText(subtext, 0, 14, measure_data);
-        const total_h = dims1.h + 12.0 + dims2.h;
-        const start_y = (view_dims.h - total_h) * 0.5;
+            try list.addText(.{
+                .x = (view_dims.w - dims2.w) * 0.5,
+                .y = start_y + dims1.h + 12.0,
+                .w = dims2.w,
+                .h = dims2.h,
+            }, .{
+                .text = subtext,
+                .color = theme.subtext0,
+                .font_size = 14,
+                .font_id = 0,
+            });
+        },
+        .empty_directory, .selected => {
+            if (ui_model.is_loading_files or total_images > 0) {
+                const title_msg = "Loading Images...";
+                const subtext = "Discovering files in background...";
+                const dims1 = measureText(title_msg, 0, 22, measure_data);
+                const dims2 = measureText(subtext, 0, 14, measure_data);
+                const total_h = dims1.h + 12.0 + dims2.h;
+                const start_y = (view_dims.h - total_h) * 0.5;
 
-        try list.addText(.{
-            .x = (view_dims.w - dims1.w) * 0.5,
-            .y = start_y,
-            .w = dims1.w,
-            .h = dims1.h,
-        }, .{
-            .text = title_msg,
-            .color = theme.pink,
-            .font_size = 22,
-            .font_id = 0,
-        });
+                try list.addText(.{
+                    .x = (view_dims.w - dims1.w) * 0.5,
+                    .y = start_y,
+                    .w = dims1.w,
+                    .h = dims1.h,
+                }, .{
+                    .text = title_msg,
+                    .color = theme.pink,
+                    .font_size = 22,
+                    .font_id = 0,
+                });
 
-        try list.addText(.{
-            .x = (view_dims.w - dims2.w) * 0.5,
-            .y = start_y + dims1.h + 12.0,
-            .w = dims2.w,
-            .h = dims2.h,
-        }, .{
-            .text = subtext,
-            .color = theme.subtext0,
-            .font_size = 14,
-            .font_id = 0,
-        });
-    } else {
-        try renderEmptyState(list, view_dims, measure_data);
+                try list.addText(.{
+                    .x = (view_dims.w - dims2.w) * 0.5,
+                    .y = start_y + dims1.h + 12.0,
+                    .w = dims2.w,
+                    .h = dims2.h,
+                }, .{
+                    .text = subtext,
+                    .color = theme.subtext0,
+                    .font_size = 14,
+                    .font_id = 0,
+                });
+            } else {
+                try renderEmptyState(list, view_dims, measure_data);
+            }
+        },
     }
 }
 
@@ -1044,15 +1067,9 @@ test "renderViewport - floating crossfade quads allow Viewport hit-testing" {
     defer pal_state.deinit(std.testing.allocator);
     const model = UiViewModel{
         .is_fullscreen = false,
-        .total_images = 2,
-        .current_index = 1,
-        .current_image_entry = null,
         .current_entry = entry,
-        .current_classification = .unflagged,
         .view_mode = .default,
         .visible_state = .empty_directory,
-        .visible_count = 2,
-        .visible_position = 2,
         .is_loading_files = false,
         .slideshow = .inactive,
         .manga_mode = false,
@@ -1062,10 +1079,8 @@ test "renderViewport - floating crossfade quads allow Viewport hit-testing" {
         .palette = &pal_state,
         .snackbar = .none,
         .anim_values = @splat(0.5),
-        .debug_show_thumb = false,
-        .is_thumb_crossfading = true,
-        .image_dissolve = .{
-            .active = .{
+        .transition = .{
+            .image_dissolve = .{
                 .prev_entry = entry,
                 .prev_rotation = 0.0,
                 .prev_zoom = 1.0,
@@ -1106,15 +1121,9 @@ test "renderImageCanvas loading grace period across InFlightState variants" {
 
     var model = UiViewModel{
         .is_fullscreen = false,
-        .total_images = 1,
-        .current_index = 0,
-        .current_image_entry = null,
         .current_entry = null,
-        .current_classification = .unflagged,
         .view_mode = .default,
         .visible_state = .empty_directory,
-        .visible_count = 1,
-        .visible_position = 1,
         .is_loading_files = false,
         .slideshow = .inactive,
         .manga_mode = false,
@@ -1124,9 +1133,7 @@ test "renderImageCanvas loading grace period across InFlightState variants" {
         .palette = &pal_state,
         .snackbar = .none,
         .anim_values = @splat(1.0),
-        .debug_show_thumb = false,
-        .is_thumb_crossfading = false,
-        .image_dissolve = .none,
+        .transition = .none,
         .current_time_ms = 1000,
     };
 
@@ -1249,15 +1256,9 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
     defer pal_state.deinit(std.testing.allocator);
     var model = UiViewModel{
         .is_fullscreen = false,
-        .total_images = 2,
-        .current_index = 1,
-        .current_image_entry = null,
         .current_entry = entry,
-        .current_classification = .unflagged,
         .view_mode = .default,
         .visible_state = .empty_directory,
-        .visible_count = 2,
-        .visible_position = 2,
         .is_loading_files = false,
         .slideshow = .inactive,
         .manga_mode = false,
@@ -1267,10 +1268,8 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
         .palette = &pal_state,
         .snackbar = .none,
         .anim_values = @splat(0.5),
-        .debug_show_thumb = false,
-        .is_thumb_crossfading = true,
-        .image_dissolve = .{
-            .active = .{
+        .transition = .{
+            .image_dissolve = .{
                 .prev_entry = prev_entry,
                 .prev_rotation = 0.0,
                 .prev_zoom = 1.0,
@@ -1309,6 +1308,7 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
         }
     };
 
+    // Case A1: image_dissolve emits prev full quad + incoming full quad.
     var draw_list = UiDrawList{ .allocator = arena.allocator() };
     interaction_inst.beginFrameLayout();
     try renderViewport(
@@ -1325,11 +1325,11 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
     );
 
     var images_buf: [4]renderer.ImageConfig = undefined;
-    const count_a = try Helper.collectImages(
+    const count_a1 = try Helper.collectImages(
         draw_list.commands.items,
         &images_buf,
     );
-    try std.testing.expectEqual(@as(usize, 3), count_a);
+    try std.testing.expectEqual(@as(usize, 2), count_a1);
     try std.testing.expect(images_buf[0].texture.tex.eql(prev_tex));
     try std.testing.expectApproxEqAbs(
         @as(f32, 0.75),
@@ -1341,29 +1341,57 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
         images_buf[0].uv.source_dims.?.w,
         0.001,
     );
-    try std.testing.expect(images_buf[1].texture.tex.eql(thumb_tex));
-    try std.testing.expectApproxEqAbs(
-        @as(f32, 1.0),
-        images_buf[1].uv.alpha,
-        0.001,
-    );
-    try std.testing.expect(images_buf[2].texture.tex.eql(full_tex));
+    try std.testing.expect(images_buf[1].texture.tex.eql(full_tex));
     try std.testing.expectApproxEqAbs(
         @as(f32, 0.5),
-        images_buf[2].uv.alpha,
+        images_buf[1].uv.alpha,
         0.001,
     );
     try std.testing.expectApproxEqAbs(
         @as(f32, 800.0),
-        images_buf[2].uv.source_dims.?.w,
+        images_buf[1].uv.source_dims.?.w,
+        0.001,
+    );
+
+    // Case A2: thumb_crossfade emits thumb base quad + fading full quad.
+    draw_list.commands.clearRetainingCapacity();
+    model.transition = .thumb_crossfade;
+    interaction_inst.beginFrameLayout();
+    try renderViewport(
+        &interaction_inst,
+        &draw_list,
+        model,
+        model.current_entry,
+        .{ .w = 800.0, .h = 600.0 },
+        .{ .w = 1000.0, .h = 800.0 },
+        .{ .x = 1.0, .y = 1.0 },
+        2,
+        arena.allocator(),
+        &data,
+    );
+
+    const count_a2 = try Helper.collectImages(
+        draw_list.commands.items,
+        &images_buf,
+    );
+    try std.testing.expectEqual(@as(usize, 2), count_a2);
+    try std.testing.expect(images_buf[0].texture.tex.eql(thumb_tex));
+    try std.testing.expectApproxEqAbs(
+        @as(f32, 1.0),
+        images_buf[0].uv.alpha,
+        0.001,
+    );
+    try std.testing.expect(images_buf[1].texture.tex.eql(full_tex));
+    try std.testing.expectApproxEqAbs(
+        @as(f32, 0.5),
+        images_buf[1].uv.alpha,
         0.001,
     );
 
     // Case B: debug_show_thumb suppresses full GPU quad and emits only thumb.
     draw_list.commands.clearRetainingCapacity();
-    model.is_thumb_crossfading = false;
-    model.image_dissolve = .none;
-    model.debug_show_thumb = true;
+    model.transition = .none;
+    model.overlays.debug_show_thumb = true;
     interaction_inst.beginFrameLayout();
     try renderViewport(
         &interaction_inst,

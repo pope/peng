@@ -28,26 +28,21 @@ pub const ActiveImageDissolve = struct {
     prev_pan_y: f32 = 0.0,
 };
 
-/// Active dissolve state for image transitions between frames.
-pub const ImageDissolve = union(enum) {
+/// Mutually exclusive active canvas image transition state.
+pub const CanvasTransition = union(enum) {
     none,
-    active: ActiveImageDissolve,
+    thumb_crossfade,
+    image_dissolve: ActiveImageDissolve,
 };
 
 /// Complete read-only UI frame snapshot separating the application update
 /// phase from the render phase.
 pub const UiViewModel = struct {
     is_fullscreen: bool,
-    total_images: usize,
     items: MediaItemSlice = .empty,
-    current_index: ?usize,
-    current_image_entry: ?MediaEntry = null,
     current_entry: ?CacheEntry = null,
-    current_classification: Classification = .unflagged,
     view_mode: ViewMode = .default,
     visible_state: VisibleState = .empty_directory,
-    visible_count: usize = 0,
-    visible_position: ?usize = null,
     is_loading_files: bool,
     slideshow: SlideshowMode = .inactive,
     manga_mode: bool = false,
@@ -57,9 +52,7 @@ pub const UiViewModel = struct {
     palette: *const PaletteState,
     snackbar: SnackbarDisplay = .none,
     anim_values: [32]f32 = @splat(0.0),
-    debug_show_thumb: bool,
-    is_thumb_crossfading: bool = false,
-    image_dissolve: ImageDissolve = .none,
+    transition: CanvasTransition = .none,
     current_time_ms: u64 = 0,
     stats: ViewerStats = .{},
     render_metrics: UiRenderMetricsSnapshot = .{},
@@ -67,6 +60,33 @@ pub const UiViewModel = struct {
     /// Returns the animated scalar value for the specified channel.
     pub inline fn anim(self: UiViewModel, channel: AnimationChannel) f32 {
         return self.anim_values[@backingInt(channel)];
+    }
+
+    /// Returns the total number of media entries in the active playlist.
+    pub inline fn totalImages(self: UiViewModel) usize {
+        return self.items.len;
+    }
+
+    /// Returns the raw playlist index of the selected image, if any.
+    pub inline fn currentIndex(self: UiViewModel) ?usize {
+        return switch (self.visible_state) {
+            .selected => |s| s.raw_index,
+            .empty_directory, .filtered_empty => null,
+        };
+    }
+
+    /// Returns the media entry of the currently selected image, if any.
+    pub inline fn currentMediaEntry(self: UiViewModel) ?MediaEntry {
+        const idx = self.currentIndex() orelse return null;
+        return self.getMediaEntry(idx);
+    }
+
+    /// Returns the triage classification of the currently selected image.
+    pub inline fn currentClassification(self: UiViewModel) Classification {
+        return switch (self.visible_state) {
+            .selected => |s| s.classification,
+            .empty_directory, .filtered_empty => .unflagged,
+        };
     }
 
     /// Safely retrieves the media entry at `idx` if within bounds.

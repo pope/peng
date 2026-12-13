@@ -147,7 +147,7 @@ fn renderInfoOverlay(
     var raw_container_candidate: []const u8 = "";
     const current_entry = ui_model.current_entry;
 
-    if (ui_model.current_index) |idx| {
+    if (ui_model.currentIndex()) |idx| {
         if (ui_model.getMediaEntry(idx)) |media| {
             switch (media) {
                 .archive_entry => |a| {
@@ -156,7 +156,7 @@ fn renderInfoOverlay(
                     raw_container_candidate = a.entry_name;
                     filename = try frame_allocator.print(
                         "{s} (Page {d}/{d})",
-                        .{ page_base, idx + 1, ui_model.total_images },
+                        .{ page_base, idx + 1, ui_model.totalImages() },
                     );
                     display_dir = try frame_allocator.print(
                         "Archive: {s}",
@@ -305,12 +305,12 @@ fn renderInfoOverlay(
     var thumb_info_str: []const u8 = "N/A";
     if (current_entry) |entry| {
         var is_jpeg = std.mem.eql(u8, mime_type, "image/jpeg");
-        if (ui_model.current_index) |idx| {
-            if (ui_model.getMediaEntry(idx)) |media| {
-                const ext = std.Io.Dir.path.extension(media.getBasename());
-                if (std.ascii.eqlIgnoreCase(ext, ".jpg") or std.ascii.eqlIgnoreCase(ext, ".jpeg")) {
-                    is_jpeg = true;
-                }
+        if (ui_model.currentMediaEntry()) |media| {
+            const ext = std.Io.Dir.path.extension(media.getBasename());
+            if (std.ascii.eqlIgnoreCase(ext, ".jpg") or
+                std.ascii.eqlIgnoreCase(ext, ".jpeg"))
+            {
+                is_jpeg = true;
             }
         }
         if (entry.resident.thumbnail.getInfo()) |info| {
@@ -408,7 +408,7 @@ fn renderInfoOverlay(
     try hud.addRow("EXIF Thumbnail", thumb_info_str);
     try hud.addRow(
         "Classification",
-        ui_model.current_classification.label(),
+        ui_model.currentClassification().label(),
     );
     try hud.addRow("View Filter", ui_model.view_mode.label());
 
@@ -1089,13 +1089,10 @@ test "renderStatsOverlay emits per-phase frame timings and max spikes" {
 
     const model = UiViewModel{
         .is_fullscreen = false,
-        .total_images = 0,
-        .current_index = null,
         .is_loading_files = false,
         .overlays = overlays,
         .viewport = .{},
         .palette = &pal_state,
-        .debug_show_thumb = false,
         .stats = .{
             .frame = .{
                 .ingest = .{ .mean = 0.42, .stdev = 0.05, .max = 0.89 },
@@ -1225,13 +1222,10 @@ test "renderStatsOverlay formats active and settled PresentCadence" {
         &list_active,
         .{
             .is_fullscreen = false,
-            .total_images = 0,
-            .current_index = null,
             .is_loading_files = false,
             .overlays = overlays,
             .viewport = .{},
             .palette = &pal_state,
-            .debug_show_thumb = false,
             .stats = .{
                 .frame = .{
                     .present = .{ .active = 120.0 },
@@ -1255,13 +1249,10 @@ test "renderStatsOverlay formats active and settled PresentCadence" {
         &list_idle,
         .{
             .is_fullscreen = false,
-            .total_images = 0,
-            .current_index = null,
             .is_loading_files = false,
             .overlays = overlays,
             .viewport = .{},
             .palette = &pal_state,
-            .debug_show_thumb = false,
             .stats = .{
                 .frame = .{
                     .present = .{

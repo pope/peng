@@ -381,12 +381,10 @@ fn renderGoToImageFeedback(
         return;
     }
 
-    const cur_idx = ui_model.current_index orelse 0;
-    const is_cur = val - 1 < total_count and
-        ui_model.current_image_entry != null and
-        val - 1 == cur_idx;
-    const target_entry = if (is_cur) ui_model.current_image_entry.? else null;
-    const raw_basename = if (target_entry) |e| e.getBasename() else "";
+    const raw_basename = if (ui_model.getMediaEntry(val - 1)) |e|
+        e.getBasename()
+    else
+        "";
     const display_filename = truncateFilename(
         frame_allocator,
         raw_basename,
@@ -518,7 +516,7 @@ fn renderTextInputDialog(
     });
 
     const raw_str = palette.query.items;
-    const total_count = ui_model.total_images;
+    const total_count = ui_model.totalImages();
     const content_x = rect.x + 12.0;
     const content_w = rect.w - 24.0;
     const line1_y = rect.y + 12.0;
@@ -553,7 +551,7 @@ fn renderTextInputDialog(
                         .font_size = 13,
                         .font_id = 0,
                     });
-                    const range_str = if (ui_model.current_index) |idx|
+                    const range_str = if (ui_model.currentIndex()) |idx|
                         try frame_allocator.print(
                             "Allowed range: 1 to {} (current: {})",
                             .{ total_count, idx + 1 },
@@ -1566,15 +1564,9 @@ test "renderPalette - closing palette passes pointer through to parent" {
 
     const model = UiViewModel{
         .is_fullscreen = false,
-        .total_images = 0,
-        .current_index = null,
-        .current_image_entry = null,
         .current_entry = null,
-        .current_classification = .unflagged,
         .view_mode = .default,
         .visible_state = .empty_directory,
-        .visible_count = 0,
-        .visible_position = null,
         .is_loading_files = false,
         .slideshow = .inactive,
         .manga_mode = false,
@@ -1584,9 +1576,7 @@ test "renderPalette - closing palette passes pointer through to parent" {
         .palette = &pal_state,
         .snackbar = .none,
         .anim_values = @splat(0.5),
-        .debug_show_thumb = false,
-        .is_thumb_crossfading = false,
-        .image_dissolve = .none,
+        .transition = .none,
         .current_time_ms = 100,
     };
 
@@ -1630,4 +1620,77 @@ test "renderPalette - closing palette passes pointer through to parent" {
         interaction_inst.setPointerStateForTest(.{ .x = 500.0, .y = 350.0 });
         try std.testing.expect(interaction_inst.isPointerOverViewport());
     }
+}
+
+test "renderGoToImageFeedback displays filename for non-current target index" {
+    const allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+
+    var items: std.MultiArrayList(state.MediaItem) = .empty;
+    defer items.deinit(allocator);
+    try items.append(allocator, .{
+        .id = .fromU32(1),
+        .entry = .{ .filesystem = .{ .path = "/photos/first.jpg" } },
+    });
+    try items.append(allocator, .{
+        .id = .fromU32(2),
+        .entry = .{ .filesystem = .{ .path = "/photos/second.jpg" } },
+    });
+
+    var pal_state = try PaletteState.init(allocator);
+    defer pal_state.deinit(allocator);
+    const model = UiViewModel{
+        .is_fullscreen = false,
+        .items = items.slice(),
+        .visible_state = .{ .selected = .{
+            .raw_index = 0,
+            .visible_index = 1,
+            .visible_count = 2,
+            .total_count = 2,
+            .classification = .unflagged,
+        } },
+        .is_loading_files = false,
+        .overlays = .{},
+        .viewport = .{},
+        .palette = &pal_state,
+    };
+
+    var draw_list = UiDrawList{ .allocator = arena.allocator() };
+    var data = MeasureTextUserData{};
+    try renderGoToImageFeedback(
+        &draw_list,
+        .{ .x = 0.0, .y = 0.0, .w = 400.0, .h = 20.0 },
+        "2",
+        2,
+        model,
+        arena.allocator(),
+        &data,
+        1.0,
+    );
+
+    var found = false;
+    for (draw_list.commands.items) |cmd| {
+        switch (cmd.payload) {
+            .text => |t| {
+                if (std.mem.eql(
+                    u8,
+                    t.text,
+                    "Press Enter to go to 2: second.jpg",
+                )) {
+                    found = true;
+                }
+            },
+            .scissor_start,
+            .scissor_end,
+            .rectangle,
+            .border,
+            .close_icon,
+            .image,
+            .text_runs,
+            .atlas_preview,
+            => {},
+        }
+    }
+    try std.testing.expect(found);
 }

@@ -526,22 +526,70 @@ fn buildUiViewModel(
     };
 
     const overlays = &app_state.viewer.ui.overlays;
+    const cur_entry = app_state.getCurrentEntry();
+    const transition: ui.CanvasTransition = blk: {
+        const dissolve_progress = app_state.viewer.animations.get(
+            .image_crossfade,
+        );
+        const cur_failed = if (cur_entry) |cur|
+            cur.resident.asset.isFailed()
+        else
+            false;
+        if (dissolve_progress < 0.999 and !cur_failed) {
+            switch (app_state.viewer.image_transition) {
+                .none => {},
+                .active => |t| {
+                    if (app_state.getTransitionPrevEntry()) |prev| {
+                        if (prev.resident.asset.hasGpuTexture()) {
+                            break :blk .{ .image_dissolve = .{
+                                .prev_entry = prev,
+                                .prev_rotation = t.prev_rotation,
+                                .prev_zoom = t.prev_zoom,
+                                .prev_pan_x = t.prev_pan_x,
+                                .prev_pan_y = t.prev_pan_y,
+                            } };
+                        }
+                    }
+                },
+            }
+        }
+
+        const entry = cur_entry orelse break :blk .none;
+        const thumb_loaded = switch (entry.resident.thumbnail) {
+            .loaded => true,
+            .none,
+            .pending,
+            .staged_cpu,
+            .not_available,
+            .unloaded,
+            => false,
+        };
+        const is_dissolve_none = switch (app_state.viewer.image_transition) {
+            .none => true,
+            .active => false,
+        };
+        if (entry.resident.asset.hasGpuTexture() and
+            thumb_loaded and
+            !overlays.debug_show_thumb and
+            !app_state.viewer.isSlideshowActive() and
+            is_dissolve_none and
+            app_state.viewer.animations.get(.thumb_crossfade) < 0.999)
+        {
+            break :blk .thumb_crossfade;
+        }
+        break :blk .none;
+    };
+
     return .{
         .is_fullscreen = app_state.isFullscreen(),
-        .total_images = nav_slice.len,
         .items = nav_slice,
-        .current_index = nav.current_index,
-        .current_image_entry = nav.getCurrentImageEntry(),
-        .current_entry = app_state.getCurrentEntry(),
-        .current_classification = nav.getCurrentClassification(),
+        .current_entry = cur_entry,
         .view_mode = nav.getViewMode(),
         .visible_state = visible_st,
-        .visible_count = visible_cnt,
-        .visible_position = visible_pos,
         .is_loading_files = nav.isLoadingFiles(),
         .slideshow = app_state.viewer.navigation.slideshow,
         .manga_mode = app_state.viewer.navigation.manga_mode,
-        .overlays = app_state.viewer.ui.overlays,
+        .overlays = overlays.*,
         .window_title = blk: {
             if (nav.getCurrentImageEntry()) |media| {
                 break :blk media.getBasename();
@@ -562,56 +610,7 @@ fn buildUiViewModel(
             break :blk .none;
         },
         .anim_values = app_state.viewer.animations.values,
-        .debug_show_thumb = app_state.viewer.ui.overlays.debug_show_thumb,
-        .is_thumb_crossfading = blk: {
-            const cur_entry =
-                app_state.getCurrentEntry() orelse break :blk false;
-            const thumb_loaded = switch (cur_entry.resident.thumbnail) {
-                .loaded => true,
-                .none,
-                .pending,
-                .staged_cpu,
-                .not_available,
-                .unloaded,
-                => false,
-            };
-            const is_dissolve_none =
-                switch (app_state.viewer.image_transition) {
-                    .none => true,
-                    .active => false,
-                };
-            break :blk cur_entry.resident.asset.hasGpuTexture() and
-                thumb_loaded and
-                !app_state.viewer.ui.overlays.debug_show_thumb and
-                !app_state.viewer.isSlideshowActive() and
-                is_dissolve_none and
-                (app_state.viewer.animations.get(.thumb_crossfade) < 0.999);
-        },
-        .image_dissolve = blk: {
-            const progress = app_state.viewer.animations.get(.image_crossfade);
-            if (progress >= 0.999) break :blk .none;
-            if (app_state.getCurrentEntry()) |cur| {
-                if (cur.resident.asset.isFailed()) break :blk .none;
-            }
-
-            switch (app_state.viewer.image_transition) {
-                .none => break :blk .none,
-                .active => |t| {
-                    const prev = app_state.getTransitionPrevEntry() orelse
-                        break :blk .none;
-                    if (!prev.resident.asset.hasGpuTexture()) {
-                        break :blk .none;
-                    }
-                    break :blk .{ .active = .{
-                        .prev_entry = prev,
-                        .prev_rotation = t.prev_rotation,
-                        .prev_zoom = t.prev_zoom,
-                        .prev_pan_x = t.prev_pan_x,
-                        .prev_pan_y = t.prev_pan_y,
-                    } };
-                },
-            }
-        },
+        .transition = transition,
         .current_time_ms = now_ms,
         .stats = if (overlays.stats_panel.visible)
             app_state.snapshotStats()

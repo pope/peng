@@ -32,8 +32,8 @@ pub const view_model = @import("view_model.zig");
 /// Active image dissolve crossfade state.
 pub const ActiveImageDissolve = view_model.ActiveImageDissolve;
 
-/// Image dissolve parameters and animation progress.
-pub const ImageDissolve = view_model.ImageDissolve;
+/// Mutually exclusive active canvas image transition state.
+pub const CanvasTransition = view_model.CanvasTransition;
 
 /// Primary UI view model containing active layout state and flags.
 pub const UiViewModel = view_model.UiViewModel;
