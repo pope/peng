@@ -18,6 +18,7 @@ const ImageCellCrop = canvas.ImageCellCrop;
 const KittyPixelOffset = encoder.KittyPixelOffset;
 const KittyTransferResult = termgfx.KittyTransferResult;
 const PositiveDimsU32 = geom.PositiveDimsU32;
+const PostRenderDelivery = encoder.PostRenderDelivery;
 const RgbaView = termgfx.RgbaView;
 
 /// Retained pre-blitted Unicode half-block cell grid used to paint `vaxis`
@@ -86,8 +87,7 @@ pub const CachedHalfblocks = struct {
 pub const CachedPostRenderPayload = struct {
     bytes: std.ArrayList(u8) = .empty,
     dirty: bool = false,
-    is_one_shot: bool = false,
-    pending_transfer: ?KittyTransferResult = null,
+    delivery: PostRenderDelivery = .reusable,
 
     /// Cleans up any undelivered SHM/temp file and frees the payload buffer.
     pub fn deinit(
@@ -95,31 +95,35 @@ pub const CachedPostRenderPayload = struct {
         gpa: std.mem.Allocator,
         io: std.Io,
     ) void {
-        if (self.pending_transfer) |tr| {
-            tr.cleanup(io);
-            self.pending_transfer = null;
+        switch (self.delivery) {
+            .one_shot_pending => |tr| tr.cleanup(io),
+            .reusable, .one_shot_consumed => {},
         }
+        self.delivery = .reusable;
         self.bytes.deinit(gpa);
     }
 
     /// Discards the buffered payload while retaining heap capacity for reuse.
     pub fn clear(self: *CachedPostRenderPayload, io: std.Io) void {
-        if (self.pending_transfer) |tr| {
-            tr.cleanup(io);
-            self.pending_transfer = null;
+        switch (self.delivery) {
+            .one_shot_pending => |tr| tr.cleanup(io),
+            .reusable, .one_shot_consumed => {},
         }
+        self.delivery = .reusable;
         self.bytes.clearRetainingCapacity();
         self.dirty = false;
-        self.is_one_shot = false;
     }
 
     /// Marks the payload as written to the TTY, releasing one-shot SHM/temp
     /// ownership to the terminal.
     pub fn markDelivered(self: *CachedPostRenderPayload) void {
-        self.pending_transfer = null;
         self.dirty = false;
-        if (self.is_one_shot) {
-            self.bytes.clearRetainingCapacity();
+        switch (self.delivery) {
+            .one_shot_pending => {
+                self.delivery = .one_shot_consumed;
+                self.bytes.clearRetainingCapacity();
+            },
+            .reusable, .one_shot_consumed => {},
         }
     }
 };
@@ -283,15 +287,14 @@ pub fn PresentationState(comptime Key: type, comptime UiKey: type) type {
         /// retransmit for consumed one-shot SHM/temp-file payloads).
         pub fn markPostRenderDirty(self: *Self) void {
             switch (self.content) {
-                .post_render => |*pr| {
-                    if (pr.payload.is_one_shot and
-                        pr.payload.bytes.items.len == 0)
-                    {
+                .post_render => |*pr| switch (pr.payload.delivery) {
+                    .one_shot_consumed => {
                         self.last_key = null;
                         self.needs_retransmit = true;
-                    } else {
+                    },
+                    .reusable, .one_shot_pending => {
                         pr.payload.dirty = true;
-                    }
+                    },
                 },
                 .none, .kitty_vaxis, .kitty_reuse, .halfblocks => {},
             }
@@ -703,9 +706,8 @@ pub fn commitEncodedFrame(
             // Swap buffers so the previous frame's allocation stays attached
             // to `frame` for `FrameEncoder.recycleCompletedFrame` reuse.
             std.mem.swap(std.ArrayList(u8), &payload.bytes, &pr.bytes);
-            payload.pending_transfer = pr.pending_transfer;
-            pr.pending_transfer = null;
-            payload.is_one_shot = pr.is_one_shot;
+            payload.delivery = pr.delivery;
+            pr.delivery = .reusable;
             payload.dirty = true;
         },
     }

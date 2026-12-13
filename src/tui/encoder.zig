@@ -49,6 +49,19 @@ const CpuReadback = struct {
     format: ReadbackPayloadFormat = .rgba,
 };
 
+/// Delivery lifecycle for a buffered post-render terminal graphics payload.
+pub const PostRenderDelivery = union(enum) {
+    /// Reusable escape sequence (Sixel, iTerm2, or inline Kitty `t=d`) that
+    /// remains buffered for subsequent redraws.
+    reusable,
+    /// Undelivered one-shot Kitty `t=s`/`t=t` transfer whose SHM/temp backing
+    /// must be cleaned up if discarded before TTY emission.
+    one_shot_pending: KittyTransferResult,
+    /// Consumed one-shot transfer whose bytes were already sent to the TTY
+    /// (requiring a fresh encode + transfer on the next redraw).
+    one_shot_consumed,
+};
+
 /// Owned off-thread encoded terminal graphics payload ready for main-thread
 /// transmission or post-render emission.
 pub const EncodedPayload = union(enum) {
@@ -67,8 +80,7 @@ pub const EncodedPayload = union(enum) {
         bytes: std.ArrayList(u8),
         display_dims: PositiveDimsU32,
         kitty_fallback: ?termgfx.TransportMode,
-        pending_transfer: ?KittyTransferResult = null,
-        is_one_shot: bool = false,
+        delivery: PostRenderDelivery = .reusable,
     },
 
     /// Releases heap buffers and cleans up any untransferred SHM/temp files.
@@ -89,10 +101,11 @@ pub const EncodedPayload = union(enum) {
                 }
             },
             .post_render => |*pr| {
-                if (pr.pending_transfer) |tr| {
-                    tr.cleanup(io);
-                    pr.pending_transfer = null;
+                switch (pr.delivery) {
+                    .one_shot_pending => |tr| tr.cleanup(io),
+                    .reusable, .one_shot_consumed => {},
                 }
+                pr.delivery = .reusable;
                 pr.bytes.deinit(gpa);
                 pr.bytes = .empty;
             },
@@ -689,9 +702,11 @@ fn encodeJobOffThread(
                 readback.dims;
             var aw = std.Io.Writer.Allocating.fromArrayList(gpa, out_buf);
             errdefer aw.deinit();
-            var pending_transfer: ?KittyTransferResult = null;
-            errdefer if (pending_transfer) |tr| tr.cleanup(io);
-            var is_one_shot = false;
+            var delivery: PostRenderDelivery = .reusable;
+            errdefer switch (delivery) {
+                .one_shot_pending => |tr| tr.cleanup(io),
+                .reusable, .one_shot_consumed => {},
+            };
 
             const opts: termgfx.PreviewOptions = .{
                 .transport = job.target.transport,
@@ -741,8 +756,7 @@ fn encodeJobOffThread(
                         .rgba,
                         method,
                     );
-                    pending_transfer = transfer;
-                    is_one_shot = true;
+                    delivery = .{ .one_shot_pending = transfer };
                     const medium: termgfx.KittyMedium = switch (transfer.kind) {
                         .shared_memory => .{
                             .shared_memory = transfer.name(),
@@ -789,8 +803,7 @@ fn encodeJobOffThread(
                     .bytes = aw.toArrayList(),
                     .display_dims = display_dims,
                     .kitty_fallback = job.target.transport,
-                    .pending_transfer = pending_transfer,
-                    .is_one_shot = is_one_shot,
+                    .delivery = delivery,
                 },
             };
         },

@@ -21,13 +21,7 @@ const LibViewer = struct {
     };
     const lib_name = "zig-out/lib/libviewer." ++ lib_ext;
 
-    handle: std.DynLib,
-    last_mod_time: std.Io.Timestamp,
-    is_valid: bool = true,
-    generation: u64 = 0,
-    temp_path_buf: [64]u8 = undefined,
-    temp_path_len: usize = 0,
-    update: *const fn (
+    const UpdateFn = *const fn (
         app_state: *app.state.AppState,
         window: sdl.Window,
         resources: ?*gpu.graphics.RenderResources,
@@ -37,11 +31,22 @@ const LibViewer = struct {
         parsed_test_mode: bool,
         frame_arena: *std.heap.ArenaAllocator,
         last_time: *u64,
-    ) callconv(.c) void,
+    ) callconv(.c) void;
 
-    fn tempPath(self: *const LibViewer) []const u8 {
-        return self.temp_path_buf[0..self.temp_path_len];
-    }
+    const LoadedLib = struct {
+        handle: std.DynLib,
+        last_mod_time: std.Io.Timestamp,
+        temp_path_buf: [64]u8 = undefined,
+        temp_path_len: usize = 0,
+        update: UpdateFn,
+
+        fn tempPath(self: *const LoadedLib) []const u8 {
+            return self.temp_path_buf[0..self.temp_path_len];
+        }
+    };
+
+    loaded: ?LoadedLib = null,
+    generation: u64 = 0,
 
     fn deleteTempPath(io: std.Io, path: []const u8) void {
         if (path.len == 0) return;
@@ -92,35 +97,36 @@ const LibViewer = struct {
         errdefer handle.close();
 
         return .{
-            .handle = handle,
-            .last_mod_time = stat.mtime,
-            .is_valid = true,
+            .loaded = .{
+                .handle = handle,
+                .last_mod_time = stat.mtime,
+                .temp_path_buf = temp_path_buf,
+                .temp_path_len = temp_path.len,
+                .update = handle.lookup(
+                    UpdateFn,
+                    "viewer_update",
+                ) orelse return error.SymbolNotFound,
+            },
             .generation = generation,
-            .temp_path_buf = temp_path_buf,
-            .temp_path_len = temp_path.len,
-            .update = handle.lookup(
-                @FieldType(LibViewer, "update"),
-                "viewer_update",
-            ) orelse return error.SymbolNotFound,
         };
     }
 
     fn deinit(self: *LibViewer, io: std.Io) void {
-        if (self.is_valid) {
-            self.handle.close();
-            self.is_valid = false;
+        if (self.loaded) |*lib| {
+            lib.handle.close();
+            deleteTempPath(io, lib.tempPath());
+            self.loaded = null;
         }
-        deleteTempPath(io, self.tempPath());
-        self.temp_path_len = 0;
     }
 
-    fn check_outdated(self: *LibViewer, io: std.Io) !bool {
+    fn check_outdated(self: *const LibViewer, io: std.Io) !bool {
+        const lib = self.loaded orelse return true;
         const cwd = std.Io.Dir.cwd();
         const f = try cwd.openFile(io, lib_name, .{});
         defer f.close(io);
         const stat = try f.stat(io);
 
-        return stat.mtime.nanoseconds != self.last_mod_time.nanoseconds;
+        return stat.mtime.nanoseconds != lib.last_mod_time.nanoseconds;
     }
 
     fn updateLib(self: *LibViewer, io: std.Io) !void {
@@ -138,7 +144,7 @@ const LibViewer = struct {
             return false;
         };
 
-        if (is_outdated or !self.is_valid) {
+        if (is_outdated) {
             if (self.updateLib(io)) {
                 std.log.info(
                     "Viewer dynamic library reloaded successfully!",
@@ -719,7 +725,7 @@ fn runMainLoop(ctx: *AppGraphicsAndState) !void {
                     .software_boot => {},
                 }
             }
-            if (lib_viewer.is_valid) {
+            if (lib_viewer.loaded) |lib| {
                 const res_ptr: ?*gpu.graphics.RenderResources =
                     switch (ctx.backend) {
                         .gpu_ready => |*r| &r.resources,
@@ -729,7 +735,7 @@ fn runMainLoop(ctx: *AppGraphicsAndState) !void {
                     .software_boot => |*b| &b.presenter,
                     .gpu_ready => null,
                 };
-                lib_viewer.update(
+                lib.update(
                     &ctx.state,
                     ctx.window,
                     res_ptr,
@@ -880,22 +886,24 @@ test "hot-reload LibViewer init and reload" {
     var lib_viewer: LibViewer = try .init(io);
     defer lib_viewer.deinit(io);
 
+    const first_lib = lib_viewer.loaded orelse
+        return error.TestUnexpectedResult;
     var first_buf: [64]u8 = undefined;
-    const first_path = first_buf[0..lib_viewer.temp_path_len];
-    @memcpy(first_path, lib_viewer.tempPath());
+    const first_path = first_buf[0..first_lib.temp_path_len];
+    @memcpy(first_path, first_lib.tempPath());
 
-    try std.testing.expect(lib_viewer.is_valid);
     try std.testing.expectEqual(@as(u64, 0), lib_viewer.generation);
     try cwd.access(io, first_path, .{});
     try std.testing.expect(!try lib_viewer.check_outdated(io));
 
     try lib_viewer.updateLib(io);
-    try std.testing.expect(lib_viewer.is_valid);
+    const second_lib = lib_viewer.loaded orelse
+        return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(u64, 1), lib_viewer.generation);
-    try std.testing.expect(!std.mem.eql(u8, first_path, lib_viewer.tempPath()));
+    try std.testing.expect(!std.mem.eql(u8, first_path, second_lib.tempPath()));
     try std.testing.expectError(
         error.FileNotFound,
         cwd.access(io, first_path, .{}),
     );
-    try cwd.access(io, lib_viewer.tempPath(), .{});
+    try cwd.access(io, second_lib.tempPath(), .{});
 }

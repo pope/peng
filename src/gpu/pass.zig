@@ -955,6 +955,18 @@ fn findBlurSplit(
     return null;
 }
 
+const PassAlphaMode = enum {
+    opaque_bg,
+    translucent_bg,
+    transparent_bg,
+
+    fn fromClearAlpha(a: f32) PassAlphaMode {
+        if (a == 0.0) return .transparent_bg;
+        if (a == 1.0) return .opaque_bg;
+        return .translucent_bg;
+    }
+};
+
 fn renderBatchPass(
     view_params: ViewportParams,
     gpu: *RenderResources,
@@ -965,6 +977,7 @@ fn renderBatchPass(
     target_dims: PositiveDimsU32,
     clear_color: sdl.gpu.FColor,
 ) bool {
+    const alpha_mode = PassAlphaMode.fromClearAlpha(clear_color.a);
     const color_target = sdl.gpu.ColorTargetAttachment{
         .texture = target_tex,
         .clear_color = clear_color,
@@ -980,6 +993,10 @@ fn renderBatchPass(
     defer render_pass.end();
 
     if (geom_buf) |gb| {
+        const replace_alpha = switch (alpha_mode) {
+            .transparent_bg => true,
+            .opaque_bg, .translucent_bg => false,
+        };
         drawBatches(
             view_params,
             gpu,
@@ -988,7 +1005,7 @@ fn renderBatchPass(
             batches,
             gb,
             target_dims,
-            clear_color.a == 0.0,
+            replace_alpha,
         );
     }
     return true;
@@ -1087,7 +1104,12 @@ fn executeRenderPass(
         target_dims,
         clear_color,
     );
-    const cache_hit = clear_color.a == 1.0 and
+    const alpha_mode = PassAlphaMode.fromClearAlpha(clear_color.a);
+    const can_cache_blur = switch (alpha_mode) {
+        .opaque_bg => true,
+        .translucent_bg, .transparent_bg => false,
+    };
+    const cache_hit = can_cache_blur and
         tex.cached_base_hash != null and
         tex.cached_base_hash.? == base_hash;
 
@@ -1152,7 +1174,7 @@ fn executeRenderPass(
             return null;
         }
 
-        if (clear_color.a == 1.0) {
+        if (can_cache_blur) {
             pending_commit = .{ .textures = tex, .hash = base_hash };
         }
     }
@@ -1163,7 +1185,10 @@ fn executeRenderPass(
         const final_target = sdl.gpu.ColorTargetAttachment{
             .texture = swap_tex,
             .clear_color = clear_color,
-            .load_op = if (clear_color.a < 1.0) .clear else .dont_care,
+            .load_op = switch (alpha_mode) {
+                .opaque_bg => .dont_care,
+                .translucent_bg, .transparent_bg => .clear,
+            },
             .store_op = .store,
             .cycle = false,
         };
@@ -1177,10 +1202,11 @@ fn executeRenderPass(
         defer final_pass.end();
 
         // 4a. Blit sharp base scene
-        const blit_pipe = if (clear_color.a == 0.0)
-            gpu.ensureBlitPipelineReplace() orelse gpu.blit_pipeline
-        else
-            gpu.blit_pipeline;
+        const blit_pipe = switch (alpha_mode) {
+            .transparent_bg => gpu.ensureBlitPipelineReplace() orelse
+                gpu.blit_pipeline,
+            .opaque_bg, .translucent_bg => gpu.blit_pipeline,
+        };
         final_pass.bindPipeline(blit_pipe);
         final_pass.bindVertexBuffers(0, &[_]sdl.gpu.BufferBinding{.{
             .buffer = gpu.fullscreen_vertex_buffer,
