@@ -261,8 +261,7 @@ pub const SamplerCreateInfo = struct {
 
 /// Parameters and bytecode payload for compiling a GPU shader stage.
 pub const ShaderCreateInfo = struct {
-    code_size: usize,
-    code: [*]const u8,
+    code: []const u8,
     entrypoint: [:0]const u8,
     format: u32,
     stage: ShaderStage,
@@ -276,8 +275,7 @@ pub const ShaderCreateInfo = struct {
 /// Parameters, shader code, and resource bindings for creating a compute
 /// pipeline.
 pub const ComputePipelineCreateInfo = struct {
-    code_size: usize,
-    code: [*]const u8,
+    code: []const u8,
     entrypoint: [:0]const u8,
     format: u32,
     num_samplers: u32 = 0,
@@ -380,10 +378,8 @@ pub const GraphicsPipelineCreateInfo = struct {
     vertex_shader: Shader,
     fragment_shader: Shader,
     vertex_input_state: struct {
-        num_vertex_attributes: usize = 0,
-        vertex_attributes: ?[*]const VertexAttribute = null,
-        num_vertex_buffers: usize = 0,
-        vertex_buffer_descriptions: ?[*]const VertexBufferDescription = null,
+        vertex_attributes: []const VertexAttribute = &.{},
+        vertex_buffer_descriptions: []const VertexBufferDescription = &.{},
     },
     primitive_type: PrimitiveType = .triangle_list,
     rasterizer_state: struct {
@@ -398,10 +394,8 @@ pub const GraphicsPipelineCreateInfo = struct {
         compare_op: CompareOp = .always,
     } = .{},
     target_info: struct {
-        num_color_targets: usize = 0,
-        color_target_descriptions: ?[*]const ColorTargetDescription = null,
-        has_depth_stencil_target: bool = false,
-        depth_stencil_format: TextureFormat = .d16_unorm,
+        color_target_descriptions: []const ColorTargetDescription = &.{},
+        depth_stencil_format: ?TextureFormat = null,
     },
     props: u32 = 0,
 };
@@ -644,33 +638,37 @@ pub const ComputePass = struct {
         first_slot: u32,
         textures: []const Texture,
     ) void {
-        // Stack array avoids per-dispatch allocation; clamped to max 4 slots.
+        // Stack array avoids per-dispatch allocation; max 4 slots per call.
+        std.debug.assert(textures.len <= 4);
         var c_texs: [4]*c.SDL_GPUTexture = undefined;
-        const count = @min(textures.len, 4);
-        for (0..count) |i| {
-            c_texs[i] = textures[i].ptr;
+        for (textures, 0..) |tex, i| {
+            c_texs[i] = tex.ptr;
         }
         c.SDL_BindGPUComputeStorageTextures(
             self.ptr,
             first_slot,
             &c_texs,
-            @intCast(count),
+            @intCast(textures.len),
         );
     }
 
     /// Binds read-only storage buffers starting at the specified binding slot.
-    pub fn bindStorageBuffers(self: ComputePass, first_slot: u32, buffers: []const Buffer) void {
-        // Stack array avoids per-dispatch allocation; clamped to max 4 slots.
+    pub fn bindStorageBuffers(
+        self: ComputePass,
+        first_slot: u32,
+        buffers: []const Buffer,
+    ) void {
+        // Stack array avoids per-dispatch allocation; max 4 slots per call.
+        std.debug.assert(buffers.len <= 4);
         var c_bufs: [4]*c.SDL_GPUBuffer = undefined;
-        const count = @min(buffers.len, 4);
-        for (0..count) |i| {
-            c_bufs[i] = buffers[i].ptr;
+        for (buffers, 0..) |buf, i| {
+            c_bufs[i] = buf.ptr;
         }
         c.SDL_BindGPUComputeStorageBuffers(
             self.ptr,
             first_slot,
             &c_bufs,
-            @intCast(count),
+            @intCast(buffers.len),
         );
     }
 
@@ -893,18 +891,6 @@ pub const Device = struct {
         return c.SDL_GetGPUShaderFormats(self.ptr);
     }
 
-    /// Queries the preferred texture format for a window swapchain on this device.
-    pub fn getSwapchainTextureFormat(
-        self: Device,
-        window: anytype,
-    ) TextureFormat {
-        const raw_fmt = c.SDL_GetGPUSwapchainTextureFormat(
-            self.ptr,
-            @ptrCast(window.ptr),
-        );
-        return @fromBackingInt(@intCast(raw_fmt));
-    }
-
     /// Acquires a command buffer for recording GPU commands.
     pub fn acquireCommandBuffer(self: Device) ?CommandBuffer {
         const raw = c.SDL_AcquireGPUCommandBuffer(self.ptr);
@@ -977,8 +963,8 @@ pub const Device = struct {
     /// Compiles and creates a GPU shader stage from bytecode.
     pub fn createShader(self: Device, info: *const ShaderCreateInfo) ?Shader {
         const c_info = c.SDL_GPUShaderCreateInfo{
-            .code_size = info.code_size,
-            .code = info.code,
+            .code_size = info.code.len,
+            .code = info.code.ptr,
             .entrypoint = info.entrypoint.ptr,
             .format = info.format,
             .stage = @intCast(@backingInt(info.stage)),
@@ -1007,8 +993,8 @@ pub const Device = struct {
         const rw_tex_count = info.num_readwrite_storage_textures;
         const rw_buf_count = info.num_readwrite_storage_buffers;
         const c_info = c.SDL_GPUComputePipelineCreateInfo{
-            .code_size = info.code_size,
-            .code = info.code,
+            .code_size = info.code.len,
+            .code = info.code.ptr,
             .entrypoint = info.entrypoint.ptr,
             .format = info.format,
             .num_samplers = info.num_samplers,
@@ -1040,75 +1026,65 @@ pub const Device = struct {
         // capacities match Vulkan/D3D12/Metal hardware limits (16 attrs, 16
         // buffers, 16 color targets), enforced by asserts below.
         var c_attributes: [16]c.SDL_GPUVertexAttribute = undefined;
-        var c_attrib_count: u32 = 0;
-        if (info.vertex_input_state.vertex_attributes) |attrs| {
-            c_attrib_count = @intCast(
-                info.vertex_input_state.num_vertex_attributes,
-            );
-            std.debug.assert(c_attrib_count <= 16);
-            for (0..c_attrib_count) |i| {
-                const a = attrs[i];
-                c_attributes[i] = .{
-                    .location = a.location,
-                    .buffer_slot = a.buffer_slot,
-                    .format = @intCast(@backingInt(a.format)),
-                    .offset = a.offset,
-                };
-            }
+        const attrs = info.vertex_input_state.vertex_attributes;
+        std.debug.assert(attrs.len <= 16);
+        const c_attrib_count: u32 = @intCast(attrs.len);
+        for (attrs, 0..) |a, i| {
+            c_attributes[i] = .{
+                .location = a.location,
+                .buffer_slot = a.buffer_slot,
+                .format = @intCast(@backingInt(a.format)),
+                .offset = a.offset,
+            };
         }
 
         var c_buffers: [16]c.SDL_GPUVertexBufferDescription = undefined;
-        var c_buf_count: u32 = 0;
-        if (info.vertex_input_state.vertex_buffer_descriptions) |bufs| {
-            c_buf_count = @intCast(info.vertex_input_state.num_vertex_buffers);
-            std.debug.assert(c_buf_count <= 16);
-            for (0..c_buf_count) |i| {
-                const b = bufs[i];
-                c_buffers[i] = .{
-                    .slot = b.slot,
-                    .pitch = b.pitch,
-                    .input_rate = @intCast(@backingInt(b.input_rate)),
-                    .instance_step_rate = b.instance_step_rate,
-                };
-            }
+        const bufs = info.vertex_input_state.vertex_buffer_descriptions;
+        std.debug.assert(bufs.len <= 16);
+        const c_buf_count: u32 = @intCast(bufs.len);
+        for (bufs, 0..) |b, i| {
+            c_buffers[i] = .{
+                .slot = b.slot,
+                .pitch = b.pitch,
+                .input_rate = @intCast(@backingInt(b.input_rate)),
+                .instance_step_rate = b.instance_step_rate,
+            };
         }
 
         var c_color_targets: [16]c.SDL_GPUColorTargetDescription = undefined;
-        var c_target_count: u32 = 0;
-        if (info.target_info.color_target_descriptions) |targets| {
-            c_target_count = @intCast(info.target_info.num_color_targets);
-            std.debug.assert(c_target_count <= 16);
-            for (0..c_target_count) |i| {
-                const t = targets[i];
-                const bs = t.blend_state;
-                const sc_bf = @backingInt(bs.src_color_blendfactor);
-                const dc_bf = @backingInt(bs.dst_color_blendfactor);
-                const c_op = @backingInt(bs.color_blend_op);
-                const sa_bf = @backingInt(bs.src_alpha_blendfactor);
-                const da_bf = @backingInt(bs.dst_alpha_blendfactor);
-                const a_op = @backingInt(bs.alpha_blend_op);
-                c_color_targets[i] = .{
-                    .format = @intCast(@backingInt(t.format)),
-                    .blend_state = .{
-                        .src_color_blendfactor = @intCast(sc_bf),
-                        .dst_color_blendfactor = @intCast(dc_bf),
-                        .color_blend_op = @intCast(c_op),
-                        .src_alpha_blendfactor = @intCast(sa_bf),
-                        .dst_alpha_blendfactor = @intCast(da_bf),
-                        .alpha_blend_op = @intCast(a_op),
-                        .color_write_mask = bs.color_write_mask,
-                        .enable_blend = bs.enable_blend,
-                        .enable_color_write_mask = bs.enable_color_write_mask,
-                        .padding1 = 0,
-                        .padding2 = 0,
-                    },
-                };
-            }
+        const targets = info.target_info.color_target_descriptions;
+        std.debug.assert(targets.len <= 16);
+        const c_target_count: u32 = @intCast(targets.len);
+        for (targets, 0..) |t, i| {
+            const bs = t.blend_state;
+            const sc_bf = @backingInt(bs.src_color_blendfactor);
+            const dc_bf = @backingInt(bs.dst_color_blendfactor);
+            const c_op = @backingInt(bs.color_blend_op);
+            const sa_bf = @backingInt(bs.src_alpha_blendfactor);
+            const da_bf = @backingInt(bs.dst_alpha_blendfactor);
+            const a_op = @backingInt(bs.alpha_blend_op);
+            c_color_targets[i] = .{
+                .format = @intCast(@backingInt(t.format)),
+                .blend_state = .{
+                    .src_color_blendfactor = @intCast(sc_bf),
+                    .dst_color_blendfactor = @intCast(dc_bf),
+                    .color_blend_op = @intCast(c_op),
+                    .src_alpha_blendfactor = @intCast(sa_bf),
+                    .dst_alpha_blendfactor = @intCast(da_bf),
+                    .alpha_blend_op = @intCast(a_op),
+                    .color_write_mask = bs.color_write_mask,
+                    .enable_blend = bs.enable_blend,
+                    .enable_color_write_mask = bs.enable_color_write_mask,
+                    .padding1 = 0,
+                    .padding2 = 0,
+                },
+            };
         }
 
         const rs = info.rasterizer_state;
         const ms = info.multisample_state;
         const dss = info.depth_stencil_state;
+        const ds_fmt = info.target_info.depth_stencil_format;
         const noop_stencil = c.SDL_GPUStencilOpState{
             .compare_op = c.SDL_GPU_COMPAREOP_ALWAYS,
             .fail_op = c.SDL_GPU_STENCILOP_KEEP,
@@ -1171,9 +1147,9 @@ pub const Device = struct {
                     &c_color_targets
                 else
                     null,
-                .has_depth_stencil_target = info.target_info.has_depth_stencil_target,
+                .has_depth_stencil_target = ds_fmt != null,
                 .depth_stencil_format = @intCast(
-                    @backingInt(info.target_info.depth_stencil_format),
+                    @backingInt(ds_fmt orelse .d16_unorm),
                 ),
                 .padding1 = 0,
                 .padding2 = 0,

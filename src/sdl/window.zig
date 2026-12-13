@@ -179,6 +179,19 @@ pub const Window = extern struct {
         c.SDL_ReleaseWindowFromGPUDevice(device.ptr, self.ptr);
     }
 
+    /// Queries the preferred swapchain texture format for this window on
+    /// `device`.
+    pub fn getSwapchainTextureFormat(
+        self: Window,
+        device: gpu.Device,
+    ) gpu.TextureFormat {
+        const raw_fmt = c.SDL_GetGPUSwapchainTextureFormat(
+            device.ptr,
+            self.ptr,
+        );
+        return @fromBackingInt(@intCast(raw_fmt));
+    }
+
     /// Waits for and acquires the next available swapchain texture for rendering.
     pub fn waitAndAcquireSwapchainTexture(
         self: Window,

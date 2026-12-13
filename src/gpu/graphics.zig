@@ -318,9 +318,7 @@ pub const BlurResources = union(enum) {
             .vertex_shader = vert_shader,
             .fragment_shader = blur_down_frag_shader,
             .vertex_input_state = .{
-                .num_vertex_attributes = quad_vertex_attribs.len,
                 .vertex_attributes = &quad_vertex_attribs,
-                .num_vertex_buffers = quad_vertex_buf_descs.len,
                 .vertex_buffer_descriptions = &quad_vertex_buf_descs,
             },
             .primitive_type = .triangle_list,
@@ -336,10 +334,7 @@ pub const BlurResources = union(enum) {
                 .compare_op = .never,
             },
             .target_info = .{
-                .num_color_targets = 1,
                 .color_target_descriptions = &color_targets,
-                .has_depth_stencil_target = false,
-                .depth_stencil_format = .d16_unorm,
             },
             .props = 0,
         };
@@ -917,8 +912,7 @@ pub const RenderResources = struct {
         const comp_entry = if (is_spirv) "main" else "main0";
 
         const info = sdl.gpu.ComputePipelineCreateInfo{
-            .code_size = comp_code.len,
-            .code = comp_code.ptr,
+            .code = comp_code,
             .entrypoint = comp_entry,
             .format = comp_fmt,
             .num_readonly_storage_textures = spec.ro_textures,
@@ -1395,8 +1389,7 @@ fn createShaderFromFormat(
     const entry = if (is_spirv) "main" else "main0";
 
     const info = sdl.gpu.ShaderCreateInfo{
-        .code_size = code.len,
-        .code = code.ptr,
+        .code = code,
         .entrypoint = entry,
         .format = fmt,
         .stage = stage,
@@ -1469,9 +1462,7 @@ fn makeQuadPipelineInfo(
         .vertex_shader = vertex_shader,
         .fragment_shader = fragment_shader,
         .vertex_input_state = .{
-            .num_vertex_attributes = quad_vertex_attribs.len,
             .vertex_attributes = &quad_vertex_attribs,
-            .num_vertex_buffers = quad_vertex_buf_descs.len,
             .vertex_buffer_descriptions = &quad_vertex_buf_descs,
         },
         .primitive_type = .triangle_list,
@@ -1487,10 +1478,7 @@ fn makeQuadPipelineInfo(
             .compare_op = .never,
         },
         .target_info = .{
-            .num_color_targets = 1,
             .color_target_descriptions = color_targets,
-            .has_depth_stencil_target = false,
-            .depth_stencil_format = .d16_unorm,
         },
         .props = 0,
     };
@@ -1508,7 +1496,7 @@ pub fn initGpuResources(
     initial_dpi_scale: f32,
 ) !RenderResources {
     const target_format = switch (target) {
-        .window => |win| dev.getSwapchainTextureFormat(win),
+        .window => |win| win.getSwapchainTextureFormat(dev),
         .headless => sdl.gpu.TextureFormat.rgba8_unorm,
     };
 
@@ -1676,9 +1664,7 @@ pub fn initGpuResources(
         &color_targets,
     );
     sdf_pipeline_info.vertex_input_state = .{
-        .num_vertex_attributes = sdf_vertex_attribs.len,
         .vertex_attributes = &sdf_vertex_attribs,
-        .num_vertex_buffers = sdf_vertex_buf_descs.len,
         .vertex_buffer_descriptions = &sdf_vertex_buf_descs,
     };
     const sdf_pipeline = dev.createPipeline(&sdf_pipeline_info) orelse {

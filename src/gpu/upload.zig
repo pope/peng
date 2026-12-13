@@ -1150,8 +1150,7 @@ test "uploadSurfaceToGpu - compute pipeline unpacks RGB24 and BGR24 pixels" {
     const comp_code = if (is_spirv) comp_code_spv else comp_code_msl;
 
     const comp_info = sdl.gpu.ComputePipelineCreateInfo{
-        .code_size = comp_code.len,
-        .code = comp_code.ptr,
+        .code = comp_code,
         .entrypoint = if (is_spirv) "main" else "main0",
         .format = if (is_spirv)
             sdl.gpu.ShaderFormat.spirv

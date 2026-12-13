@@ -1447,7 +1447,7 @@ fn executeFrameImpl(
                 target_tex = st;
                 target_w = swap_w;
                 target_h = swap_h;
-                target_format = dev.getSwapchainTextureFormat(win);
+                target_format = win.getSwapchainTextureFormat(dev);
             }
         },
     }
