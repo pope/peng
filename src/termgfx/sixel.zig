@@ -2,8 +2,10 @@ const builtin = @import("builtin");
 const geom = @import("geom");
 const parallel = @import("parallel.zig");
 const std = @import("std");
+const transfer = @import("transfer.zig");
 
 const PositiveDimsU32 = geom.PositiveDimsU32;
+const validateStridedPixels = transfer.validateStridedPixels;
 
 const max_colors: usize = 256;
 const max_preview_dim: u32 = 4096;
@@ -1131,17 +1133,15 @@ fn writeSixelPreviewImpl(
     pitch: usize,
     dims: PositiveDimsU32,
 ) !void {
-    if (dims.w == 0 or dims.h == 0) return error.InvalidDimensions;
-    if (dims.w > max_preview_dim or dims.h > max_preview_dim) {
-        return error.DimensionsTooLarge;
-    }
+    _ = try validateStridedPixels(
+        rgba_pixels,
+        pitch,
+        dims,
+        4,
+        max_preview_dim,
+    );
     const w: usize = @intCast(dims.w);
     const h: usize = @intCast(dims.h);
-    const row_bytes = w * 4;
-    if (pitch < row_bytes) return error.InvalidPitch;
-    if (@as(u64, h - 1) *| @as(u64, pitch) +| row_bytes > rgba_pixels.len) {
-        return error.BufferTooSmall;
-    }
 
     const indexed = try allocator.alloc(u8, w * h);
     defer allocator.free(indexed);

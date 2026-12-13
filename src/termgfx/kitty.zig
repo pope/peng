@@ -2,10 +2,14 @@ const base64 = @import("base64.zig");
 const detect = @import("detect.zig");
 const geom = @import("geom");
 const std = @import("std");
+const transfer = @import("transfer.zig");
 
 const CellDims = detect.CellDims;
 const CellPixelSize = detect.CellPixelSize;
+const KittyTransferResult = transfer.KittyTransferResult;
 const PositiveDimsU32 = geom.PositiveDimsU32;
+const TransportMode = detect.TransportMode;
+const validateStridedPixels = transfer.validateStridedPixels;
 
 /// UTF-8 encoding of Kitty's Unicode placeholder codepoint `U+10EEEE`.
 const placeholder_utf8 = "\xF4\x8E\xBB\xAE";
@@ -114,24 +118,16 @@ pub fn validateMedium(
             }
         },
         .direct_rgb => |d| {
-            if (dims.w > 4096 or dims.h > 4096) return error.DimensionsTooLarge;
-            const row_bytes = @as(u64, dims.w) * 3;
-            if (d.pitch < row_bytes) return error.InvalidPitch;
-            if (@as(u64, dims.h - 1) *| @as(u64, d.pitch) +| row_bytes >
-                d.rgb_pixels.len)
-            {
-                return error.BufferTooSmall;
-            }
+            _ = try validateStridedPixels(d.rgb_pixels, d.pitch, dims, 3, 4096);
         },
         .direct_rgba => |d| {
-            if (dims.w > 4096 or dims.h > 4096) return error.DimensionsTooLarge;
-            const row_bytes = @as(u64, dims.w) * 4;
-            if (d.pitch < row_bytes) return error.InvalidPitch;
-            if (@as(u64, dims.h - 1) *| @as(u64, d.pitch) +| row_bytes >
-                d.rgba_pixels.len)
-            {
-                return error.BufferTooSmall;
-            }
+            _ = try validateStridedPixels(
+                d.rgba_pixels,
+                d.pitch,
+                dims,
+                4,
+                4096,
+            );
         },
         .direct_png => |png| {
             if (png.len == 0) return error.EmptyPayload;
@@ -288,6 +284,150 @@ fn formatIdParam(buf: []u8, image_id: ?u24) []const u8 {
     return std.mem.print(buf, ",i={d}", .{id}) catch unreachable;
 }
 
+/// Target scope for `writeKittyDelete` (`a=d`).
+pub const KittyDeleteTarget = union(enum) {
+    all,
+    by_id: struct {
+        id: u32,
+        free_data: bool = false,
+    },
+};
+
+/// Writes a Kitty Graphics Protocol delete (`a=d`) sequence to `writer`,
+/// wrapped in `tmux` DCS passthrough when `transport != .direct`.
+pub fn writeKittyDelete(
+    writer: *std.Io.Writer,
+    target: KittyDeleteTarget,
+    transport: TransportMode,
+) !void {
+    const tmux_wrap = switch (transport) {
+        .direct => false,
+        .tmux_passthrough, .tmux_unicode_placeholders => true,
+    };
+    const prefix = if (tmux_wrap) "\x1bPtmux;\x1b\x1b_G" else "\x1b_G";
+    const suffix = if (tmux_wrap) "\x1b\x1b\\\x1b\\" else "\x1b\\";
+    switch (target) {
+        .all => try writer.print("{s}a=d,d=A,q=2{s}", .{ prefix, suffix }),
+        .by_id => |t| {
+            const d_code: u8 = if (t.free_data) 'I' else 'i';
+            try writer.print(
+                "{s}a=d,d={c},i={d},q=2{s}",
+                .{ prefix, d_code, t.id, suffix },
+            );
+        },
+    }
+}
+
+/// Placement parameters for format-aware Kitty `a=T` transmit and `a=p`
+/// re-placement escape sequences.
+pub const KittyTransmitPlacement = struct {
+    image_id: u32,
+    placement_id: ?u32 = null,
+    z_index: ?i32 = null,
+    no_cursor_move: bool = false,
+    cell_x_offset: u32 = 0,
+    cell_y_offset: u32 = 0,
+    cols: ?u32 = null,
+    rows: ?u32 = null,
+};
+
+fn formatPlacementOptions(
+    buf: []u8,
+    p: KittyTransmitPlacement,
+) []const u8 {
+    var len: usize = 0;
+    const id_s = std.mem.print(buf[len..], ",i={d}", .{p.image_id}) catch
+        unreachable;
+    len += id_s.len;
+    if (p.placement_id) |pid| {
+        const s = std.mem.print(buf[len..], ",p={d}", .{pid}) catch unreachable;
+        len += s.len;
+    }
+    if (p.z_index) |z| {
+        const s = std.mem.print(buf[len..], ",z={d}", .{z}) catch unreachable;
+        len += s.len;
+    }
+    if (p.no_cursor_move) {
+        const s = std.mem.print(buf[len..], ",C=1", .{}) catch unreachable;
+        len += s.len;
+    }
+    if (p.cell_x_offset > 0) {
+        const s = std.mem.print(buf[len..], ",X={d}", .{p.cell_x_offset}) catch
+            unreachable;
+        len += s.len;
+    }
+    if (p.cell_y_offset > 0) {
+        const s = std.mem.print(buf[len..], ",Y={d}", .{p.cell_y_offset}) catch
+            unreachable;
+        len += s.len;
+    }
+    if (p.cols) |c| {
+        const s = std.mem.print(buf[len..], ",c={d}", .{c}) catch unreachable;
+        len += s.len;
+    }
+    if (p.rows) |r| {
+        const s = std.mem.print(buf[len..], ",r={d}", .{r}) catch unreachable;
+        len += s.len;
+    }
+    return buf[0..len];
+}
+
+/// Validates a local `KittyTransferResult` name before opening a synchronized
+/// terminal output block.
+pub fn validateKittyTransfer(transfer_res: KittyTransferResult) !void {
+    const name = transfer_res.name();
+    if (name.len == 0) return error.EmptyPayload;
+    if (std.base64.standard.Encoder.calcSize(name.len) > 512) {
+        return error.PathTooLong;
+    }
+}
+
+/// Writes a format-aware (`f=24` or `f=32`) Kitty `a=T` transmit+place
+/// sequence for a local `KittyTransferResult` (`t=s` or `t=t`).
+pub fn writeKittyTransmit(
+    writer: *std.Io.Writer,
+    transfer_res: KittyTransferResult,
+    placement: KittyTransmitPlacement,
+) !void {
+    try validateKittyTransfer(transfer_res);
+    var b64_buf: [512]u8 = undefined;
+    const encoded = std.base64.standard.Encoder.encode(
+        &b64_buf,
+        transfer_res.name(),
+    );
+    const fmt_num: u8 = switch (transfer_res.format) {
+        .rgb => 24,
+        .rgba => 32,
+    };
+    const medium_ch: u8 = switch (transfer_res.kind) {
+        .shared_memory => 's',
+        .temp_file => 't',
+    };
+    var opt_buf: [128]u8 = undefined;
+    const opts = formatPlacementOptions(&opt_buf, placement);
+    try writer.print(
+        "\x1b_Ga=T,f={d},s={d},v={d}{s},t={c},q=2;{s}\x1b\\",
+        .{
+            fmt_num,
+            transfer_res.dims.w,
+            transfer_res.dims.h,
+            opts,
+            medium_ch,
+            encoded,
+        },
+    );
+}
+
+/// Writes a Kitty `a=p` placement-only sequence for an already-uploaded image.
+pub fn writeKittyPlace(
+    writer: *std.Io.Writer,
+    placement: KittyTransmitPlacement,
+) !void {
+    var opt_buf: [128]u8 = undefined;
+    const opts = formatPlacementOptions(&opt_buf, placement);
+    try writer.print("\x1b_Ga=p{s},q=2\x1b\\", .{opts});
+}
+
 /// Writes a standard Kitty Graphics Protocol escape sequence (`t=t`, `t=s`, or
 /// chunked `t=d`) to `writer` using native pixel dimensions. When `image_id`
 /// is non-null, includes `i=<id>` for flicker-free in-place frame replacement.
@@ -300,7 +440,7 @@ pub fn writeKittyStandard(
 ) !void {
     try validateMedium(medium, dims, image_id);
     if (clear_first) {
-        try writer.writeAll("\x1b_Ga=d,d=A,q=2\x1b\\");
+        try writeKittyDelete(writer, .all, .direct);
     }
     var id_buf: [16]u8 = undefined;
     const id_param = formatIdParam(&id_buf, image_id);

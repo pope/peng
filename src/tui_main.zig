@@ -1042,61 +1042,36 @@ fn tryWriteDirectKittyLocal(
         target.is_remote,
         compress,
     );
-    switch (eff) {
-        .shm, .temp_file => {},
-        .auto => if (target.is_remote) return null,
+    const method: termgfx.KittyLocalMethod = switch (eff) {
+        .shm => .shm,
+        .temp_file => .temp_file,
+        .auto => if (target.is_remote) return null else .auto,
         .direct, .direct_rgba => return null,
-    }
+    };
     const max_u16: u32 = std.math.maxInt(u16);
     switch (payload) {
         .rgb24 => |rb| {
             if (rb.dims.w > max_u16 or rb.dims.h > max_u16) return null;
             const pitch: usize = @as(usize, rb.dims.w) * 3;
-            return switch (eff) {
-                .shm => termgfx.writeRgb24KittyShm(
-                    io,
-                    rb.rgb_pixels,
-                    pitch,
-                    rb.dims,
-                ) catch null,
-                .temp_file => termgfx.writeRgb24KittyTempFile(
-                    io,
-                    rb.rgb_pixels,
-                    pitch,
-                    rb.dims,
-                ) catch null,
-                .auto => termgfx.writeRgb24KittyLocal(
-                    io,
-                    rb.rgb_pixels,
-                    pitch,
-                    rb.dims,
-                ) catch null,
-                .direct, .direct_rgba => unreachable,
-            };
+            return termgfx.writePixelsKitty(
+                io,
+                rb.rgb_pixels,
+                pitch,
+                rb.dims,
+                .rgb,
+                method,
+            ) catch null;
         },
         .rgba => |rb| {
             if (rb.dims.w > max_u16 or rb.dims.h > max_u16) return null;
-            return switch (eff) {
-                .shm => termgfx.writeRgbaKittyShm(
-                    io,
-                    rb.pixels,
-                    rb.pitch,
-                    rb.dims,
-                ) catch null,
-                .temp_file => termgfx.writeRgbaKittyTempFile(
-                    io,
-                    rb.pixels,
-                    rb.pitch,
-                    rb.dims,
-                ) catch null,
-                .auto => termgfx.writeRgbaKittyLocal(
-                    io,
-                    rb.pixels,
-                    rb.pitch,
-                    rb.dims,
-                ) catch null,
-                .direct, .direct_rgba => unreachable,
-            };
+            return termgfx.writePixelsKitty(
+                io,
+                rb.pixels,
+                rb.pitch,
+                rb.dims,
+                .rgba,
+                method,
+            ) catch null;
         },
         .png_filtered, .sixel_keys => return null,
     }

@@ -290,23 +290,45 @@ fn writeStridedFd(
     }
 }
 
+/// Validated row stride and byte extents for a strided pixel buffer.
+pub const ValidatedStridedPixels = struct {
+    row_bytes: usize,
+    total_bytes: usize,
+    h: usize,
+};
+
+/// Validates non-zero `dims` (optionally capped by `max_dim`), `pitch`, and
+/// `pixels.len` for a strided `bpp`-byte-per-pixel image buffer.
+pub fn validateStridedPixels(
+    pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+    bpp: usize,
+    max_dim: ?u32,
+) !ValidatedStridedPixels {
+    if (dims.w == 0 or dims.h == 0) return error.InvalidDimensions;
+    if (max_dim) |cap| {
+        if (dims.w > cap or dims.h > cap) return error.DimensionsTooLarge;
+    }
+    const w: usize = @intCast(dims.w);
+    const h: usize = @intCast(dims.h);
+    const row_bytes = std.math.mul(usize, w, bpp) catch
+        return error.DimensionsTooLarge;
+    const total_bytes = std.math.mul(usize, row_bytes, h) catch
+        return error.DimensionsTooLarge;
+    if (pitch < row_bytes) return error.InvalidPitch;
+    const req = @as(u64, h - 1) *| @as(u64, pitch) +| @as(u64, row_bytes);
+    if (req > pixels.len) return error.BufferTooSmall;
+    return .{ .row_bytes = row_bytes, .total_bytes = total_bytes, .h = h };
+}
+
 fn validatePixelBuffer(
     pixels: []const u8,
     pitch: usize,
     dims: PositiveDimsU32,
     bpp: usize,
-) !struct { row_bytes: usize, total_bytes: usize, h: usize } {
-    if (dims.w == 0 or dims.h == 0) return error.InvalidDimensions;
-    const w: usize = @intCast(dims.w);
-    const h: usize = @intCast(dims.h);
-    const row_bytes = std.math.mul(usize, w, bpp) catch
-        return error.ShmSizeOverflow;
-    const total_bytes = std.math.mul(usize, row_bytes, h) catch
-        return error.ShmSizeOverflow;
-    if (pitch < row_bytes) return error.InvalidPitch;
-    const req = @as(u64, h - 1) *| @as(u64, pitch) +| @as(u64, row_bytes);
-    if (req > pixels.len) return error.BufferTooSmall;
-    return .{ .row_bytes = row_bytes, .total_bytes = total_bytes, .h = h };
+) !ValidatedStridedPixels {
+    return validateStridedPixels(pixels, pitch, dims, bpp, null);
 }
 
 fn writePixelsKittyShm(
@@ -471,71 +493,29 @@ fn writePixelsKittyLocal(
     return writePixelsKittyTempFile(io, pixels, pitch, dims, format);
 }
 
-/// Writes strided RGBA32 pixels (`dims`) to POSIX shared memory (`t=s`).
-/// Returns `error.UnsupportedPlatform` on Windows or non-libc builds.
-pub fn writeRgbaKittyShm(
-    io: std.Io,
-    rgba_pixels: []const u8,
-    pitch: usize,
-    dims: PositiveDimsU32,
-) !KittyTransferResult {
-    return writePixelsKittyShm(io, rgba_pixels, pitch, dims, .rgba);
-}
+/// Local OS transport medium selection for `writePixelsKitty`.
+pub const KittyLocalMethod = enum {
+    shm,
+    temp_file,
+    auto,
+};
 
-/// Writes strided RGBA32 pixels (`dims`) to a temporary file (`t=t`) in
-/// `/dev/shm`, `/tmp`, or the Windows temp directory.
-pub fn writeRgbaKittyTempFile(
+/// Writes strided RGB24 or RGBA32 pixels (`dims`) to a local Kitty transfer
+/// object using `method` (POSIX shared memory `t=s`, temp file `t=t`, or
+/// `.auto` which tries SHM first and falls back to a temp file).
+pub fn writePixelsKitty(
     io: std.Io,
-    rgba_pixels: []const u8,
+    pixels: []const u8,
     pitch: usize,
     dims: PositiveDimsU32,
+    format: KittyTransferFormat,
+    method: KittyLocalMethod,
 ) !KittyTransferResult {
-    return writePixelsKittyTempFile(io, rgba_pixels, pitch, dims, .rgba);
-}
-
-/// Writes strided RGBA32 pixels (`dims`) to POSIX shared memory (`t=s`) when
-/// available, falling back to a temporary file (`t=t`) if `shm_open` is
-/// unavailable.
-pub fn writeRgbaKittyLocal(
-    io: std.Io,
-    rgba_pixels: []const u8,
-    pitch: usize,
-    dims: PositiveDimsU32,
-) !KittyTransferResult {
-    return writePixelsKittyLocal(io, rgba_pixels, pitch, dims, .rgba);
-}
-
-/// Writes strided RGB24 pixels (`dims`) to POSIX shared memory (`t=s`,
-/// `f=24`). Returns `error.UnsupportedPlatform` on Windows or non-libc builds.
-pub fn writeRgb24KittyShm(
-    io: std.Io,
-    rgb_pixels: []const u8,
-    pitch: usize,
-    dims: PositiveDimsU32,
-) !KittyTransferResult {
-    return writePixelsKittyShm(io, rgb_pixels, pitch, dims, .rgb);
-}
-
-/// Writes strided RGB24 pixels (`dims`) to a temporary file (`t=t`, `f=24`)
-/// in `/dev/shm`, `/tmp`, or the Windows temp directory.
-pub fn writeRgb24KittyTempFile(
-    io: std.Io,
-    rgb_pixels: []const u8,
-    pitch: usize,
-    dims: PositiveDimsU32,
-) !KittyTransferResult {
-    return writePixelsKittyTempFile(io, rgb_pixels, pitch, dims, .rgb);
-}
-
-/// Writes strided RGB24 pixels (`dims`) to POSIX shared memory (`t=s`,
-/// `f=24`) when available, falling back to a temporary file (`t=t`, `f=24`).
-pub fn writeRgb24KittyLocal(
-    io: std.Io,
-    rgb_pixels: []const u8,
-    pitch: usize,
-    dims: PositiveDimsU32,
-) !KittyTransferResult {
-    return writePixelsKittyLocal(io, rgb_pixels, pitch, dims, .rgb);
+    return switch (method) {
+        .shm => writePixelsKittyShm(io, pixels, pitch, dims, format),
+        .temp_file => writePixelsKittyTempFile(io, pixels, pitch, dims, format),
+        .auto => writePixelsKittyLocal(io, pixels, pitch, dims, format),
+    };
 }
 
 test "writeRgbaKittyTempFile writes strided RGBA32 tightly and cleans up" {
@@ -554,11 +534,13 @@ test "writeRgbaKittyTempFile writes strided RGBA32 tightly and cleans up" {
         }
     }
 
-    const res = try writeRgbaKittyTempFile(
+    const res = try writePixelsKitty(
         io,
         &pixels,
         pitch,
         .{ .w = w, .h = h },
+        .rgba,
+        .temp_file,
     );
     defer res.cleanup(io);
 
@@ -650,11 +632,13 @@ test "writeRgb24KittyTempFile writes tightly packed RGB24 and sets format" {
         1,  2,  3,  4,  5,  6,  7,  8,  9,  99, 99, 99,
         10, 11, 12, 13, 14, 15, 16, 17, 18, 88, 88, 88,
     };
-    const res = try writeRgb24KittyTempFile(
+    const res = try writePixelsKitty(
         io,
         &px,
         pitch,
         .{ .w = w, .h = h },
+        .rgb,
+        .temp_file,
     );
     defer res.cleanup(io);
 

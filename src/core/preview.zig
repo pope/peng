@@ -53,6 +53,23 @@ pub const PreviewSurface = struct {
     pub fn deinit(self: PreviewSurface) void {
         self.surface.destroy();
     }
+
+    /// Returns a validated strided RGBA32 view over this surface's pixels.
+    pub fn rgbaView(self: PreviewSurface) !termgfx.RgbaView {
+        if (self.dims.w == 0 or self.dims.h == 0) {
+            return error.InvalidDimensions;
+        }
+        const raw_pitch = self.surface.pitch();
+        if (raw_pitch < 0) return error.InvalidPitch;
+        const pitch: usize = @intCast(raw_pitch);
+        const total = std.math.mul(usize, pitch, @as(usize, self.dims.h)) catch
+            return error.DimensionsTooLarge;
+        return .{
+            .pixels = self.surface.pixels()[0..total],
+            .pitch = pitch,
+            .dims = self.dims,
+        };
+    }
 };
 
 const DecodedPreviewSource = struct {
@@ -482,51 +499,22 @@ pub fn renderPreviewToOutputFile(
 
 const has_posix_shm = builtin.os.tag != .windows and builtin.link_libc;
 
-fn surfaceRgbaSlice(
-    surf: sdl.Surface,
-    dims: PositiveDimsU32,
-) !struct { pixels: []const u8, pitch: usize } {
-    if (dims.w == 0 or dims.h == 0) return error.InvalidDimensions;
-    const raw_pitch = surf.pitch();
-    if (raw_pitch < 0) return error.InvalidPitch;
-    const pitch: usize = @intCast(raw_pitch);
-    const total = std.math.mul(usize, pitch, @as(usize, dims.h)) catch
-        return error.ShmSizeOverflow;
-    return .{ .pixels = surf.pixels()[0..total], .pitch = pitch };
-}
-
-/// Writes an already-rendered RGBA32 `sdl.Surface` (`dims`) to POSIX shared
-/// memory (`t=s`). Returns `error.UnsupportedPlatform` on Windows.
-pub fn writeSurfaceKittyShm(
+/// Writes an already-rendered RGBA32 `PreviewSurface` to a local Kitty
+/// transfer object using `method` (POSIX SHM, temp file, or auto fallback).
+pub fn writeSurfaceKitty(
     io: std.Io,
-    surface: sdl.Surface,
-    dims: PositiveDimsU32,
+    preview: PreviewSurface,
+    method: termgfx.KittyLocalMethod,
 ) !KittyTransferResult {
-    const view = try surfaceRgbaSlice(surface, dims);
-    return termgfx.writeRgbaKittyShm(io, view.pixels, view.pitch, dims);
-}
-
-/// Writes an already-rendered RGBA32 `sdl.Surface` (`dims`) to a temporary
-/// file (`t=t`) in `/dev/shm`, `/tmp`, or the Windows temp directory.
-pub fn writeSurfaceKittyTempFile(
-    io: std.Io,
-    surface: sdl.Surface,
-    dims: PositiveDimsU32,
-) !KittyTransferResult {
-    const view = try surfaceRgbaSlice(surface, dims);
-    return termgfx.writeRgbaKittyTempFile(io, view.pixels, view.pitch, dims);
-}
-
-/// Writes an already-rendered RGBA32 `sdl.Surface` (`dims`) to POSIX shared
-/// memory (`t=s`) when available, falling back to a temporary file (`t=t`) if
-/// `shm_open` is unavailable.
-pub fn writeSurfaceKittyLocal(
-    io: std.Io,
-    surface: sdl.Surface,
-    dims: PositiveDimsU32,
-) !KittyTransferResult {
-    const view = try surfaceRgbaSlice(surface, dims);
-    return termgfx.writeRgbaKittyLocal(io, view.pixels, view.pitch, dims);
+    const view = try preview.rgbaView();
+    return termgfx.writePixelsKitty(
+        io,
+        view.pixels,
+        view.pitch,
+        view.dims,
+        .rgba,
+        method,
+    );
 }
 
 /// Decodes, orients, and scales `path` to fit within `max_dims`, then writes
@@ -551,11 +539,7 @@ pub fn renderPreviewRgbaFile(
     );
     defer preview.deinit();
 
-    const tmp_res = try writeSurfaceKittyTempFile(
-        io,
-        preview.surface,
-        preview.dims,
-    );
+    const tmp_res = try writeSurfaceKitty(io, preview, .temp_file);
     const res: PreviewRenderResult = .{
         .path_buf = tmp_res.name_buf,
         .path_len = tmp_res.name_len,
@@ -618,7 +602,7 @@ test "writeSurfaceKittyLocal writes RGBA32 to local transfer and cleans up" {
     );
     defer preview.deinit();
 
-    const res = try writeSurfaceKittyLocal(io, preview.surface, preview.dims);
+    const res = try writeSurfaceKitty(io, preview, .auto);
     defer res.cleanup(io);
 
     try std.testing.expect(res.dims.w <= 160);
@@ -694,11 +678,11 @@ test "strided Kitty shm and temp-file writers pack multi-batch rows cleanly" {
     ) orelse return error.SurfaceCreationFailed;
     defer surf.destroy();
 
-    const tmp_res = try writeSurfaceKittyTempFile(
-        io,
-        surf,
-        .{ .w = w, .h = h },
-    );
+    const preview: PreviewSurface = .{
+        .surface = surf,
+        .dims = .{ .w = w, .h = h },
+    };
+    const tmp_res = try writeSurfaceKitty(io, preview, .temp_file);
     defer tmp_res.cleanup(io);
     const tmp_bytes = try std.Io.Dir.readFileAlloc(
         std.Io.Dir.cwd(),
@@ -711,7 +695,7 @@ test "strided Kitty shm and temp-file writers pack multi-batch rows cleanly" {
     try std.testing.expectEqualSlices(u8, expected, tmp_bytes);
 
     if (comptime has_posix_shm and builtin.os.tag == .linux) {
-        const shm_res = try writeSurfaceKittyShm(io, surf, .{ .w = w, .h = h });
+        const shm_res = try writeSurfaceKitty(io, preview, .shm);
         defer shm_res.cleanup(io);
         var path_buf: [64]u8 = undefined;
         const shm_path = try std.mem.print(

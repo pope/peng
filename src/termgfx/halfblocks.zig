@@ -1,9 +1,11 @@
 const detect = @import("detect.zig");
 const geom = @import("geom");
 const std = @import("std");
+const transfer = @import("transfer.zig");
 
 const CellPixelSize = detect.CellPixelSize;
 const PositiveDimsU32 = geom.PositiveDimsU32;
+const validateStridedPixels = transfer.validateStridedPixels;
 
 const upper_half_block = "\xe2\x96\x80"; // U+2580 '▀'
 const lower_half_block = "\xe2\x96\x84"; // U+2584 '▄'
@@ -260,12 +262,7 @@ pub fn writeHalfblocksPreview(
     dims: PositiveDimsU32,
     cell_px: ?CellPixelSize,
 ) !void {
-    if (dims.w == 0 or dims.h == 0) return error.InvalidDimensions;
-    if (dims.w > 4096 or dims.h > 4096) return error.DimensionsTooLarge;
-    const row_bytes = @as(u64, dims.w) * 4;
-    if (pitch < row_bytes) return error.InvalidPitch;
-    const required = @as(u64, dims.h - 1) *| @as(u64, pitch) +| row_bytes;
-    if (required > rgba_pixels.len) return error.BufferTooSmall;
+    _ = try validateStridedPixels(rgba_pixels, pitch, dims, 4, 4096);
 
     const Grid = struct { w: u32, h: u32, direct: bool };
     const grid: Grid = if (cell_px) |cp| blk: {

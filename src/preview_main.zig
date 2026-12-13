@@ -10,9 +10,7 @@ const PreviewSurface = core.preview.PreviewSurface;
 const renderPreviewSurface = core.preview.renderPreviewSurface;
 const renderPreviewToOutputFile = core.preview.renderPreviewToOutputFile;
 const ThumbCacheConfig = thumbcache.ThumbCacheConfig;
-const writeSurfaceKittyLocal = core.preview.writeSurfaceKittyLocal;
-const writeSurfaceKittyShm = core.preview.writeSurfaceKittyShm;
-const writeSurfaceKittyTempFile = core.preview.writeSurfaceKittyTempFile;
+const writeSurfaceKitty = core.preview.writeSurfaceKitty;
 
 fn renderSurfaceOrExit(
     gpa: std.mem.Allocator,
@@ -37,17 +35,16 @@ fn renderSurfaceOrExit(
     };
 }
 
-const SurfaceRgbaView = struct {
-    pixels: []const u8,
-    pitch: usize,
-};
-
-fn surfaceRgbaView(preview: PreviewSurface) SurfaceRgbaView {
-    const pitch: usize = @intCast(preview.surface.pitch());
-    const h_usize: usize = @intCast(preview.dims.h);
-    return .{
-        .pixels = preview.surface.pixels()[0 .. pitch * h_usize],
-        .pitch = pitch,
+fn surfaceRgbaViewOrExit(
+    preview: PreviewSurface,
+    target_path: []const u8,
+) termgfx.RgbaView {
+    return preview.rgbaView() catch |err| {
+        std.log.err(
+            "Invalid preview surface for '{s}': {s}",
+            .{ target_path, @errorName(err) },
+        );
+        std.process.exit(1);
     };
 }
 
@@ -137,19 +134,17 @@ pub fn main(init: std.process.Init) !void {
 
             switch (kitty_cfg.transfer) {
                 .shm, .temp_file => {
-                    const res = (switch (kitty_cfg.transfer) {
-                        .shm => writeSurfaceKittyShm(
-                            io,
-                            preview.surface,
-                            preview.dims,
-                        ),
-                        .temp_file => writeSurfaceKittyTempFile(
-                            io,
-                            preview.surface,
-                            preview.dims,
-                        ),
-                        .auto, .direct, .direct_rgba => unreachable,
-                    }) catch |err| {
+                    const method: termgfx.KittyLocalMethod =
+                        switch (kitty_cfg.transfer) {
+                            .shm => .shm,
+                            .temp_file => .temp_file,
+                            .auto, .direct, .direct_rgba => unreachable,
+                        };
+                    const res = writeSurfaceKitty(
+                        io,
+                        preview,
+                        method,
+                    ) catch |err| {
                         std.log.err(
                             "Failed to write Kitty preview for '{s}': {s}",
                             .{ target_path, @errorName(err) },
@@ -173,7 +168,7 @@ pub fn main(init: std.process.Init) !void {
                     return;
                 },
                 .direct_rgba => {
-                    const rgba = surfaceRgbaView(preview);
+                    const rgba = surfaceRgbaViewOrExit(preview, target_path);
                     const is_opaque = termgfx.isRgbaOpaque(
                         rgba.pixels,
                         rgba.pitch,
@@ -231,11 +226,7 @@ pub fn main(init: std.process.Init) !void {
                 .direct => {},
                 .auto => {
                     if (!target.is_remote) {
-                        if (writeSurfaceKittyLocal(
-                            io,
-                            preview.surface,
-                            preview.dims,
-                        )) |res| {
+                        if (writeSurfaceKitty(io, preview, .auto)) |res| {
                             const medium: termgfx.KittyMedium =
                                 switch (res.kind) {
                                     .shared_memory => .{
@@ -265,7 +256,7 @@ pub fn main(init: std.process.Init) !void {
                 },
             }
 
-            const rgba = surfaceRgbaView(preview);
+            const rgba = surfaceRgbaViewOrExit(preview, target_path);
             const png_backend: ?termgfx.PngZlibBackend =
                 if (deflate.available) .{
                     .compress_zlib = deflate.zlibCompressAlloc,
@@ -275,13 +266,7 @@ pub fn main(init: std.process.Init) !void {
             const png_bytes = termgfx.encodePngParallelAlloc(
                 gpa,
                 io,
-                .{
-                    .rgba = .{
-                        .pixels = rgba.pixels,
-                        .pitch = rgba.pitch,
-                        .dims = preview.dims,
-                    },
-                },
+                .{ .rgba = rgba },
                 .level_1,
                 if (target.is_remote) .paeth else .sub,
                 png_backend,
@@ -313,19 +298,12 @@ pub fn main(init: std.process.Init) !void {
                 max_dims,
             );
             defer preview.deinit();
-            const rgba = surfaceRgbaView(preview);
+            const rgba = surfaceRgbaViewOrExit(preview, target_path);
             if (!termgfx.writePreviewToStdout(io, .{
                 .sixel = .{
                     .allocator = gpa,
                     .io = io,
-                    .dims = preview.dims,
-                    .source = .{
-                        .rgba = .{
-                            .pixels = rgba.pixels,
-                            .pitch = rgba.pitch,
-                            .dims = preview.dims,
-                        },
-                    },
+                    .source = .{ .rgba = rgba },
                 },
             }, preview_opts)) {
                 std.process.exit(1);
@@ -371,7 +349,7 @@ pub fn main(init: std.process.Init) !void {
                 max_dims,
             );
             defer preview.deinit();
-            const rgba = surfaceRgbaView(preview);
+            const rgba = surfaceRgbaViewOrExit(preview, target_path);
 
             var hb_opts = preview_opts;
             if (hb_opts.cell_px == null) {

@@ -581,47 +581,28 @@ fn encodeJobOffThread(
                         h_u16,
                         out_buf,
                     ),
-                    .shm => shm_blk: {
-                        const transfer = switch (readback.format) {
-                            .rgb24 => try termgfx.writeRgb24KittyShm(
-                                io,
-                                readback.pixels,
-                                readback.pitch,
-                                readback.dims,
-                            ),
-                            .rgba => try termgfx.writeRgbaKittyShm(
-                                io,
-                                readback.pixels,
-                                readback.pitch,
-                                readback.dims,
-                            ),
-                            .png_filtered, .sixel_keys => unreachable,
-                        };
-                        break :shm_blk .{
-                            .vaxis_kitty_transfer = .{
-                                .transfer = transfer,
-                                .w = w_u16,
-                                .h = h_u16,
-                            },
-                        };
-                    },
-                    .temp_file => tmp_blk: {
-                        const transfer = switch (readback.format) {
-                            .rgb24 => try termgfx.writeRgb24KittyTempFile(
-                                io,
-                                readback.pixels,
-                                readback.pitch,
-                                readback.dims,
-                            ),
-                            .rgba => try termgfx.writeRgbaKittyTempFile(
-                                io,
-                                readback.pixels,
-                                readback.pitch,
-                                readback.dims,
-                            ),
-                            .png_filtered, .sixel_keys => unreachable,
-                        };
-                        break :tmp_blk .{
+                    .shm, .temp_file => local_blk: {
+                        const transfer_fmt: termgfx.KittyTransferFormat =
+                            switch (readback.format) {
+                                .rgb24 => .rgb,
+                                .rgba => .rgba,
+                                .png_filtered, .sixel_keys => unreachable,
+                            };
+                        const method: termgfx.KittyLocalMethod =
+                            switch (eff_transfer) {
+                                .shm => .shm,
+                                .temp_file => .temp_file,
+                                .auto, .direct, .direct_rgba => unreachable,
+                            };
+                        const transfer = try termgfx.writePixelsKitty(
+                            io,
+                            readback.pixels,
+                            readback.pitch,
+                            readback.dims,
+                            transfer_fmt,
+                            method,
+                        );
+                        break :local_blk .{
                             .vaxis_kitty_transfer = .{
                                 .transfer = transfer,
                                 .w = w_u16,
@@ -643,21 +624,20 @@ fn encodeJobOffThread(
                                 out_buf,
                             );
                         }
-                        const local_res = switch (readback.format) {
-                            .rgb24 => termgfx.writeRgb24KittyLocal(
-                                io,
-                                readback.pixels,
-                                readback.pitch,
-                                readback.dims,
-                            ),
-                            .rgba => termgfx.writeRgbaKittyLocal(
-                                io,
-                                readback.pixels,
-                                readback.pitch,
-                                readback.dims,
-                            ),
-                            .png_filtered, .sixel_keys => unreachable,
-                        };
+                        const transfer_fmt: termgfx.KittyTransferFormat =
+                            switch (readback.format) {
+                                .rgb24 => .rgb,
+                                .rgba => .rgba,
+                                .png_filtered, .sixel_keys => unreachable,
+                            };
+                        const local_res = termgfx.writePixelsKitty(
+                            io,
+                            readback.pixels,
+                            readback.pitch,
+                            readback.dims,
+                            transfer_fmt,
+                            .auto,
+                        );
                         if (local_res) |transfer| {
                             break :auto_blk .{
                                 .vaxis_kitty_transfer = .{
@@ -746,35 +726,32 @@ fn encodeJobOffThread(
                     readback,
                     opts,
                 ),
-                .shm => {
-                    const transfer = try termgfx.writeRgbaKittyShm(
+                .shm, .temp_file => {
+                    const method: termgfx.KittyLocalMethod =
+                        switch (eff_transfer) {
+                            .shm => .shm,
+                            .temp_file => .temp_file,
+                            .auto, .direct, .direct_rgba => unreachable,
+                        };
+                    const transfer = try termgfx.writePixelsKitty(
                         io,
                         readback.pixels,
                         readback.pitch,
                         readback.dims,
+                        .rgba,
+                        method,
                     );
                     pending_transfer = transfer;
                     is_one_shot = true;
-                    try termgfx.writePreview(&aw.writer, .{
-                        .kitty = .{
-                            .medium = .{ .shared_memory = transfer.name() },
-                            .dims = readback.dims,
-                            .image_id = 1,
+                    const medium: termgfx.KittyMedium = switch (transfer.kind) {
+                        .shared_memory => .{
+                            .shared_memory = transfer.name(),
                         },
-                    }, opts);
-                },
-                .temp_file => {
-                    const transfer = try termgfx.writeRgbaKittyTempFile(
-                        io,
-                        readback.pixels,
-                        readback.pitch,
-                        readback.dims,
-                    );
-                    pending_transfer = transfer;
-                    is_one_shot = true;
+                        .temp_file => .{ .temp_file = transfer.name() },
+                    };
                     try termgfx.writePreview(&aw.writer, .{
                         .kitty = .{
-                            .medium = .{ .temp_file = transfer.name() },
+                            .medium = medium,
                             .dims = readback.dims,
                             .image_id = 1,
                         },
@@ -848,11 +825,11 @@ fn encodeJobOffThread(
                         break :blk_sk .{
                             .allocator = gpa,
                             .io = io,
-                            .dims = readback.dims,
                             .source = .{
                                 .pre_quantized_keys = .{
                                     .keys_le_bytes = keys_slice,
                                     .hist_le_bytes = hist_opt,
+                                    .dims = readback.dims,
                                 },
                             },
                         };
@@ -860,7 +837,6 @@ fn encodeJobOffThread(
                     .rgba => .{
                         .allocator = gpa,
                         .io = io,
-                        .dims = readback.dims,
                         .source = .{
                             .rgba = .{
                                 .pixels = readback.pixels,

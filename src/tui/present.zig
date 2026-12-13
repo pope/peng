@@ -519,57 +519,22 @@ pub fn writeKittyReuseSync(
     const row_1based: u32 = @as(u32, image_row) + @as(u32, crop.row_off) + 1;
     const col_1based: u32 = @as(u32, crop.col_off) + 1;
 
-    // Validate and encode transfer metadata before opening Synchronized Output
-    // so validation errors never flush a partial `BSU..ESU` block to the TTY.
-    var b64_buf: [512]u8 = undefined;
-    var b64_slice: []const u8 = "";
-    var fmt_num: u8 = 0;
-    var medium_ch: u8 = 0;
+    // Validate transfer metadata before opening Synchronized Output so
+    // validation errors never flush a partial `BSU..ESU` block to the TTY.
     if (transfer_opt) |transfer| {
-        const name = transfer.name();
-        if (name.len == 0) return error.EmptyPayload;
-        if (std.base64.standard.Encoder.calcSize(name.len) > b64_buf.len) {
-            return error.PathTooLong;
-        }
-        b64_slice = std.base64.standard.Encoder.encode(&b64_buf, name);
-        fmt_num = switch (transfer.format) {
-            .rgb => 24,
-            .rgba => 32,
-        };
-        medium_ch = switch (transfer.kind) {
-            .shared_memory => 's',
-            .temp_file => 't',
-        };
+        try termgfx.validateKittyTransfer(transfer);
     }
 
-    var opt_buf: [64]u8 = undefined;
-    var opt_len: usize = 0;
-    if (pixel_offset) |off| {
-        if (off.x > 0) {
-            const s = std.mem.print(
-                opt_buf[opt_len..],
-                ",X={d}",
-                .{off.x},
-            ) catch unreachable;
-            opt_len += s.len;
-        }
-        if (off.y > 0) {
-            const s = std.mem.print(
-                opt_buf[opt_len..],
-                ",Y={d}",
-                .{off.y},
-            ) catch unreachable;
-            opt_len += s.len;
-        }
-    }
-    if (half_res) {
-        const s = std.mem.print(
-            opt_buf[opt_len..],
-            ",c={d},r={d}",
-            .{ crop.cols, crop.rows },
-        ) catch unreachable;
-        opt_len += s.len;
-    }
+    const placement: termgfx.KittyTransmitPlacement = .{
+        .image_id = kitty_reuse_image_id,
+        .placement_id = 1,
+        .z_index = -1073741825,
+        .no_cursor_move = true,
+        .cell_x_offset = if (pixel_offset) |off| off.x else 0,
+        .cell_y_offset = if (pixel_offset) |off| off.y else 0,
+        .cols = if (half_res) crop.cols else null,
+        .rows = if (half_res) crop.rows else null,
+    };
 
     const sync_set = vaxis.ctlseqs.sync_set;
     const sync_reset = vaxis.ctlseqs.sync_reset;
@@ -584,34 +549,16 @@ pub fn writeKittyReuseSync(
     if (ui_body.len > 0) {
         try tty_writer.writeAll(ui_body);
     }
+    try tty_writer.print(
+        "\x1b7\x1b[{d};{d}H",
+        .{ row_1based, col_1based },
+    );
     if (transfer_opt) |transfer| {
-        try tty_writer.print(
-            "\x1b7\x1b[{d};{d}H\x1b_Ga=T,f={d},s={d},v={d}," ++
-                "i={d},p=1,z=-1073741825,C=1{s},t={c},q=2;{s}\x1b\\\x1b8",
-            .{
-                row_1based,
-                col_1based,
-                fmt_num,
-                transfer.dims.w,
-                transfer.dims.h,
-                kitty_reuse_image_id,
-                opt_buf[0..opt_len],
-                medium_ch,
-                b64_slice,
-            },
-        );
+        try termgfx.writeKittyTransmit(tty_writer, transfer, placement);
     } else {
-        try tty_writer.print(
-            "\x1b7\x1b[{d};{d}H\x1b_Ga=p," ++
-                "i={d},p=1,z=-1073741825,C=1{s},q=2\x1b\\\x1b8",
-            .{
-                row_1based,
-                col_1based,
-                kitty_reuse_image_id,
-                opt_buf[0..opt_len],
-            },
-        );
+        try termgfx.writeKittyPlace(tty_writer, placement);
     }
+    try tty_writer.writeAll("\x1b8");
     try tty_writer.writeAll(sync_reset);
     sync_open = false;
     try tty_writer.flush();
@@ -620,9 +567,10 @@ pub fn writeKittyReuseSync(
 /// Deletes both the placement and stored pixel data (`d=I`) for the reserved
 /// in-place Kitty image ID so nothing leaks in terminal memory on clear/exit.
 fn emitKittyReuseDelete(tty_writer: *std.Io.Writer) void {
-    tty_writer.print(
-        "\x1b_Ga=d,d=I,i={d},q=2\x1b\\",
-        .{kitty_reuse_image_id},
+    termgfx.writeKittyDelete(
+        tty_writer,
+        .{ .by_id = .{ .id = kitty_reuse_image_id, .free_data = true } },
+        .direct,
     ) catch {};
     tty_writer.flush() catch {};
 }
@@ -633,13 +581,11 @@ pub fn emitKittyDeleteFallback(
     tty_writer: *std.Io.Writer,
     transport: termgfx.TransportMode,
 ) void {
-    const seq = switch (transport) {
-        .direct => "\x1b_Ga=d,d=i,i=1,q=2\x1b\\",
-        .tmux_passthrough,
-        .tmux_unicode_placeholders,
-        => "\x1bPtmux;\x1b\x1b_Ga=d,d=i,i=1,q=2\x1b\x1b\\\x1b\\",
-    };
-    tty_writer.writeAll(seq) catch {};
+    termgfx.writeKittyDelete(
+        tty_writer,
+        .{ .by_id = .{ .id = 1, .free_data = false } },
+        transport,
+    ) catch {};
     tty_writer.flush() catch {};
 }
 

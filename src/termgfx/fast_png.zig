@@ -8,8 +8,10 @@
 const geom = @import("geom");
 const parallel = @import("parallel.zig");
 const std = @import("std");
+const transfer = @import("transfer.zig");
 
 const PositiveDimsU32 = geom.PositiveDimsU32;
+const validateStridedPixels = transfer.validateStridedPixels;
 
 const png_signature = [_]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
 
@@ -451,14 +453,10 @@ pub fn encodeFastPngWithBackendAlloc(
     opaque_rgb24: bool,
     backend: ?PngZlibBackend,
 ) ![]u8 {
-    if (dims.w == 0 or dims.h == 0) return error.InvalidDimensions;
+    const v = try validateStridedPixels(pixels, pitch, dims, 4, null);
+    const src_row_bytes = v.row_bytes;
     const w: usize = @intCast(dims.w);
     const h: usize = @intCast(dims.h);
-    const src_row_bytes = std.math.mul(usize, w, 4) catch
-        return error.DimensionsTooLarge;
-    if (pitch < src_row_bytes) return error.InvalidPitch;
-    const req = @as(u64, h - 1) *| @as(u64, pitch) +| @as(u64, src_row_bytes);
-    if (req > pixels.len) return error.BufferTooSmall;
 
     const dst_bpp: usize = if (opaque_rgb24) 3 else 4;
     const filtered_row_len = 1 + (std.math.mul(usize, w, dst_bpp) catch
@@ -623,14 +621,10 @@ pub fn encodeFastPngParallelAlloc(
     filter: PngFilter,
     backend: ?PngZlibBackend,
 ) ![]u8 {
-    if (dims.w == 0 or dims.h == 0) return error.InvalidDimensions;
+    const v = try validateStridedPixels(pixels, pitch, dims, 4, null);
+    const src_row_bytes = v.row_bytes;
     const w: usize = @intCast(dims.w);
     const h: usize = @intCast(dims.h);
-    const src_row_bytes = std.math.mul(usize, w, 4) catch
-        return error.DimensionsTooLarge;
-    if (pitch < src_row_bytes) return error.InvalidPitch;
-    const req = @as(u64, h - 1) *| @as(u64, pitch) +| @as(u64, src_row_bytes);
-    if (req > pixels.len) return error.BufferTooSmall;
 
     const dst_bpp: usize = if (opaque_rgb24) 3 else 4;
     const filtered_row_len = 1 + (std.math.mul(usize, w, dst_bpp) catch

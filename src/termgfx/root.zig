@@ -39,11 +39,14 @@ pub const HalfblockRgb = halfblocks.Rgb;
 pub const isRgbaOpaque = fast_png.isRgbaOpaque;
 pub const JpegEncodeFn = fast_png.JpegEncodeFn;
 pub const KittyConfig = detect.KittyConfig;
+pub const KittyDeleteTarget = kitty.KittyDeleteTarget;
+pub const KittyLocalMethod = transfer.KittyLocalMethod;
 pub const KittyMedium = kitty.KittyMedium;
 pub const KittyTransferFormat = transfer.KittyTransferFormat;
 pub const KittyTransferKind = transfer.KittyTransferKind;
 pub const KittyTransferMode = detect.KittyTransferMode;
 pub const KittyTransferResult = transfer.KittyTransferResult;
+pub const KittyTransmitPlacement = kitty.KittyTransmitPlacement;
 pub const max_kitty_path_len = transfer.max_kitty_path_len;
 pub const NativeCodecs = fast_png.NativeCodecs;
 pub const packRgbaToRgb24 = fast_png.packRgbaToRgb24;
@@ -66,12 +69,11 @@ pub const sampleHalfblockBox = halfblocks.sampleBox;
 pub const sixel_hist_byte_len = sixel.hist_byte_len;
 pub const TempPreviewFile = transfer.TempPreviewFile;
 pub const TransportMode = detect.TransportMode;
-pub const writeRgb24KittyLocal = transfer.writeRgb24KittyLocal;
-pub const writeRgb24KittyShm = transfer.writeRgb24KittyShm;
-pub const writeRgb24KittyTempFile = transfer.writeRgb24KittyTempFile;
-pub const writeRgbaKittyLocal = transfer.writeRgbaKittyLocal;
-pub const writeRgbaKittyShm = transfer.writeRgbaKittyShm;
-pub const writeRgbaKittyTempFile = transfer.writeRgbaKittyTempFile;
+pub const validateKittyTransfer = kitty.validateKittyTransfer;
+pub const writeKittyDelete = kitty.writeKittyDelete;
+pub const writeKittyPlace = kitty.writeKittyPlace;
+pub const writeKittyTransmit = kitty.writeKittyTransmit;
+pub const writePixelsKitty = transfer.writePixelsKitty;
 pub const protocol_modes_string = detect.protocol_modes_string;
 pub const protocolModesString = detect.protocolModesString;
 
@@ -99,6 +101,7 @@ pub const KittyPayload = struct {
 pub const PreQuantizedSixel = struct {
     keys_le_bytes: []const u8,
     hist_le_bytes: ?[]const u8 = null,
+    dims: PositiveDimsU32,
 };
 
 /// Input pixel source for VT340 Sixel encoding: either raw CPU RGBA32 pixels
@@ -115,7 +118,6 @@ pub const SixelSource = union(enum) {
 pub const SixelPixelsPayload = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    dims: PositiveDimsU32,
     source: SixelSource,
 };
 
@@ -215,7 +217,7 @@ fn writePayloadRaw(
                 writer,
                 pq.keys_le_bytes,
                 pq.hist_le_bytes,
-                s.dims,
+                pq.dims,
             ),
             .rgba => |v| sixel.writeSixelPreview(
                 s.allocator,
@@ -223,7 +225,7 @@ fn writePayloadRaw(
                 writer,
                 v.pixels,
                 v.pitch,
-                s.dims,
+                v.dims,
             ),
         },
         .iterm2 => |it| iterm2.writeIterm2Preview(
@@ -250,49 +252,40 @@ fn validatePayload(payload: PreviewPayload) !void {
             }
             if (it.image_bytes.len == 0) return error.EmptyPayload;
         },
-        .sixel => |s| {
-            if (s.dims.w == 0 or s.dims.h == 0) return error.InvalidDimensions;
-            if (s.dims.w > 4096 or s.dims.h > 4096) {
-                return error.DimensionsTooLarge;
-            }
-            switch (s.source) {
-                .pre_quantized_keys => |pq| {
-                    const req = @as(u64, s.dims.w) * @as(u64, s.dims.h) * 2;
-                    if (req > pq.keys_le_bytes.len) return error.BufferTooSmall;
-                    if (pq.hist_le_bytes) |hb| {
-                        if (hb.len < sixel_hist_byte_len) {
-                            return error.BufferTooSmall;
-                        }
-                    }
-                },
-                .rgba => |v| {
-                    if (v.dims.w != s.dims.w or v.dims.h != s.dims.h) {
-                        return error.InvalidDimensions;
-                    }
-                    const row_bytes = @as(u64, s.dims.w) * 4;
-                    if (v.pitch < row_bytes) return error.InvalidPitch;
-                    if (@as(u64, s.dims.h - 1) *| @as(u64, v.pitch) +|
-                        row_bytes > v.pixels.len)
-                    {
+        .sixel => |s| switch (s.source) {
+            .pre_quantized_keys => |pq| {
+                if (pq.dims.w == 0 or pq.dims.h == 0) {
+                    return error.InvalidDimensions;
+                }
+                if (pq.dims.w > 4096 or pq.dims.h > 4096) {
+                    return error.DimensionsTooLarge;
+                }
+                const req = @as(u64, pq.dims.w) * @as(u64, pq.dims.h) * 2;
+                if (req > pq.keys_le_bytes.len) return error.BufferTooSmall;
+                if (pq.hist_le_bytes) |hb| {
+                    if (hb.len < sixel_hist_byte_len) {
                         return error.BufferTooSmall;
                     }
-                },
-            }
+                }
+            },
+            .rgba => |v| {
+                _ = try transfer.validateStridedPixels(
+                    v.pixels,
+                    v.pitch,
+                    v.dims,
+                    4,
+                    4096,
+                );
+            },
         },
         .halfblocks => |hb| {
-            if (hb.dims.w == 0 or hb.dims.h == 0) {
-                return error.InvalidDimensions;
-            }
-            if (hb.dims.w > 4096 or hb.dims.h > 4096) {
-                return error.DimensionsTooLarge;
-            }
-            const row_bytes = @as(u64, hb.dims.w) * 4;
-            if (hb.pitch < row_bytes) return error.InvalidPitch;
-            if (@as(u64, hb.dims.h - 1) *| @as(u64, hb.pitch) +| row_bytes >
-                hb.rgba_pixels.len)
-            {
-                return error.BufferTooSmall;
-            }
+            _ = try transfer.validateStridedPixels(
+                hb.rgba_pixels,
+                hb.pitch,
+                hb.dims,
+                4,
+                4096,
+            );
         },
     }
 }
@@ -455,7 +448,6 @@ test "writePreview formats Kitty t=t, Sixel, iTerm2, and tmux passthrough" {
         .sixel = .{
             .allocator = std.testing.allocator,
             .io = std.testing.io,
-            .dims = .{ .w = 1, .h = 1 },
             .source = .{
                 .rgba = .{
                     .pixels = &px,
