@@ -26,6 +26,7 @@ const FontSizePage = text_cache.FontSizePage;
 const FrameHash = graphics.FrameHash;
 const GlyphCacheKey = text_cache.GlyphCacheKey;
 const GlyphCacheValue = text_cache.GlyphCacheValue;
+const hashF32 = geom.hashF32;
 const ImageUniforms = render_image.ImageUniforms;
 const MappedReadback = readback_mod.MappedReadback;
 const MaterialType = render_image.MaterialType;
@@ -661,12 +662,6 @@ fn buildImageUniforms(view_params: ViewportParams) ImageUniforms {
         .clarity = if (apply_adj) edits.get(.clarity) else 0.0,
         .texture = if (apply_adj) edits.get(.texture) else 0.0,
     };
-}
-
-fn hashF32(hasher: *std.hash.Wyhash, val: f32) void {
-    const canon: f32 = if (val == 0.0) 0.0 else val;
-    const bits: u32 = @bitCast(canon);
-    hasher.update(std.mem.asBytes(&bits));
 }
 
 fn hashVertexSlice(hasher: *std.hash.Wyhash, verts: []const Vertex) void {

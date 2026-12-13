@@ -607,8 +607,10 @@ pub const CacheEntry = struct {
             )
         else
             rotation_angle;
-        uv.source_w = if (swapped) auth.h else auth.w;
-        uv.source_h = if (swapped) auth.w else auth.h;
+        uv.source_dims = .{
+            .w = if (swapped) auth.h else auth.w,
+            .h = if (swapped) auth.w else auth.h,
+        };
         return uv;
     }
 
@@ -2066,8 +2068,8 @@ test "CacheEntry.computeThumbnailUvRect handles pre-oriented cached thumbs" {
     );
     try std.testing.expectEqual(@as(f32, 1.0), embedded_uv.alpha);
     try std.testing.expectEqual(@as(f32, 90.0), embedded_uv.rotation_angle);
-    try std.testing.expectEqual(@as(f32, 6000.0), embedded_uv.source_w);
-    try std.testing.expectEqual(@as(f32, 4000.0), embedded_uv.source_h);
+    try std.testing.expectEqual(@as(f32, 6000.0), embedded_uv.source_dims.?.w);
+    try std.testing.expectEqual(@as(f32, 4000.0), embedded_uv.source_dims.?.h);
     try std.testing.expectApproxEqAbs(
         @as(f32, 8.0 / 120.0),
         embedded_uv.v_min,
@@ -2082,8 +2084,8 @@ test "CacheEntry.computeThumbnailUvRect handles pre-oriented cached thumbs" {
     );
     try std.testing.expectEqual(@as(f32, 1.0), cached_uv.alpha);
     try std.testing.expectEqual(@as(f32, 0.0), cached_uv.rotation_angle);
-    try std.testing.expectEqual(@as(f32, 4000.0), cached_uv.source_w);
-    try std.testing.expectEqual(@as(f32, 6000.0), cached_uv.source_h);
+    try std.testing.expectEqual(@as(f32, 4000.0), cached_uv.source_dims.?.w);
+    try std.testing.expectEqual(@as(f32, 6000.0), cached_uv.source_dims.?.h);
     try std.testing.expectEqual(@as(f32, 0.0), cached_uv.u_min);
     try std.testing.expectEqual(@as(f32, 1.0), cached_uv.u_max);
     try std.testing.expectEqual(@as(f32, 0.0), cached_uv.v_min);
@@ -2110,8 +2112,8 @@ test "CacheEntry.computeThumbnailUvRect handles pre-oriented cached thumbs" {
         180.0,
     );
     try std.testing.expectEqual(@as(f32, 0.0), uv_180.rotation_angle);
-    try std.testing.expectEqual(@as(f32, 6000.0), uv_180.source_w);
-    try std.testing.expectEqual(@as(f32, 4000.0), uv_180.source_h);
+    try std.testing.expectEqual(@as(f32, 6000.0), uv_180.source_dims.?.w);
+    try std.testing.expectEqual(@as(f32, 4000.0), uv_180.source_dims.?.h);
 
     // Missing full_dims yields uncropped 0..1 UVs while still swapping auth
     const entry_no_full = CacheEntry{
@@ -2123,8 +2125,8 @@ test "CacheEntry.computeThumbnailUvRect handles pre-oriented cached thumbs" {
         0.0,
     );
     try std.testing.expectEqual(@as(f32, 90.0), uv_no_full.rotation_angle);
-    try std.testing.expectEqual(@as(f32, 4000.0), uv_no_full.source_w);
-    try std.testing.expectEqual(@as(f32, 6000.0), uv_no_full.source_h);
+    try std.testing.expectEqual(@as(f32, 4000.0), uv_no_full.source_dims.?.w);
+    try std.testing.expectEqual(@as(f32, 6000.0), uv_no_full.source_dims.?.h);
     try std.testing.expectEqual(@as(f32, 0.0), uv_no_full.u_min);
     try std.testing.expectEqual(@as(f32, 1.0), uv_no_full.v_max);
 }

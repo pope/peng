@@ -278,7 +278,38 @@ pub const FRect = struct {
             pt.x >= self.x and pt.x < self.x + self.w and
             pt.y >= self.y and pt.y < self.y + self.h;
     }
+
+    /// Feeds this rectangle's coordinates canonically into `hasher`.
+    pub fn hash(self: FRect, hasher: *std.hash.Wyhash) void {
+        hashF32(hasher, self.x);
+        hashF32(hasher, self.y);
+        hashF32(hasher, self.w);
+        hashF32(hasher, self.h);
+    }
 };
+
+/// Returns canonical IEEE-754 bits for `val`, normalizing `-0.0` to `+0.0`
+/// and any NaN payload/sign to a single quiet NaN (`0x7fc0_0000`).
+pub inline fn canonicalF32Bits(val: f32) u32 {
+    if (std.math.isNan(val)) return 0x7fc0_0000;
+    const canon: f32 = if (val == 0.0) 0.0 else val;
+    return @bitCast(canon);
+}
+
+/// Feeds a canonicalized `f32` into `hasher`.
+pub inline fn hashF32(hasher: *std.hash.Wyhash, val: f32) void {
+    const bits = canonicalF32Bits(val);
+    hasher.update(std.mem.asBytes(&bits));
+}
+
+inline fn hashOptF32(hasher: *std.hash.Wyhash, val: ?f32) void {
+    if (val) |v| {
+        hasher.update(&.{1});
+        hashF32(hasher, v);
+    } else {
+        hasher.update(&.{0});
+    }
+}
 
 /// 2D floating-point coordinate in screen pixels.
 pub const FPoint = struct {
@@ -296,10 +327,34 @@ pub const UvRect = struct {
     alpha: f32 = 1.0,
     rotation_angle: ?f32 = null,
     override_zoom: ?f32 = null,
-    override_pan_x: ?f32 = null,
-    override_pan_y: ?f32 = null,
-    source_w: ?f32 = null,
-    source_h: ?f32 = null,
+    override_pan: ?PhysicalPoint = null,
+    source_dims: ?PhysicalDims = null,
+
+    /// Feeds every field of this `UvRect` canonically into `hasher` without
+    /// reading optional alignment padding or undefined `null` payloads.
+    pub fn hash(self: UvRect, hasher: *std.hash.Wyhash) void {
+        hashF32(hasher, self.u_min);
+        hashF32(hasher, self.v_min);
+        hashF32(hasher, self.u_max);
+        hashF32(hasher, self.v_max);
+        hashF32(hasher, self.alpha);
+        hashOptF32(hasher, self.rotation_angle);
+        hashOptF32(hasher, self.override_zoom);
+        if (self.override_pan) |p| {
+            hasher.update(&.{1});
+            hashF32(hasher, p.x);
+            hashF32(hasher, p.y);
+        } else {
+            hasher.update(&.{0});
+        }
+        if (self.source_dims) |d| {
+            hasher.update(&.{1});
+            hashF32(hasher, d.w);
+            hashF32(hasher, d.h);
+        } else {
+            hasher.update(&.{0});
+        }
+    }
 };
 
 test "PositiveDimsU32.initClamped" {
@@ -512,4 +567,33 @@ test "FRect.inset, insetXY, insetEdges, center, centered, contains" {
     // Empty rect contains nothing
     const empty_rect = FRect{ .x = 0.0, .y = 0.0, .w = 0.0, .h = 10.0 };
     try std.testing.expect(!empty_rect.contains(.{ .x = 0.0, .y = 5.0 }));
+}
+
+test "canonicalF32Bits and UvRect.hash ignore -0.0 and null payload residue" {
+    try std.testing.expectEqual(
+        canonicalF32Bits(0.0),
+        canonicalF32Bits(-0.0),
+    );
+
+    const uv_clean = UvRect{};
+    var uv_reused = UvRect{
+        .u_min = -0.0,
+        .v_min = -0.0,
+        .override_pan = .{ .x = 123.5, .y = -456.25 },
+        .source_dims = .{ .w = 4000.0, .h = 3000.0 },
+    };
+    uv_reused.override_pan = null;
+    uv_reused.source_dims = null;
+
+    var h1 = std.hash.Wyhash.init(0);
+    uv_clean.hash(&h1);
+    var h2 = std.hash.Wyhash.init(0);
+    uv_reused.hash(&h2);
+    try std.testing.expectEqual(h1.final(), h2.final());
+
+    var uv_with_dims = uv_clean;
+    uv_with_dims.source_dims = .{ .w = 1920.0, .h = 1080.0 };
+    var h3 = std.hash.Wyhash.init(0);
+    uv_with_dims.hash(&h3);
+    try std.testing.expect(h1.final() != h3.final());
 }

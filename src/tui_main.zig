@@ -490,11 +490,11 @@ const RenderKey = struct {
     ) RenderKey {
         const vp = quad.view_params;
         var edits_hasher = std.hash.Wyhash.init(0);
-        edits_hasher.update(std.mem.asBytes(&vp.edits));
+        for (vp.edits.values) |v| geom.hashF32(&edits_hasher, v);
 
         var quad_hasher = std.hash.Wyhash.init(0);
-        quad_hasher.update(std.mem.asBytes(&quad.rect));
-        quad_hasher.update(std.mem.asBytes(&quad.uv));
+        quad.rect.hash(&quad_hasher);
+        quad.uv.hash(&quad_hasher);
         return .{
             .tex_id = tex_id,
             .image_row = layout.image_row,
@@ -502,10 +502,10 @@ const RenderKey = struct {
             .present_crop = present_crop,
             .mode = vp.mode,
             .fit_mode = vp.fit_mode,
-            .zoom_bits = @bitCast(vp.zoom_factor.get()),
-            .pan_x_bits = @bitCast(vp.pan_x),
-            .pan_y_bits = @bitCast(vp.pan_y),
-            .rot_bits = @bitCast(vp.rotation_angle),
+            .zoom_bits = geom.canonicalF32Bits(vp.zoom_factor.get()),
+            .pan_x_bits = geom.canonicalF32Bits(vp.pan_x),
+            .pan_y_bits = geom.canonicalF32Bits(vp.pan_y),
+            .rot_bits = geom.canonicalF32Bits(vp.rotation_angle),
             .scale_mode = vp.getShaderScaleModeInt(),
             .compare_original = vp.compare_original,
             .edits_hash = edits_hasher.final(),
@@ -531,15 +531,15 @@ const ViewportMotionSig = struct {
 
     fn init(tex_id: TextureIdentity, vp: ViewportParams) ViewportMotionSig {
         var edits_hasher = std.hash.Wyhash.init(0);
-        edits_hasher.update(std.mem.asBytes(&vp.edits));
+        for (vp.edits.values) |v| geom.hashF32(&edits_hasher, v);
         return .{
             .tex_id = tex_id,
             .mode = vp.mode,
             .fit_mode = vp.fit_mode,
-            .zoom_bits = @bitCast(vp.zoom_factor.get()),
-            .pan_x_bits = @bitCast(vp.pan_x),
-            .pan_y_bits = @bitCast(vp.pan_y),
-            .rot_bits = @bitCast(vp.rotation_angle),
+            .zoom_bits = geom.canonicalF32Bits(vp.zoom_factor.get()),
+            .pan_x_bits = geom.canonicalF32Bits(vp.pan_x),
+            .pan_y_bits = geom.canonicalF32Bits(vp.pan_y),
+            .rot_bits = geom.canonicalF32Bits(vp.rotation_angle),
             .edits_hash = edits_hasher.final(),
         };
     }
@@ -654,8 +654,7 @@ fn resolveActiveImageQuad(
                 .view_params = vp,
                 .uv = .{
                     .rotation_angle = vp.rotation_angle,
-                    .source_w = auth.w,
-                    .source_h = auth.h,
+                    .source_dims = auth,
                 },
             },
         };
@@ -804,11 +803,11 @@ const UiRenderKey = struct {
         hashEnum(hasher, m.view_mode);
         hasher.update(std.mem.asBytes(&m.image_w));
         hasher.update(std.mem.asBytes(&m.image_h));
-        hasher.update(std.mem.asBytes(&@as(u32, @bitCast(m.zoom_factor))));
+        geom.hashF32(hasher, m.zoom_factor);
         hashEnum(hasher, m.fit_mode);
         hashBool(hasher, m.is_manual_zoom);
         hashEnum(hasher, m.scale_filter);
-        hasher.update(std.mem.asBytes(&@as(u32, @bitCast(m.rotation_deg))));
+        geom.hashF32(hasher, m.rotation_deg);
         hashBool(hasher, m.has_edits);
         hashBool(hasher, m.compare_original);
         hashBool(hasher, m.slideshow_active);
@@ -2050,19 +2049,17 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                         render_quad.rect.y = (render_quad.rect.y - dy) * sy;
                         render_quad.rect.w *= sx;
                         render_quad.rect.h *= sy;
-                        render_quad.uv.override_pan_x =
-                            active.quad.view_params.pan_x * sx;
-                        render_quad.uv.override_pan_y =
-                            active.quad.view_params.pan_y * sy;
+                        render_quad.uv.override_pan = .{
+                            .x = active.quad.view_params.pan_x * sx,
+                            .y = active.quad.view_params.pan_y * sy,
+                        };
                         const is_rot90 =
                             state_pkg.view_transform.isAngle90or270(rot_angle);
-                        if (render_quad.uv.source_w) |sw| {
-                            render_quad.uv.source_w = sw *
-                                (if (is_rot90) sy else sx);
-                        }
-                        if (render_quad.uv.source_h) |sh| {
-                            render_quad.uv.source_h = sh *
-                                (if (is_rot90) sx else sy);
+                        if (render_quad.uv.source_dims) |sd| {
+                            render_quad.uv.source_dims = .{
+                                .w = sd.w * (if (is_rot90) sy else sx),
+                                .h = sd.h * (if (is_rot90) sx else sy),
+                            };
                         }
                         break :blk target_px;
                     } else active.render_crop.px;

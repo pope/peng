@@ -796,8 +796,7 @@ fn renderImageCanvas(
             const uv = UvRect{
                 .alpha = full_alpha,
                 .rotation_angle = rotation_angle,
-                .source_w = auth.w,
-                .source_h = auth.h,
+                .source_dims = auth,
             };
             try list.addImage(canvas_rect, .{
                 .texture = TextureRef.uploaded(tex, gpu.upload_id),
@@ -900,10 +899,11 @@ fn renderDissolvePrevQuad(
         .alpha = prev_alpha,
         .rotation_angle = dissolve.prev_rotation,
         .override_zoom = dissolve.prev_zoom,
-        .override_pan_x = dissolve.prev_pan_x,
-        .override_pan_y = dissolve.prev_pan_y,
-        .source_w = prev_auth.w,
-        .source_h = prev_auth.h,
+        .override_pan = .{
+            .x = dissolve.prev_pan_x,
+            .y = dissolve.prev_pan_y,
+        },
+        .source_dims = prev_auth,
     };
 
     const quad_x = (view_dims.w - prev_dims.w) * 0.5;
@@ -1427,7 +1427,7 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
     );
     try std.testing.expectApproxEqAbs(
         @as(f32, 400.0),
-        images_buf[0].uv.source_w.?,
+        images_buf[0].uv.source_dims.?.w,
         0.001,
     );
     try std.testing.expect(images_buf[1].texture.tex.eql(thumb_tex));
@@ -1444,7 +1444,7 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
     );
     try std.testing.expectApproxEqAbs(
         @as(f32, 800.0),
-        images_buf[2].uv.source_w.?,
+        images_buf[2].uv.source_dims.?.w,
         0.001,
     );
 

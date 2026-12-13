@@ -11,36 +11,14 @@ const Color = theme.Color;
 const CornerRadius = renderer.CornerRadius;
 const DpiScale = geom.DpiScale;
 const FrameHash = gpu_pkg.graphics.FrameHash;
-const FRect = geom.FRect;
+const hashF32 = geom.hashF32;
 const LogicalDims = geom.LogicalDims;
 const UiCommand = renderer.UiCommand;
 const UiDrawList = renderer.UiDrawList;
 const ViewportParams = state.ViewportParams;
 
-fn hashF32(hasher: *std.hash.Wyhash, val: f32) void {
-    const canon: f32 = if (val == 0.0) 0.0 else val;
-    const bits: u32 = @bitCast(canon);
-    hasher.update(std.mem.asBytes(&bits));
-}
-
-fn hashOptF32(hasher: *std.hash.Wyhash, val: ?f32) void {
-    if (val) |v| {
-        hasher.update(&.{1});
-        hashF32(hasher, v);
-    } else {
-        hasher.update(&.{0});
-    }
-}
-
 fn hashColor(hasher: *std.hash.Wyhash, c: Color) void {
     for (c) |ch| hashF32(hasher, ch);
-}
-
-fn hashRect(hasher: *std.hash.Wyhash, r: FRect) void {
-    hashF32(hasher, r.x);
-    hashF32(hasher, r.y);
-    hashF32(hasher, r.w);
-    hashF32(hasher, r.h);
 }
 
 fn hashCornerRadius(hasher: *std.hash.Wyhash, r: CornerRadius) void {
@@ -84,7 +62,7 @@ pub fn computeDrawListHash(
     hasher.update(std.mem.asBytes(&cmd_count));
 
     for (commands) |cmd| {
-        hashRect(&hasher, cmd.rect);
+        cmd.rect.hash(&hasher);
         const tag_byte: u8 = @intCast(@backingInt(std.meta.activeTag(
             cmd.payload,
         )));
@@ -136,17 +114,7 @@ pub fn computeDrawListHash(
                 hasher.update(std.mem.asBytes(&handle));
                 const upload_id_raw: u64 = @backingInt(cfg.texture.upload_id);
                 hasher.update(std.mem.asBytes(&upload_id_raw));
-                hashF32(&hasher, cfg.uv.u_min);
-                hashF32(&hasher, cfg.uv.v_min);
-                hashF32(&hasher, cfg.uv.u_max);
-                hashF32(&hasher, cfg.uv.v_max);
-                hashF32(&hasher, cfg.uv.alpha);
-                hashOptF32(&hasher, cfg.uv.rotation_angle);
-                hashOptF32(&hasher, cfg.uv.override_zoom);
-                hashOptF32(&hasher, cfg.uv.override_pan_x);
-                hashOptF32(&hasher, cfg.uv.override_pan_y);
-                hashOptF32(&hasher, cfg.uv.source_w);
-                hashOptF32(&hasher, cfg.uv.source_h);
+                cfg.uv.hash(&hasher);
             },
             .atlas_preview => |tint| {
                 hashColor(&hasher, tint);

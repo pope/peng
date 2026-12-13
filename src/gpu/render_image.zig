@@ -127,8 +127,8 @@ pub fn appendImageCommand(
     const angle = uv_rect.rotation_angle orelse view_params.rotation_angle;
     const is_90_or_270 = state.view_transform.isAngle90or270(angle);
 
-    const pan_x = uv_rect.override_pan_x orelse view_params.pan_x;
-    const pan_y = uv_rect.override_pan_y orelse view_params.pan_y;
+    const pan_x = if (uv_rect.override_pan) |p| p.x else view_params.pan_x;
+    const pan_y = if (uv_rect.override_pan) |p| p.y else view_params.pan_y;
 
     const center_x = rect.x + rect.w * 0.5;
     const center_y = rect.y + rect.h * 0.5;
@@ -147,10 +147,12 @@ pub fn appendImageCommand(
     const fallback_w = if (is_90_or_270) rect.h else rect.w;
     const fallback_h = if (is_90_or_270) rect.w else rect.h;
 
-    const has_auth = uv_rect.source_w != null and uv_rect.source_h != null and
-        uv_rect.source_w.? > 0.0 and uv_rect.source_h.? > 0.0;
-    const base_w = if (has_auth) uv_rect.source_w.? else fallback_w;
-    const base_h = if (has_auth) uv_rect.source_h.? else fallback_h;
+    const auth_dims: ?PhysicalDims = if (uv_rect.source_dims) |d|
+        d.asPositive()
+    else
+        null;
+    const base_w = if (auth_dims) |d| d.w else fallback_w;
+    const base_h = if (auth_dims) |d| d.h else fallback_h;
 
     const dst_w: f32 = if (explicit_zoom) |z| base_w * z else fallback_w;
     const dst_h: f32 = if (explicit_zoom) |z| base_h * z else fallback_h;
@@ -312,8 +314,7 @@ test "appendImageCommand emits rotated batches and preserves TextureRef" {
         .{
             .alpha = 0.5,
             .rotation_angle = 90.0,
-            .source_w = 100.0,
-            .source_h = 50.0,
+            .source_dims = .{ .w = 100.0, .h = 50.0 },
         },
     );
     try std.testing.expectEqual(@as(usize, 6), vertices.items.len);
