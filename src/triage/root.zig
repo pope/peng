@@ -892,14 +892,7 @@ pub const TriageMap = struct {
         try jw.objectField("ok");
         try jw.write(true);
 
-        var active_key_count: usize = 0;
-        if (self.pick_count > 0 or self.reject_count > 0) {
-            for (entries, classes) |entry, c| {
-                if (c != .unflagged) active_key_count += entryKeyCount(entry);
-            }
-        }
-        const has_external_keys =
-            self.path_classifications.count() > active_key_count;
+        const ext_filter = ExternalKeyFilter.init(self, entries, classes);
 
         try jw.objectField("picks");
         try jw.beginArray();
@@ -909,13 +902,14 @@ pub const TriageMap = struct {
                 try writeEntryPathsJson(&jw, entry);
             }
         }
-        if (has_external_keys) {
+        if (ext_filter.has_external) {
             for (
                 self.path_classifications.keys(),
                 self.path_classifications.values(),
-            ) |k, c| {
+                0..,
+            ) |k, c, idx| {
                 if (c != .pick) continue;
-                if (!containsItemWithKey(entries, k)) {
+                if (ext_filter.isExternal(entries, idx, k)) {
                     try writeJsonStringSlice(&jw, k);
                 }
             }
@@ -930,13 +924,14 @@ pub const TriageMap = struct {
                 try writeEntryPathsJson(&jw, entry);
             }
         }
-        if (has_external_keys) {
+        if (ext_filter.has_external) {
             for (
                 self.path_classifications.keys(),
                 self.path_classifications.values(),
-            ) |k, c| {
+                0..,
+            ) |k, c, idx| {
                 if (c != .reject) continue;
-                if (!containsItemWithKey(entries, k)) {
+                if (ext_filter.isExternal(entries, idx, k)) {
                     try writeJsonStringSlice(&jw, k);
                 }
             }
@@ -963,23 +958,105 @@ pub const TriageMap = struct {
             self.reject_count,
         );
 
-        var active_key_count: usize = 0;
-        if (self.pick_count > 0 or self.reject_count > 0) {
-            for (entries, classes) |entry, c| {
-                if (c != .unflagged) active_key_count += entryKeyCount(entry);
-            }
-        }
-        if (self.path_classifications.count() > active_key_count) {
+        const ext_filter = ExternalKeyFilter.init(self, entries, classes);
+        if (ext_filter.has_external) {
             for (
                 self.path_classifications.keys(),
                 self.path_classifications.values(),
-            ) |k, c| {
+                0..,
+            ) |k, c, idx| {
                 const prefix = c.exportPrefix() orelse continue;
-                if (!containsItemWithKey(entries, k)) {
+                if (ext_filter.isExternal(entries, idx, k)) {
                     try writer.print("{s}\t{s}\n", .{ prefix, k });
                 }
             }
         }
+    }
+};
+
+const ExternalKeyFilter = struct {
+    const bitset_cap: usize = 4096;
+
+    emitted: std.StaticBitSet(bitset_cap) = undefined,
+    use_bitset: bool = false,
+    has_external: bool = false,
+
+    fn init(
+        triage_map: *const TriageMap,
+        entries: []const MediaEntry,
+        classes: []const Classification,
+    ) ExternalKeyFilter {
+        const total_keys = triage_map.path_classifications.count();
+        if (total_keys == 0) return .{};
+
+        var active_key_count: usize = 0;
+        if (triage_map.pick_count > 0 or triage_map.reject_count > 0) {
+            for (entries, classes) |entry, c| {
+                if (c != .unflagged) active_key_count += entryKeyCount(entry);
+            }
+        }
+        if (total_keys <= active_key_count) return .{};
+
+        var filter = ExternalKeyFilter{
+            .has_external = true,
+            .use_bitset = (total_keys <= bitset_cap),
+        };
+        if (!filter.use_bitset) return filter;
+        filter.emitted = .empty;
+
+        for (entries) |entry| {
+            switch (entry) {
+                .filesystem => |f| {
+                    if (triage_map.path_classifications.getIndex(
+                        f.path,
+                    )) |idx| {
+                        filter.emitted.set(idx);
+                    }
+                },
+                .pair => |p| {
+                    if (triage_map.path_classifications.getIndex(
+                        p.raw_path,
+                    )) |idx| {
+                        filter.emitted.set(idx);
+                    }
+                    if (triage_map.path_classifications.getIndex(
+                        p.jpeg_path,
+                    )) |idx| {
+                        filter.emitted.set(idx);
+                    }
+                },
+                .archive_entry => |a| {
+                    var stack_buf: [1024]u8 = undefined;
+                    if (std.mem.print(
+                        &stack_buf,
+                        "{s}#{s}",
+                        .{ a.archive_path, a.entry_name },
+                    )) |composite_key| {
+                        if (triage_map.path_classifications.getIndex(
+                            composite_key,
+                        )) |idx| {
+                            filter.emitted.set(idx);
+                        }
+                    } else |_| {
+                        filter.use_bitset = false;
+                        return filter;
+                    }
+                },
+            }
+        }
+        return filter;
+    }
+
+    fn isExternal(
+        self: *const ExternalKeyFilter,
+        entries: []const MediaEntry,
+        key_idx: usize,
+        key: []const u8,
+    ) bool {
+        if (self.use_bitset) {
+            return !self.emitted.isSet(key_idx);
+        }
+        return !containsItemWithKey(entries, key);
     }
 };
 
@@ -1748,4 +1825,107 @@ test "triage - ViewMode matches, cycle, label, and badgeText" {
         ViewMode.rejects.badgeText().?,
     );
     try std.testing.expectEqualStrings("ALL FILES", ViewMode.all.badgeText().?);
+}
+
+test "triage - writeSelectionsJson and writeSelectionsTsv external filter" {
+    const allocator = std.testing.allocator;
+    var map = try TriageMap.init(allocator);
+    defer map.deinit(allocator);
+
+    const entries = [_]MediaEntry{
+        .{ .filesystem = .{ .path = "/dir/a.jpg" } },
+        .{ .pair = .{
+            .raw_path = "/dir/b.cr2",
+            .jpeg_path = "/dir/b.jpg",
+        } },
+        .{ .archive_entry = .{
+            .archive_path = "/dir/book.cbz",
+            .entry_name = "01.png",
+        } },
+        .{ .filesystem = .{ .path = "/dir/unflagged.jpg" } },
+    };
+    const classes = [_]Classification{ .pick, .reject, .pick, .unflagged };
+
+    for (entries, classes) |entry, c| {
+        try map.registerEntry(allocator, entry, c);
+    }
+
+    // Add external keys (e.g. from another directory or archive).
+    const ext_pick = MediaEntry{ .filesystem = .{ .path = "/other/p.jpg" } };
+    const ext_rej = MediaEntry{
+        .archive_entry = .{
+            .archive_path = "/other/z.cbz",
+            .entry_name = "09.jpg",
+        },
+    };
+    try map.syncEntryKeys(allocator, ext_pick, .pick);
+    try map.syncEntryKeys(allocator, ext_rej, .reject);
+
+    const ext_filter = ExternalKeyFilter.init(&map, &entries, &classes);
+    try std.testing.expect(ext_filter.has_external);
+    try std.testing.expect(ext_filter.use_bitset);
+
+    var json_buf: std.Io.Writer.Allocating = .init(allocator);
+    defer json_buf.deinit();
+    try map.writeSelectionsJson(&json_buf.writer, &entries, &classes);
+    try std.testing.expectEqualStrings(
+        "{\"ok\":true,\"picks\":[\"/dir/a.jpg\",\"/dir/book.cbz#01.png\"," ++
+            "\"/other/p.jpg\"],\"rejects\":[\"/dir/b.cr2\",\"/dir/b.jpg\"," ++
+            "\"/other/z.cbz#09.jpg\"]}\n",
+        json_buf.written(),
+    );
+
+    var tsv_buf: std.Io.Writer.Allocating = .init(allocator);
+    defer tsv_buf.deinit();
+    try map.writeSelectionsTsv(&tsv_buf.writer, &entries, &classes);
+    try std.testing.expectEqualStrings(
+        "PICK\t/dir/a.jpg\n" ++
+            "REJECT\t/dir/b.cr2\n" ++
+            "REJECT\t/dir/b.jpg\n" ++
+            "PICK\t/dir/book.cbz#01.png\n" ++
+            "PICK\t/other/p.jpg\n" ++
+            "REJECT\t/other/z.cbz#09.jpg\n",
+        tsv_buf.written(),
+    );
+
+    // Oversized archive composite key (> 1024 bytes) triggers fallback path.
+    var long_archive: [1030]u8 = @splat('x');
+    const long_entries = [_]MediaEntry{
+        .{ .archive_entry = .{
+            .archive_path = &long_archive,
+            .entry_name = "page.jpg",
+        } },
+    };
+    const long_classes = [_]Classification{.pick};
+    var long_map = try TriageMap.init(allocator);
+    defer long_map.deinit(allocator);
+    try long_map.registerEntry(allocator, long_entries[0], .pick);
+    try long_map.syncEntryKeys(allocator, ext_rej, .reject);
+
+    const fallback = ExternalKeyFilter.init(
+        &long_map,
+        &long_entries,
+        &long_classes,
+    );
+    try std.testing.expect(fallback.has_external);
+    try std.testing.expect(!fallback.use_bitset);
+
+    var fb_tsv: std.Io.Writer.Allocating = .init(allocator);
+    defer fb_tsv.deinit();
+    try long_map.writeSelectionsTsv(
+        &fb_tsv.writer,
+        &long_entries,
+        &long_classes,
+    );
+    const expected_prefix = try std.mem.concat(
+        allocator,
+        u8,
+        &.{
+            "PICK\t",
+            &long_archive,
+            "#page.jpg\nREJECT\t/other/z.cbz#09.jpg\n",
+        },
+    );
+    defer allocator.free(expected_prefix);
+    try std.testing.expectEqualStrings(expected_prefix, fb_tsv.written());
 }
