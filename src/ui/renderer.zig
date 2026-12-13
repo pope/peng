@@ -460,12 +460,13 @@ fn appendSingleTextRun(
         @as(f32, @floatFromInt(font_size)) * build_ctx.scale.x;
     const target_font_size_u16 =
         @as(u16, @intFromFloat(@round(target_font_size)));
-    const page_opt = ensureFontSizePage(
+    var page_opt = ensureFontSizePage(
         build_ctx,
         font_id,
         target_font_size,
         target_font_size_u16,
     );
+    var page_epoch = build_ctx.gpu_res.text_cache.reset_epoch;
     if (page_opt == null and
         (font_id >= build_ctx.gpu_res.fonts.len or
             build_ctx.gpu_res.fonts[font_id] == null))
@@ -498,13 +499,23 @@ fn appendSingleTextRun(
                 const cached = page.ascii[first_byte];
                 if (cached.cached) break :blk cached;
             }
-            break :blk (try getOrRasterizeGlyph(
+            const rasterized_opt = try getOrRasterizeGlyph(
                 build_ctx,
                 font_id,
                 target_font_size,
                 target_font_size_u16,
                 first_byte,
-            )) orelse continue;
+            );
+            if (build_ctx.gpu_res.text_cache.reset_epoch != page_epoch) {
+                page_opt = ensureFontSizePage(
+                    build_ctx,
+                    font_id,
+                    target_font_size,
+                    target_font_size_u16,
+                );
+                page_epoch = build_ctx.gpu_res.text_cache.reset_epoch;
+            }
+            break :blk rasterized_opt orelse continue;
         } else blk: {
             const cp_len = std.unicode.utf8ByteSequenceLength(
                 first_byte,
@@ -516,13 +527,23 @@ fn appendSingleTextRun(
             else
                 0xFFFD;
             byte_idx += @min(cp_len, text_slice.len - byte_idx);
-            break :blk (try getOrRasterizeGlyph(
+            const rasterized_opt = try getOrRasterizeGlyph(
                 build_ctx,
                 font_id,
                 target_font_size,
                 target_font_size_u16,
                 cp,
-            )) orelse continue;
+            );
+            if (build_ctx.gpu_res.text_cache.reset_epoch != page_epoch) {
+                page_opt = ensureFontSizePage(
+                    build_ctx,
+                    font_id,
+                    target_font_size,
+                    target_font_size_u16,
+                );
+                page_epoch = build_ctx.gpu_res.text_cache.reset_epoch;
+            }
+            break :blk rasterized_opt orelse continue;
         };
 
         if (glyph.has_pixels) {

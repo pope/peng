@@ -126,6 +126,9 @@ pub const TextCache = struct {
     /// Monotonic counter incremented whenever glyph atlas contents change or
     /// reset, used to invalidate cached frames showing the atlas or glyphs.
     atlas_revision: u64 = 0,
+    /// Monotonic counter incremented only when `resetAtlas` or `deinit`
+    /// invalidates existing `FontSizePage` pointers.
+    reset_epoch: u64 = 0,
 
     /// Returns true if the cache currently holds an allocated GPU atlas,
     /// glyph staging buffer, or cached glyph entries.
@@ -233,14 +236,19 @@ pub const TextCache = struct {
     }
 
     /// Returns an existing or newly initialized `FontSizePage` for
-    /// `(font_id, font_size)`.
+    /// `(font_id, font_size)`, populating `line_height` if previously zero.
     pub fn getOrCreatePage(
         self: *TextCache,
         font_id: u16,
         font_size: u16,
         line_height: f32,
     ) ?*FontSizePage {
-        if (self.findPageMut(font_id, font_size)) |page| return page;
+        if (self.findPageMut(font_id, font_size)) |page| {
+            if (page.line_height == 0.0 and line_height > 0.0) {
+                page.line_height = line_height;
+            }
+            return page;
+        }
         if (self.page_count >= max_font_size_pages) return null;
         const idx = self.page_count;
         self.page_count += 1;
@@ -255,10 +263,14 @@ pub const TextCache = struct {
     /// Clears all cached glyph entries and resets the shelf packer without
     /// destroying the GPU atlas texture or freeing hash map capacity.
     pub fn resetAtlas(self: *TextCache) void {
+        for (self.pages[0..self.page_count]) |*page| {
+            page.* = .{};
+        }
         self.page_count = 0;
         self.glyphs.clearRetainingCapacity();
         self.packer.reset();
         self.atlas_revision +%= 1;
+        self.reset_epoch +%= 1;
     }
 
     /// Releases the unified GPU atlas texture, glyph staging buffer, and frees
@@ -277,13 +289,18 @@ pub const TextCache = struct {
                 .allocated => |a| dev.releaseTransferBuffer(a.handle),
             }
         }
+        for (self.pages[0..self.page_count]) |*page| {
+            page.* = .{};
+        }
         self.atlas_texture = null;
         self.glyph_staging = .unallocated;
         self.glyph_staging_offset = 0;
         self.page_count = 0;
         self.packer.reset();
         self.glyphs.deinit(allocator);
+        self.glyphs = .empty;
         self.atlas_revision +%= 1;
+        self.reset_epoch +%= 1;
     }
 
     /// Looks up a cached glyph entry matching `key`.
@@ -310,10 +327,10 @@ pub const TextCache = struct {
         var stored = value;
         stored.cached = true;
         if (key.codepoint < 128) {
-            if (self.getOrCreatePage(key.font_id, key.font_size, value.h)) |p| {
-                if (p.line_height == 0.0 and value.h > 0.0) {
-                    p.line_height = value.h;
-                }
+            // Pass 0.0 for line_height: `value.h` is the glyph's tight ink
+            // height, not font line height; `ensureFontSizePage` fills the
+            // true font height.
+            if (self.getOrCreatePage(key.font_id, key.font_size, 0.0)) |p| {
                 p.ascii[key.codepoint] = stored;
                 self.atlas_revision +%= 1;
                 return;
@@ -858,4 +875,49 @@ test "TextCache.acquireGlyphUpload sub-allocates, cycles per frame, and grows" {
     try std.testing.expect(!s4.cycle);
     try std.testing.expectEqual(@as(usize, 1), temp_bufs.items.len);
     try std.testing.expectEqual(s1.buffer, temp_bufs.items[0]);
+}
+
+test "TextCache.resetAtlas clears ASCII pages and bumps reset_epoch" {
+    const alloc = std.testing.allocator;
+    var cache: TextCache = .{};
+    defer cache.deinit(alloc, null);
+
+    const page = cache.getOrCreatePage(0, 14, 18.0).?;
+    try cache.putGlyph(alloc, .{
+        .font_id = 0,
+        .font_size = 14,
+        .codepoint = 'A',
+    }, .{
+        .u1 = 0.1,
+        .v1 = 0.2,
+        .u2 = 0.3,
+        .v2 = 0.4,
+        .advance = 9.0,
+        .has_pixels = true,
+    });
+    try std.testing.expect(page.ascii['A'].cached);
+    const epoch_before = cache.reset_epoch;
+
+    // A caller holding `page` across resetAtlas() must observe cleared slots
+    // and an incremented reset_epoch so stale UVs can never be emitted.
+    cache.resetAtlas();
+    try std.testing.expect(!page.ascii['A'].cached);
+    try std.testing.expectEqual(@as(usize, 0), cache.page_count);
+    try std.testing.expectEqual(epoch_before + 1, cache.reset_epoch);
+
+    // An ASCII putGlyph immediately after resetAtlas() must not poison
+    // page.line_height with the glyph's tight ink height (e.g. '.' = 2.0 px).
+    try cache.putGlyph(alloc, .{
+        .font_id = 0,
+        .font_size = 14,
+        .codepoint = '.',
+    }, .{
+        .h = 2.0,
+        .advance = 4.0,
+        .has_pixels = true,
+    });
+    const recreated = cache.findPage(0, 14).?;
+    try std.testing.expectEqual(@as(f32, 0.0), recreated.line_height);
+    const hydrated = cache.getOrCreatePage(0, 14, 18.0).?;
+    try std.testing.expectEqual(@as(f32, 18.0), hydrated.line_height);
 }

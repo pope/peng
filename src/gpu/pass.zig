@@ -352,7 +352,7 @@ pub fn ensureFontSizePage(
         font_id,
         target_font_size_u16,
     )) |page| {
-        return page;
+        if (page.line_height > 0.0) return page;
     }
 
     const fonts = build_ctx.gpu_res.fonts[0..];
