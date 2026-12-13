@@ -46,7 +46,7 @@ pub const ImageUniforms = extern struct {
     has_adjustments: i32 = 0,
     clarity: f32 = 0.0,
     texture: f32 = 0.0,
-    pad1: i32 = 0,
+    shoulder_knee: f32 = 1.0,
 };
 
 comptime {
@@ -66,7 +66,7 @@ comptime {
     std.debug.assert(@offsetOf(ImageUniforms, "has_adjustments") == 48);
     std.debug.assert(@offsetOf(ImageUniforms, "clarity") == 52);
     std.debug.assert(@offsetOf(ImageUniforms, "texture") == 56);
-    std.debug.assert(@offsetOf(ImageUniforms, "pad1") == 60);
+    std.debug.assert(@offsetOf(ImageUniforms, "shoulder_knee") == 60);
 }
 
 /// Draw call batch grouping vertex offset/count, texture binding, material

@@ -640,19 +640,46 @@ fn uploadFrameGeometry(
     };
 }
 
+fn computeShoulderKnee(
+    brightness: f32,
+    contrast: f32,
+    highlights: f32,
+    whites: f32,
+) f32 {
+    const mid_gray: f32 = 0.18;
+    const safe_contrast = std.math.clamp(contrast, 0.0, 5.0);
+    const white_tone_boost =
+        @max(whites, 0.0) * 0.5 + @max(highlights, 0.0) * 0.5;
+    const peak_linear = mid_gray *
+        std.math.pow(f32, 1.0 / mid_gray, safe_contrast) *
+        std.math.exp2(brightness * 2.0 + white_tone_boost);
+    const peak_srgb: f32 = if (peak_linear <= 0.0031308)
+        peak_linear * 12.92
+    else
+        1.055 * std.math.pow(f32, @max(peak_linear, 0.0), 1.0 / 2.4) - 0.055;
+    const overshoot = @max(peak_srgb - 1.0, 0.0);
+    if (overshoot <= 0.0) return 1.0;
+    const t = @min(overshoot * 0.75, 1.0);
+    return 1.0 + (0.75 - 1.0) * t;
+}
+
 fn buildImageUniforms(view_params: ViewportParams) ImageUniforms {
     const show_original = view_params.compare_original;
     const apply_adj = !show_original and view_params.edits.hasEdits();
     const scale_mode = view_params.getShaderScaleModeInt();
     const edits = view_params.edits;
+    const brightness = if (apply_adj) edits.get(.brightness) else 0.0;
+    const contrast = if (apply_adj) edits.get(.contrast) else 1.0;
+    const highlights = if (apply_adj) edits.get(.highlights) else 0.0;
+    const whites = if (apply_adj) edits.get(.whites) else 0.0;
     return .{
-        .brightness = if (apply_adj) edits.get(.brightness) else 0.0,
-        .contrast = if (apply_adj) edits.get(.contrast) else 1.0,
+        .brightness = brightness,
+        .contrast = contrast,
         .temperature = if (apply_adj) edits.get(.temperature) else 0.0,
         .tint = if (apply_adj) edits.get(.tint) else 0.0,
-        .highlights = if (apply_adj) edits.get(.highlights) else 0.0,
+        .highlights = highlights,
         .shadows = if (apply_adj) edits.get(.shadows) else 0.0,
-        .whites = if (apply_adj) edits.get(.whites) else 0.0,
+        .whites = whites,
         .blacks = if (apply_adj) edits.get(.blacks) else 0.0,
         .saturation = if (apply_adj) edits.get(.saturation) else 0.0,
         .vibrance = if (apply_adj) edits.get(.vibrance) else 0.0,
@@ -661,6 +688,10 @@ fn buildImageUniforms(view_params: ViewportParams) ImageUniforms {
         .has_adjustments = if (apply_adj) 1 else 0,
         .clarity = if (apply_adj) edits.get(.clarity) else 0.0,
         .texture = if (apply_adj) edits.get(.texture) else 0.0,
+        .shoulder_knee = if (apply_adj)
+            computeShoulderKnee(brightness, contrast, highlights, whites)
+        else
+            1.0,
     };
 }
 
@@ -2280,4 +2311,19 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
             rb.pixels[0..4],
         );
     }
+}
+
+test "computeShoulderKnee matches neutral, negative, and bright edit bounds" {
+    try std.testing.expectEqual(
+        @as(f32, 1.0),
+        computeShoulderKnee(0.0, 1.0, 0.0, 0.0),
+    );
+    try std.testing.expectEqual(
+        @as(f32, 1.0),
+        computeShoulderKnee(-0.5, 1.0, 0.0, 0.0),
+    );
+    const boosted = computeShoulderKnee(0.3, 1.4, 0.0, 0.0);
+    try std.testing.expect(boosted < 1.0 and boosted >= 0.75);
+    const extreme = computeShoulderKnee(2.0, 3.0, 1.0, 1.0);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.75), extreme, 1e-6);
 }

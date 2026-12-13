@@ -26,7 +26,7 @@ layout(std140, set = 3, binding = 0) uniform ImageUBO {
     int has_adjustments;
     float clarity;
     float texture_adj;
-    int pad1;
+    float shoulder_knee;
 }
 ubo;
 
@@ -468,13 +468,6 @@ vec3 linear_to_srgb(vec3 c) {
     return mix(srgb_low, srgb_high, greaterThan(c, vec3(0.0031308)));
 }
 
-// Scalar helper to prevent 3-channel vector pow expansion during peak
-// calculations
-float linear_to_srgb_scalar(float c) {
-    return (c <= 0.0031308) ? (c * 12.92)
-                            : (1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055);
-}
-
 // =============================================================================
 // Main Fragment Entry Point
 // =============================================================================
@@ -529,66 +522,84 @@ void main() {
         // 1. JPEG-Friendly White Balance (Opponent Linear Adaptation)
         const vec3 REC709_LUMA = vec3(0.212639, 0.715169, 0.072192);
         float Y_in = dot(linear, REC709_LUMA);
+        if (abs(ubo.temperature) > 1e-5 || abs(ubo.tint) > 1e-5) {
+            // Opponent shift coefficients (temperature: amber/blue,
+            // tint: magenta/green)
+            vec3 wb_gain = vec3(1.0 + ubo.temperature * 0.4 + ubo.tint * 0.2,
+                                1.0 - ubo.tint * 0.4,
+                                1.0 - ubo.temperature * 0.4 + ubo.tint * 0.2);
+            vec3 wb_linear = linear * max(wb_gain, vec3(0.0));
 
-        // Opponent shift coefficients (temperature: amber/blue,
-        // tint: magenta/green)
-        vec3 wb_gain = vec3(1.0 + ubo.temperature * 0.4 + ubo.tint * 0.2,
-                            1.0 - ubo.tint * 0.4,
-                            1.0 - ubo.temperature * 0.4 + ubo.tint * 0.2);
-        vec3 wb_linear = linear * max(wb_gain, vec3(0.0));
+            // Perceived luminance normalization (eliminates brightness drift)
+            float Y_wb = dot(wb_linear, REC709_LUMA);
+            wb_linear *= (Y_in / max(Y_wb, 1e-5));
 
-        // Perceived luminance normalization (eliminates brightness drift)
-        float Y_wb = dot(wb_linear, REC709_LUMA);
-        wb_linear *= (Y_in / max(Y_wb, 1e-5));
-
-        // Anchor protection envelope: preserve pure blacks and specular whites
-        float wb_env =
-            smoothstep(0.0, 0.04, Y_in) * (1.0 - smoothstep(0.92, 1.0, Y_in));
-        linear = mix(linear, wb_linear, wb_env);
+            // Anchor protection envelope: preserve pure blacks & speculars
+            float wb_env = smoothstep(0.0, 0.04, Y_in) *
+                           (1.0 - smoothstep(0.92, 1.0, Y_in));
+            linear = mix(linear, wb_linear, wb_env);
+        }
 
         // 2. Linear Contrast (Dual Path: Per-Channel RGB vs Scalar Luminance)
-        const float mid_gray = 0.18;
-        float safe_contrast = clamp(ubo.contrast, 0.0, 5.0);
+        if (abs(ubo.contrast - 1.0) > 1e-5) {
+            const float mid_gray = 0.18;
+            float safe_contrast = clamp(ubo.contrast, 0.0, 5.0);
+            float blend = clamp(ubo.contrast_blend, 0.0, 1.0);
 
-        // Path B: Classic Per-Channel RGB Contrast (18% mid-gray pivot)
-        vec3 linear_rgb =
-            mid_gray * pow(max(linear, vec3(1e-5)) * (1.0 / mid_gray),
-                           vec3(safe_contrast));
-
-        // Path A: Pure Luminance Contrast (scalar luma pivot)
-        float Y = dot(linear, REC709_LUMA);
-        float safe_Y = max(Y, 1e-5);
-        float Y_contrasted =
-            mid_gray * pow(safe_Y * (1.0 / mid_gray), safe_contrast);
-        vec3 linear_luma = linear * (Y_contrasted / safe_Y);
-
-        // Blend between Luminance (0.0) and Classic Per-Channel (1.0)
-        float blend = clamp(ubo.contrast_blend, 0.0, 1.0);
-        linear = mix(linear_luma, linear_rgb, blend);
-        linear = max(linear, vec3(0.0));
+            if (blend >= 1.0 - 1e-5) {
+                // Path B: Classic Per-Channel RGB Contrast (18% mid-gray pivot)
+                linear = mid_gray * pow(max(linear, vec3(1e-5)) *
+                                            (1.0 / mid_gray),
+                                        vec3(safe_contrast));
+            } else if (blend <= 1e-5) {
+                // Path A: Pure Luminance Contrast (scalar luma pivot)
+                float Y = dot(linear, REC709_LUMA);
+                float safe_Y = max(Y, 1e-5);
+                float Y_contrasted =
+                    mid_gray * pow(safe_Y * (1.0 / mid_gray), safe_contrast);
+                linear = linear * (Y_contrasted / safe_Y);
+            } else {
+                vec3 linear_rgb = mid_gray * pow(max(linear, vec3(1e-5)) *
+                                                     (1.0 / mid_gray),
+                                                 vec3(safe_contrast));
+                float Y = dot(linear, REC709_LUMA);
+                float safe_Y = max(Y, 1e-5);
+                float Y_contrasted =
+                    mid_gray * pow(safe_Y * (1.0 / mid_gray), safe_contrast);
+                vec3 linear_luma = linear * (Y_contrasted / safe_Y);
+                linear = mix(linear_luma, linear_rgb, blend);
+            }
+            linear = max(linear, vec3(0.0));
+        }
 
         // 3. Monotonic Tonal Quad (Blacks, Shadows, Highlights, Whites)
-        float Y_post_contrast = dot(linear, REC709_LUMA);
-        float u = sqrt(clamp(Y_post_contrast, 0.0, 1.0));
+        if (abs(ubo.blacks) > 1e-5 || abs(ubo.shadows) > 1e-5 ||
+            abs(ubo.highlights) > 1e-5 || abs(ubo.whites) > 1e-5) {
+            float Y_post_contrast = dot(linear, REC709_LUMA);
+            float u = sqrt(clamp(Y_post_contrast, 0.0, 1.0));
 
-        float w_blacks = max(0.0, 1.0 - u / 0.35);
-        w_blacks *= w_blacks; // Quadratic toe falloff
-        float w_shadows =
-            smoothstep(0.0, 0.25, u) * (1.0 - smoothstep(0.25, 0.65, u));
-        float w_highlights =
-            smoothstep(0.35, 0.70, u) * (1.0 - smoothstep(0.70, 0.98, u));
-        float w_whites = smoothstep(0.65, 1.0, u);
+            float w_blacks = max(0.0, 1.0 - u / 0.35);
+            w_blacks *= w_blacks; // Quadratic toe falloff
+            float w_shadows =
+                smoothstep(0.0, 0.25, u) * (1.0 - smoothstep(0.25, 0.65, u));
+            float w_highlights =
+                smoothstep(0.35, 0.70, u) * (1.0 - smoothstep(0.70, 0.98, u));
+            float w_whites = smoothstep(0.65, 1.0, u);
 
-        float delta_ev =
-            ubo.blacks * 0.5 * w_blacks + ubo.shadows * 1.0 * w_shadows +
-            ubo.highlights * 1.0 * w_highlights + ubo.whites * 0.5 * w_whites;
+            float delta_ev = ubo.blacks * 0.5 * w_blacks +
+                             ubo.shadows * 1.0 * w_shadows +
+                             ubo.highlights * 1.0 * w_highlights +
+                             ubo.whites * 0.5 * w_whites;
 
-        float tone_gain = exp2(delta_ev);
-        linear *= tone_gain;
+            float tone_gain = exp2(delta_ev);
+            linear *= tone_gain;
+        }
 
         // 4. Photometric Exposure Multiplier (Linear Stop Gain after contrast)
-        float exp_gain = exp2(ubo.brightness * 2.0);
-        linear *= exp_gain;
+        if (abs(ubo.brightness) > 1e-5) {
+            float exp_gain = exp2(ubo.brightness * 2.0);
+            linear *= exp_gain;
+        }
 
         // 5. Saturation & Vibrance with Skin-Tone Protection
         if (abs(ubo.saturation) > 1e-5 || abs(ubo.vibrance) > 1e-5) {
@@ -739,17 +750,9 @@ void main() {
         // 6. Re-encode to display sRGB:
         vec3 srgb = linear_to_srgb(linear);
 
-        // 7. Highlight Protection Soft-Knee (Unified Global Shoulder Curve):
-        // Accounts for contrast expansion, exposure stop gain, and boosts
-        float white_tone_boost =
-            max(ubo.whites, 0.0) * 0.5 + max(ubo.highlights, 0.0) * 0.5;
-        float peak_linear = mid_gray * pow(1.0 / mid_gray, safe_contrast) *
-                            exp2(ubo.brightness * 2.0 + white_tone_boost);
-        float peak_srgb = linear_to_srgb_scalar(peak_linear);
-        float overshoot = max(peak_srgb - 1.0, 0.0);
-
-        if (overshoot > 0.0) {
-            float knee = mix(1.0, 0.75, min(overshoot * 0.75, 1.0));
+        // 7. Highlight Protection Soft-Knee (CPU-precomputed shoulder knee):
+        if (ubo.shoulder_knee < 1.0) {
+            float knee = ubo.shoulder_knee;
             float w = max(1.0 - knee, 1e-5);
             vec3 excess = max(srgb - vec3(knee), vec3(0.0));
             color.rgb =
