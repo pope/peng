@@ -1,4 +1,3 @@
-const edit_panel = @import("edit_panel.zig");
 const geom = @import("geom");
 const intents = @import("intents");
 const palette_pkg = @import("palette");
@@ -377,15 +376,7 @@ fn renderInfoOverlay(
     }
     try hud.addRow("Size on Disk", disk_size_str);
     try hud.addRow("Rendered Size", screen_str);
-    const scale_mode_str = switch (ui_model.viewport.fit_mode) {
-        .none => "Original size (100%)",
-        .shrink => "Fit if larger",
-        .full => "Fit to screen (Aspect Fit)",
-        .crop => "Fill screen (Aspect Fill)",
-        .fit_width => "Fit to width",
-        .fit_height => "Fit to height",
-    };
-    try hud.addRow("Scale Mode", scale_mode_str);
+    try hud.addRow("Scale Mode", ui_model.viewport.fit_mode.label());
     const reading_dir_str = if (ui_model.manga_mode)
         "Right-to-Left (Manga)"
     else
@@ -394,16 +385,7 @@ fn renderInfoOverlay(
     try hud.addRow("Zoom Level", zoom_str);
     try hud.addRow("Pan Offset", pan_str);
     try hud.addRow("Rotation", rot_str);
-    const filter_str = switch (ui_model.viewport.scale_filter) {
-        .nearest => "Nearest Neighbor",
-        .linear => "Bilinear Filter",
-        .pixel_art => "Pixel Art (AA-Nearest)",
-        .mitchell => "Mitchell-Netravali",
-        .lanczos3 => "Lanczos3 Resampler",
-        .fsr => "AMD FSR 1.0 (EASU + RCAS)",
-        .tiny_cnn => "Tiny CNN (Neural Super-Res)",
-    };
-    try hud.addRow("Scaling Filter", filter_str);
+    try hud.addRow("Scaling Filter", ui_model.viewport.scale_filter.label());
 
     // Photographic adjustments (always show Brightness/Contrast, plus
     // any non-default adjustments)
@@ -412,7 +394,7 @@ fn renderInfoOverlay(
             !ui_model.viewport.edits.isParamDefault(p))
         {
             const spec = getSpec(p);
-            const val_str = try edit_panel.formatValue(
+            const val_str = try intents.formatEditParamValueAlloc(
                 frame_allocator,
                 spec,
                 ui_model.viewport.edits.get(p),
@@ -1001,19 +983,27 @@ test "photographic edit parameter labels and formatted readouts" {
     // Test formatting of non-default tone, color, and presence parameters
     const highlights_spec = getSpec(.highlights);
     try std.testing.expectEqualStrings("Highlights", highlights_spec.label);
-    const hl_str = try edit_panel.formatValue(allocator, highlights_spec, 0.25);
+    const hl_str = try intents.formatEditParamValueAlloc(
+        allocator,
+        highlights_spec,
+        0.25,
+    );
     defer allocator.free(hl_str);
     try std.testing.expectEqualStrings("+25%", hl_str);
 
     const temp_spec = getSpec(.temperature);
     try std.testing.expectEqualStrings("Temperature", temp_spec.label);
-    const temp_str = try edit_panel.formatValue(allocator, temp_spec, 0.15);
+    const temp_str = try intents.formatEditParamValueAlloc(
+        allocator,
+        temp_spec,
+        0.15,
+    );
     defer allocator.free(temp_str);
     try std.testing.expectEqualStrings("+15 (Warm)", temp_str);
 
     const clarity_spec = getSpec(.clarity);
     try std.testing.expectEqualStrings("Clarity", clarity_spec.label);
-    const clarity_str = try edit_panel.formatValue(
+    const clarity_str = try intents.formatEditParamValueAlloc(
         allocator,
         clarity_spec,
         -0.10,

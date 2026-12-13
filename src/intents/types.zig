@@ -27,6 +27,31 @@ pub const ZoomPreset = enum {
         return self == .crop;
     }
 
+    /// Returns the canonical human-readable display label for HUDs and
+    /// snackbars.
+    pub fn label(self: ZoomPreset) []const u8 {
+        return switch (self) {
+            .none => "Original (1:1)",
+            .shrink => "Fit if Larger",
+            .full => "Fit Window",
+            .crop => "Fill Window (Crop)",
+            .fit_width => "Fit Width",
+            .fit_height => "Fit Height",
+        };
+    }
+
+    /// Returns a compact label suitable for terminal infobars.
+    pub fn shortLabel(self: ZoomPreset) []const u8 {
+        return switch (self) {
+            .none => "1:1",
+            .shrink => "shrink",
+            .full => "fit",
+            .crop => "fill",
+            .fit_width => "fit-w",
+            .fit_height => "fit-h",
+        };
+    }
+
     /// Parses a scale mode name or alias (`fit`, `fill`, `1:1`, `actual`,
     /// `width`, `height`) into a `ZoomPreset`.
     pub fn parse(val: []const u8) ?ZoomPreset {
@@ -41,14 +66,34 @@ pub const ZoomPreset = enum {
 };
 
 /// High-quality GPU texture resampling and reconstruction filter algorithms.
-pub const TextureScaleMode = enum {
-    nearest,
-    linear,
-    pixel_art,
-    mitchell,
-    lanczos3,
-    fsr,
-    tiny_cnn,
+/// Backing `i32` values match `ImageUniforms.scale_mode` in `image.frag.glsl`.
+pub const TextureScaleMode = enum(i32) {
+    nearest = 0,
+    linear = 1,
+    pixel_art = 2,
+    mitchell = 3,
+    lanczos3 = 4,
+    fsr = 5,
+    tiny_cnn = 6,
+
+    /// Returns the integer uniform constant for `ImageUniforms.scale_mode`.
+    pub inline fn shaderInt(self: TextureScaleMode) i32 {
+        return @backingInt(self);
+    }
+
+    /// Returns the canonical human-readable display label for HUDs and
+    /// snackbars.
+    pub fn label(self: TextureScaleMode) []const u8 {
+        return switch (self) {
+            .nearest => "Nearest Neighbor",
+            .linear => "Bilinear",
+            .pixel_art => "Pixel Art",
+            .mitchell => "Mitchell-Netravali",
+            .lanczos3 => "Lanczos3",
+            .fsr => "AMD FSR 1.0 (EASU + RCAS)",
+            .tiny_cnn => "Tiny CNN (Neural SR)",
+        };
+    }
 
     /// Returns a concise display label suitable for compact UI bars and
     /// details panels.
@@ -388,6 +433,102 @@ pub fn fromSlug(slug: []const u8) ?EditParam {
     return null;
 }
 
+/// Maximum formatted byte length returned by `formatEditParamValue` (covers
+/// `"-100000 (Magenta)"` and `"-1000.00x"` with headroom).
+pub const max_edit_value_len: usize = 32;
+
+/// Formats an edit parameter value into `buf` without heap allocation.
+/// Neutral defaults, non-finite inputs, and undersized-buffer fallbacks return
+/// static string literals that do not reference `buf`; active values are
+/// formatted into `buf`.
+pub fn formatEditParamValue(
+    buf: []u8,
+    spec: ParamSpec,
+    val: f32,
+) []const u8 {
+    const neutral: []const u8 = switch (spec.display_kind) {
+        .percent => "0%",
+        .multiplier => "1.00x",
+        .temperature, .tint => "0",
+        .ratio_percent => "100%",
+    };
+    if (!std.math.isFinite(val)) return neutral;
+
+    return switch (spec.display_kind) {
+        .percent => blk: {
+            const clamped = std.math.clamp(val, -1000.0, 1000.0);
+            const pct: i32 = @intFromFloat(@round(clamped * 100.0));
+            if (pct == 0) break :blk "0%";
+            if (pct > 0) {
+                break :blk std.mem.print(buf, "+{d}%", .{pct}) catch neutral;
+            }
+            break :blk std.mem.print(buf, "{d}%", .{pct}) catch neutral;
+        },
+        .multiplier => blk: {
+            const clamped = std.math.clamp(val, -1000.0, 1000.0);
+            if (@abs(clamped - 1.0) < 1e-4) break :blk "1.00x";
+            const norm: f32 = if (@abs(clamped) < 0.005) 0.0 else clamped;
+            break :blk std.mem.print(buf, "{d:.2}x", .{norm}) catch neutral;
+        },
+        .ratio_percent => blk: {
+            const clamped = std.math.clamp(val, -1000.0, 1000.0);
+            const pct: i32 = @intFromFloat(@round(clamped * 100.0));
+            if (pct == 100) break :blk "100%";
+            if (pct == 50) break :blk "50%";
+            if (pct == 0) break :blk "0%";
+            break :blk std.mem.print(buf, "{d}%", .{pct}) catch neutral;
+        },
+        .temperature => blk: {
+            const clamped = std.math.clamp(val, -1000.0, 1000.0);
+            const val_int: i32 = @intFromFloat(@round(clamped * 100.0));
+            if (val_int == 0) break :blk "0";
+            if (val_int > 0) {
+                break :blk std.mem.print(
+                    buf,
+                    "+{d} (Warm)",
+                    .{val_int},
+                ) catch neutral;
+            }
+            break :blk std.mem.print(
+                buf,
+                "{d} (Cool)",
+                .{val_int},
+            ) catch neutral;
+        },
+        .tint => blk: {
+            const clamped = std.math.clamp(val, -1000.0, 1000.0);
+            const val_int: i32 = @intFromFloat(@round(clamped * 100.0));
+            if (val_int == 0) break :blk "0";
+            if (val_int > 0) {
+                break :blk std.mem.print(
+                    buf,
+                    "+{d} (Magenta)",
+                    .{val_int},
+                ) catch neutral;
+            }
+            break :blk std.mem.print(
+                buf,
+                "{d} (Green)",
+                .{val_int},
+            ) catch neutral;
+        },
+    };
+}
+
+/// Formats an edit parameter value into a display string. Returns static
+/// string literals zero-alloc for neutral defaults and non-finite inputs, and
+/// allocates active values via `allocator`.
+pub fn formatEditParamValueAlloc(
+    allocator: std.mem.Allocator,
+    spec: ParamSpec,
+    val: f32,
+) ![]const u8 {
+    var stack_buf: [max_edit_value_len]u8 = undefined;
+    const formatted = formatEditParamValue(&stack_buf, spec, val);
+    if (formatted.ptr != &stack_buf) return formatted;
+    return try allocator.dupe(u8, formatted);
+}
+
 /// Direction increment for stepped parameter adjustments.
 pub const StepDirection = enum(i8) {
     up = 1,
@@ -688,4 +829,137 @@ test "PaletteMode.toActive and ActivePaletteMode.isTextInputDialog" {
     try std.testing.expect(!files.toActive().?.isTextInputDialog());
     try std.testing.expect(!actions.toActive().?.isTextInputDialog());
     try std.testing.expect(!dir_nav.toActive().?.isTextInputDialog());
+}
+
+test "formatEditParamValue guards non-finite, huge values, and tiny buffers" {
+    var buf: [32]u8 = undefined;
+    const temp = getSpec(.temperature);
+    const bright = getSpec(.brightness);
+    const contrast = getSpec(.contrast);
+
+    // Neutral defaults return static literals outside `buf`.
+    const t0 = formatEditParamValue(&buf, temp, 0.0);
+    try std.testing.expectEqualStrings("0", t0);
+    try std.testing.expect(t0.ptr != &buf);
+
+    // Non-finite inputs return neutral static literals.
+    try std.testing.expectEqualStrings(
+        "0",
+        formatEditParamValue(&buf, temp, std.math.nan(f32)),
+    );
+    try std.testing.expectEqualStrings(
+        "1.00x",
+        formatEditParamValue(&buf, contrast, std.math.inf(f32)),
+    );
+
+    // Huge finite values clamp safely without @intFromFloat trap or overflow.
+    try std.testing.expectEqualStrings(
+        "+100000%",
+        formatEditParamValue(&buf, bright, 1e20),
+    );
+    try std.testing.expectEqualStrings(
+        "-100000 (Cool)",
+        formatEditParamValue(&buf, temp, -1e20),
+    );
+    try std.testing.expectEqualStrings(
+        "1000.00x",
+        formatEditParamValue(&buf, contrast, 1e30),
+    );
+    try std.testing.expectEqualStrings(
+        "0.00x",
+        formatEditParamValue(&buf, contrast, -0.0),
+    );
+
+    // Undersized buffer falls back to neutral literal cleanly.
+    var tiny: [2]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "0",
+        formatEditParamValue(&tiny, temp, 0.35),
+    );
+
+    // TextureScaleMode shaderInt values match image.frag.glsl 0..6.
+    try std.testing.expectEqual(
+        @as(i32, 0),
+        TextureScaleMode.nearest.shaderInt(),
+    );
+    try std.testing.expectEqual(
+        @as(i32, 1),
+        TextureScaleMode.linear.shaderInt(),
+    );
+    try std.testing.expectEqual(
+        @as(i32, 6),
+        TextureScaleMode.tiny_cnn.shaderInt(),
+    );
+}
+
+test "formatEditParamValueAlloc zero-alloc defaults and active allocations" {
+    const alloc = std.testing.allocator;
+
+    const b0 = try formatEditParamValueAlloc(alloc, getSpec(.brightness), 0.0);
+    try std.testing.expectEqualStrings("0%", b0);
+    const bp = try formatEditParamValueAlloc(alloc, getSpec(.brightness), 0.25);
+    defer alloc.free(bp);
+    try std.testing.expectEqualStrings("+25%", bp);
+    const bn = try formatEditParamValueAlloc(
+        alloc,
+        getSpec(.brightness),
+        -0.40,
+    );
+    defer alloc.free(bn);
+    try std.testing.expectEqualStrings("-40%", bn);
+    const b_nan = try formatEditParamValueAlloc(
+        alloc,
+        getSpec(.brightness),
+        std.math.nan(f32),
+    );
+    try std.testing.expectEqualStrings("0%", b_nan);
+
+    const c1 = try formatEditParamValueAlloc(alloc, getSpec(.contrast), 1.0);
+    try std.testing.expectEqualStrings("1.00x", c1);
+    const c2 = try formatEditParamValueAlloc(alloc, getSpec(.contrast), 1.5);
+    defer alloc.free(c2);
+    try std.testing.expectEqualStrings("1.50x", c2);
+    const c_inf = try formatEditParamValueAlloc(
+        alloc,
+        getSpec(.contrast),
+        std.math.inf(f32),
+    );
+    try std.testing.expectEqualStrings("1.00x", c_inf);
+
+    const t0 = try formatEditParamValueAlloc(
+        alloc,
+        getSpec(.temperature),
+        0.0,
+    );
+    try std.testing.expectEqualStrings("0", t0);
+    const tw = try formatEditParamValueAlloc(
+        alloc,
+        getSpec(.temperature),
+        0.35,
+    );
+    defer alloc.free(tw);
+    try std.testing.expectEqualStrings("+35 (Warm)", tw);
+
+    const m0 = try formatEditParamValueAlloc(alloc, getSpec(.tint), 0.0);
+    try std.testing.expectEqualStrings("0", m0);
+    const mg = try formatEditParamValueAlloc(alloc, getSpec(.tint), -0.20);
+    defer alloc.free(mg);
+    try std.testing.expectEqualStrings("-20 (Green)", mg);
+
+    const cb = getSpec(.contrast_blend);
+    try std.testing.expectEqualStrings(
+        "100%",
+        try formatEditParamValueAlloc(alloc, cb, 1.0),
+    );
+    try std.testing.expectEqualStrings(
+        "50%",
+        try formatEditParamValueAlloc(alloc, cb, 0.5),
+    );
+    try std.testing.expectEqualStrings(
+        "0%",
+        try formatEditParamValueAlloc(alloc, cb, 0.0),
+    );
+    const cb75 = try formatEditParamValueAlloc(alloc, cb, 0.75);
+    defer alloc.free(cb75);
+    try std.testing.expectEqualStrings("75%", cb75);
 }

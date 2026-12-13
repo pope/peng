@@ -16,7 +16,6 @@ const EditParam = intents.EditParam;
 const FRect = geom.FRect;
 const measureText = text_utils.measureText;
 const MeasureTextUserData = text_utils.MeasureTextUserData;
-const ParamSpec = intents.ParamSpec;
 const UiDrawList = renderer.UiDrawList;
 const UiViewModel = view_model.UiViewModel;
 const withAlpha = theme.withAlpha;
@@ -27,84 +26,6 @@ pub const PANEL_WIDTH: f32 = state.EDIT_PANEL_WIDTH;
 pub const PANEL_PADDING: f32 = state.EDIT_PANEL_PADDING;
 /// Usable content width for adjustment sliders and controls.
 pub const CONTENT_WIDTH: f32 = PANEL_WIDTH - (PANEL_PADDING * 2.0);
-
-/// Formats an edit parameter value into its display string.
-/// Uses static string literals for neutral defaults (zero-allocation)
-/// and allocates formatted strings in frame_allocator for active values.
-pub fn formatValue(
-    allocator: std.mem.Allocator,
-    spec: ParamSpec,
-    val: f32,
-) ![]const u8 {
-    if (std.math.isNan(val) or std.math.isInf(val)) {
-        return switch (spec.display_kind) {
-            .percent => "0%",
-            .multiplier => "1.00x",
-            .temperature, .tint => "0",
-            .ratio_percent => "100%",
-        };
-    }
-
-    switch (spec.display_kind) {
-        .percent => {
-            const pct = @as(i32, @intFromFloat(@round(val * 100.0)));
-            if (pct == 0) return "0%";
-            if (pct > 0) {
-                return try allocator.print("+{d}%", .{pct});
-            }
-            return try allocator.print("{d}%", .{pct});
-        },
-        .multiplier => {
-            if (@abs(val - 1.0) < 1e-4) return "1.00x";
-            return try allocator.print("{d:.2}x", .{val});
-        },
-        .ratio_percent => {
-            const pct = @as(i32, @intFromFloat(@round(val * 100.0)));
-            if (pct == 100) return "100%";
-            if (pct == 50) return "50%";
-            if (pct == 0) return "0%";
-            return try allocator.print("{d}%", .{pct});
-        },
-        .temperature => {
-            const val_int = @as(i32, @intFromFloat(@round(val * 100.0)));
-            if (val_int == 0) return "0";
-            if (val_int > 0) {
-                return try allocator.print(
-                    "+{d} (Warm)",
-                    .{val_int},
-                );
-            }
-            return try allocator.print(
-                "{d} (Cool)",
-                .{val_int},
-            );
-        },
-        .tint => {
-            const val_int = @as(i32, @intFromFloat(@round(val * 100.0)));
-            if (val_int == 0) return "0";
-            if (val_int > 0) {
-                return try allocator.print(
-                    "+{d} (Magenta)",
-                    .{val_int},
-                );
-            }
-            return try allocator.print(
-                "{d} (Green)",
-                .{val_int},
-            );
-        },
-    }
-}
-
-/// Convenience formatter for brightness parameter.
-pub fn formatBrightness(allocator: std.mem.Allocator, val: f32) ![]const u8 {
-    return formatValue(allocator, intents.getSpec(.brightness), val);
-}
-
-/// Convenience formatter for contrast parameter.
-pub fn formatContrast(allocator: std.mem.Allocator, val: f32) ![]const u8 {
-    return formatValue(allocator, intents.getSpec(.contrast), val);
-}
 
 fn clipRect(r: FRect, sc: FRect) FRect {
     const rx = @max(r.x, sc.x);
@@ -488,7 +409,7 @@ pub fn renderEditPanel(
                 }
                 is_first_slider = false;
                 const val = vp.edits.get(spec.param);
-                const str = try formatValue(
+                const str = try intents.formatEditParamValueAlloc(
                     frame_allocator,
                     spec,
                     val,
@@ -530,77 +451,6 @@ pub fn renderEditPanel(
     const total_content_h = cur_y -
         (scroll_rect.y + interaction.edit_scroll_y);
     interaction.edit_content_h = total_content_h;
-}
-
-test "formatValue string lifetimes" {
-    const b0 = try formatBrightness(std.testing.allocator, 0.0);
-    try std.testing.expectEqualStrings("0%", b0);
-
-    const bp = try formatBrightness(std.testing.allocator, 0.25);
-    defer std.testing.allocator.free(bp);
-    try std.testing.expectEqualStrings("+25%", bp);
-
-    const bn = try formatBrightness(std.testing.allocator, -0.40);
-    defer std.testing.allocator.free(bn);
-    try std.testing.expectEqualStrings("-40%", bn);
-
-    const b_nan =
-        try formatBrightness(std.testing.allocator, std.math.nan(f32));
-    try std.testing.expectEqualStrings("0%", b_nan);
-
-    const c1 = try formatContrast(std.testing.allocator, 1.0);
-    try std.testing.expectEqualStrings("1.00x", c1);
-
-    const c2 = try formatContrast(std.testing.allocator, 1.5);
-    defer std.testing.allocator.free(c2);
-    try std.testing.expectEqualStrings("1.50x", c2);
-
-    const c3 = try formatContrast(std.testing.allocator, 0.75);
-    defer std.testing.allocator.free(c3);
-    try std.testing.expectEqualStrings("0.75x", c3);
-
-    const c_inf = try formatContrast(std.testing.allocator, std.math.inf(f32));
-    try std.testing.expectEqualStrings("1.00x", c_inf);
-
-    // Test temperature & tint formatting
-    const temp_desc = intents.getSpec(.temperature);
-    const t0 = try formatValue(std.testing.allocator, temp_desc, 0.0);
-    try std.testing.expectEqualStrings("0", t0);
-    const tw = try formatValue(std.testing.allocator, temp_desc, 0.35);
-    defer std.testing.allocator.free(tw);
-    try std.testing.expectEqualStrings("+35 (Warm)", tw);
-
-    const tint_desc = intents.getSpec(.tint);
-    const m0 = try formatValue(std.testing.allocator, tint_desc, 0.0);
-    try std.testing.expectEqualStrings("0", m0);
-    const mg = try formatValue(std.testing.allocator, tint_desc, -0.20);
-    defer std.testing.allocator.free(mg);
-    try std.testing.expectEqualStrings("-20 (Green)", mg);
-
-    // Test contrast_blend formatting
-    const cb_desc = intents.getSpec(.contrast_blend);
-    const cb1 = try formatValue(std.testing.allocator, cb_desc, 1.0);
-    try std.testing.expectEqualStrings("100%", cb1);
-    const cb0 = try formatValue(std.testing.allocator, cb_desc, 0.0);
-    try std.testing.expectEqualStrings("0%", cb0);
-    const cb50 = try formatValue(std.testing.allocator, cb_desc, 0.5);
-    try std.testing.expectEqualStrings("50%", cb50);
-    const cb75 = try formatValue(std.testing.allocator, cb_desc, 0.75);
-    defer std.testing.allocator.free(cb75);
-    try std.testing.expectEqualStrings("75%", cb75);
-
-    // Test clarity and texture formatting
-    const clar_desc = intents.getSpec(.clarity);
-    const cl0 = try formatValue(std.testing.allocator, clar_desc, 0.0);
-    try std.testing.expectEqualStrings("0%", cl0);
-    const cl_pos = try formatValue(std.testing.allocator, clar_desc, 0.35);
-    defer std.testing.allocator.free(cl_pos);
-    try std.testing.expectEqualStrings("+35%", cl_pos);
-
-    const tex_desc = intents.getSpec(.texture);
-    const tx_neg = try formatValue(std.testing.allocator, tex_desc, -0.25);
-    defer std.testing.allocator.free(tx_neg);
-    try std.testing.expectEqualStrings("-25%", tx_neg);
 }
 
 test "floating slider knob commands are clipped by scroll container scissor" {

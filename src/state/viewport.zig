@@ -333,15 +333,7 @@ pub const ViewportParams = struct {
     /// Returns the integer uniform constant representing the active resampler
     /// filter for shader pipelines.
     pub fn getShaderScaleModeInt(self: ViewportParams) i32 {
-        return switch (self.scale_filter) {
-            .nearest => 0,
-            .linear => 1,
-            .pixel_art => 2,
-            .mitchell => 3,
-            .lanczos3 => 4,
-            .fsr => 5,
-            .tiny_cnn => 6,
-        };
+        return self.scale_filter.shaderInt();
     }
 
     /// Returns true if viewport is zoomed or panned away from default

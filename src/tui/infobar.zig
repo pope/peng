@@ -48,14 +48,7 @@ pub const InfobarModel = struct {
 
 fn scaleLabel(fit_mode: ZoomPreset, is_manual: bool) []const u8 {
     if (is_manual) return "manual";
-    return switch (fit_mode) {
-        .none => "1:1",
-        .shrink => "shrink",
-        .full => "fit",
-        .crop => "fill",
-        .fit_width => "fit-w",
-        .fit_height => "fit-h",
-    };
+    return fit_mode.shortLabel();
 }
 
 fn viewModeBadge(mode: ViewMode) ?[]const u8 {

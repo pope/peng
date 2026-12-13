@@ -879,9 +879,8 @@ fn drawBatches(
         const is_image = (batch_kind == .image);
         const show_original = view_params.compare_original;
         const apply_adj = !show_original and view_params.edits.hasEdits();
-        const scale_mode = view_params.getShaderScaleModeInt();
         const needs_full_image_shader = is_image and
-            (apply_adj or scale_mode != 1);
+            (apply_adj or view_params.scale_filter != .linear);
 
         const active_image_pipe = if (is_image)
             (if (straight_alpha_replace)

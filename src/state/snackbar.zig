@@ -67,128 +67,53 @@ pub const SnackbarRule = struct {
 };
 
 fn formatFilter(ctx: SnackbarContext, buf: []u8) []const u8 {
-    const filter_name = switch (ctx.viewport.scale_filter) {
-        .nearest => "Nearest Neighbor",
-        .linear => "Bilinear",
-        .pixel_art => "Pixel Art",
-        .mitchell => "Mitchell-Netravali",
-        .lanczos3 => "Lanczos3",
-        .fsr => "AMD FSR 1.0 (EASU + RCAS)",
-        .tiny_cnn => "Tiny CNN (Neural SR)",
-    };
+    const filter_name = ctx.viewport.scale_filter.label();
     return std.mem.print(buf, "Filter: {s}", .{filter_name}) catch filter_name;
 }
 
 fn formatScaleMode(ctx: SnackbarContext, buf: []u8) []const u8 {
-    const mode_name = switch (ctx.viewport.fit_mode) {
-        .shrink => "Fit if Larger",
-        .full => "Fit Window",
-        .crop => "Fill Window (Crop)",
-        .none => "Original (1:1)",
-        .fit_width => "Fit Width",
-        .fit_height => "Fit Height",
-    };
+    const mode_name = ctx.viewport.fit_mode.label();
     return std.mem.print(buf, "Scale: {s}", .{mode_name}) catch mode_name;
 }
 
+fn formatParamWithLabel(
+    label: []const u8,
+    spec: intents.ParamSpec,
+    val: f32,
+    buf: []u8,
+) []const u8 {
+    var val_buf: [intents.max_edit_value_len]u8 = undefined;
+    const val_str = intents.formatEditParamValue(&val_buf, spec, val);
+    return std.mem.print(buf, "{s}: {s}", .{ label, val_str }) catch label;
+}
+
 fn formatBrightness(ctx: SnackbarContext, buf: []u8) []const u8 {
-    const b = ctx.viewport.edits.get(.brightness);
-    const b_pct: i32 = @intFromFloat(@round(b * 100.0));
-    if (b_pct > 0) {
-        return std.mem.print(
-            buf,
-            "Brightness: +{d}%",
-            .{b_pct},
-        ) catch "Brightness";
-    } else {
-        return std.mem.print(
-            buf,
-            "Brightness: {d}%",
-            .{b_pct},
-        ) catch "Brightness";
-    }
+    return formatParamWithLabel(
+        "Brightness",
+        intents.getSpec(.brightness),
+        ctx.viewport.edits.get(.brightness),
+        buf,
+    );
 }
 
 fn formatContrast(ctx: SnackbarContext, buf: []u8) []const u8 {
-    const c = ctx.viewport.edits.get(.contrast);
-    return std.mem.print(buf, "Contrast: {d:.2}x", .{c}) catch "Contrast";
+    return formatParamWithLabel(
+        "Contrast",
+        intents.getSpec(.contrast),
+        ctx.viewport.edits.get(.contrast),
+        buf,
+    );
 }
 
 fn formatAdjustParam(ctx: SnackbarContext, buf: []u8) []const u8 {
     const param = ctx.last_param orelse return "";
     const spec = intents.getSpec(param);
-    const val = ctx.viewport.edits.get(param);
-    return switch (spec.display_kind) {
-        .percent => {
-            const pct: i32 = @intFromFloat(@round(val * 100.0));
-            if (pct > 0) {
-                return std.mem.print(
-                    buf,
-                    "{s}: +{d}%",
-                    .{ spec.label, pct },
-                ) catch spec.label;
-            } else {
-                return std.mem.print(
-                    buf,
-                    "{s}: {d}%",
-                    .{ spec.label, pct },
-                ) catch spec.label;
-            }
-        },
-        .multiplier => {
-            return std.mem.print(
-                buf,
-                "{s}: {d:.2}x",
-                .{ spec.label, val },
-            ) catch spec.label;
-        },
-        .ratio_percent => {
-            const pct: i32 = @intFromFloat(@round(val * 100.0));
-            return std.mem.print(
-                buf,
-                "{s}: {d}%",
-                .{ spec.label, pct },
-            ) catch spec.label;
-        },
-        .temperature => {
-            const deg: i32 = @intFromFloat(@round(val * 2000.0));
-            if (deg > 0) {
-                return std.mem.print(
-                    buf,
-                    "{s}: +{d}K",
-                    .{ spec.label, deg },
-                ) catch spec.label;
-            } else {
-                return std.mem.print(
-                    buf,
-                    "{s}: {d}K",
-                    .{ spec.label, deg },
-                ) catch spec.label;
-            }
-        },
-        .tint => {
-            const pct: i32 = @intFromFloat(@round(val * 100.0));
-            if (pct > 0) {
-                return std.mem.print(
-                    buf,
-                    "{s}: +{d} (Magenta)",
-                    .{ spec.label, pct },
-                ) catch spec.label;
-            } else if (pct < 0) {
-                return std.mem.print(
-                    buf,
-                    "{s}: {d} (Green)",
-                    .{ spec.label, pct },
-                ) catch spec.label;
-            } else {
-                return std.mem.print(
-                    buf,
-                    "{s}: 0",
-                    .{spec.label},
-                ) catch spec.label;
-            }
-        },
-    };
+    return formatParamWithLabel(
+        spec.label,
+        spec,
+        ctx.viewport.edits.get(param),
+        buf,
+    );
 }
 
 fn formatResetAdjustments(_: SnackbarContext, _: []u8) []const u8 {
@@ -579,7 +504,7 @@ test "Snackbar formatters produce expected text" {
         .{ .viewport = &vp, .last_param = .temperature },
         &buf,
     );
-    try std.testing.expectEqualStrings("Temperature: +1000K", temp_str);
+    try std.testing.expectEqualStrings("Temperature: +50 (Warm)", temp_str);
 
     // Adjustments reset
     const reset_str = formatResetAdjustments(.{ .viewport = &vp }, &buf);
