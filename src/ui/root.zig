@@ -3,6 +3,8 @@
 //! Provides native immediate-mode UI layout, geometry transformation passes,
 //! text measurement, overlay panels, and 2-pass UI render pipelines.
 
+const hash = @import("hash.zig");
+
 /// Image adjustment and EXIF metadata editing panels.
 pub const edit_panel = @import("edit_panel.zig");
 
@@ -38,6 +40,7 @@ pub const UiViewModel = view_model.UiViewModel;
 
 test {
     _ = edit_panel;
+    _ = hash;
     _ = layout;
     _ = palette;
     _ = renderer;

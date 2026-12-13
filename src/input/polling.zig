@@ -108,6 +108,7 @@ pub const FrameInputState = struct {
     mouse_inside: bool = false,
     window_minimized: ?bool = null,
     window_occluded: ?bool = null,
+    window_needs_present: bool = false,
     quit_request: state.QuitRequest = .none,
     win_w: f32 = 0,
     win_h: f32 = 0,
@@ -127,6 +128,7 @@ pub const FrameInputState = struct {
             .mouse_inside = self.mouse_inside,
             .window_minimized = self.window_minimized,
             .window_occluded = self.window_occluded,
+            .window_needs_present = self.window_needs_present,
             .quit_request = self.quit_request,
             .scroll_delta_x = self.scroll_delta_x,
             .scroll_delta_y = self.scroll_delta_y,
@@ -161,16 +163,26 @@ pub fn processSDLEvent(event: sdl.Event, frame_input: *FrameInputState) !void {
         sdl.event_type.window_enter_fullscreen,
         => {
             frame_input.window_minimized = false;
+            frame_input.window_needs_present = true;
+        },
+        sdl.event_type.window_leave_fullscreen,
+        sdl.event_type.window_resized,
+        sdl.event_type.window_pixel_size_changed,
+        sdl.event_type.window_display_scale_changed,
+        => {
+            frame_input.window_needs_present = true;
         },
         sdl.event_type.window_shown => {
             frame_input.window_minimized = false;
             frame_input.window_occluded = false;
+            frame_input.window_needs_present = true;
         },
         sdl.event_type.window_occluded => {
             frame_input.window_occluded = true;
         },
         sdl.event_type.window_exposed => {
             frame_input.window_occluded = false;
+            frame_input.window_needs_present = true;
         },
         sdl.event_type.mouse_enter => {
             frame_input.mouse_inside = true;
@@ -525,6 +537,7 @@ pub fn pollFrameInput(
         .mouse_inside = frame_input_state.mouse_inside,
         .window_minimized = frame_input_state.window_minimized,
         .window_occluded = frame_input_state.window_occluded,
+        .window_needs_present = frame_input_state.window_needs_present,
         .quit_request = frame_input_state.quit_request,
         .scroll_delta_x = frame_input_state.scroll_delta_x,
         .scroll_delta_y = frame_input_state.scroll_delta_y,
@@ -742,21 +755,31 @@ test "processSDLEvent tracks window minimize and occlusion transitions" {
 
     try std.testing.expectEqual(@as(?bool, null), fis.window_minimized);
     try std.testing.expectEqual(@as(?bool, null), fis.window_occluded);
+    try std.testing.expect(!fis.window_needs_present);
 
     try processSDLEvent(.{ .type = sdl.event_type.window_minimized }, &fis);
     try std.testing.expectEqual(@as(?bool, true), fis.window_minimized);
+    try std.testing.expect(!fis.window_needs_present);
 
     try processSDLEvent(.{ .type = sdl.event_type.window_occluded }, &fis);
     try std.testing.expectEqual(@as(?bool, true), fis.window_occluded);
+    try std.testing.expect(!fis.window_needs_present);
 
     // window_restored clears minimized without clearing occluded
     try processSDLEvent(.{ .type = sdl.event_type.window_restored }, &fis);
     try std.testing.expectEqual(@as(?bool, false), fis.window_minimized);
     try std.testing.expectEqual(@as(?bool, true), fis.window_occluded);
+    try std.testing.expect(fis.window_needs_present);
 
+    fis.window_needs_present = false;
     try processSDLEvent(.{ .type = sdl.event_type.window_exposed }, &fis);
     try std.testing.expectEqual(@as(?bool, false), fis.window_occluded);
     try std.testing.expectEqual(@as(?bool, false), fis.window_minimized);
+    try std.testing.expect(fis.window_needs_present);
+
+    fis.window_needs_present = false;
+    try processSDLEvent(.{ .type = sdl.event_type.window_resized }, &fis);
+    try std.testing.expect(fis.window_needs_present);
 }
 
 test "processSDLEvent pinch-to-zoom touch gesture lifecycle and hermeticity" {

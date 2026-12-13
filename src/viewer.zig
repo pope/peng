@@ -169,7 +169,7 @@ pub fn updateFrame(
         .{ .window = win }
     else
         .{ .headless = input.logicalWinDims().toPhysical(input.dpiScale()) };
-    const pass_timings = ui.layout.renderFrame(
+    const pass_result = ui.layout.renderFrame(
         &app_state.viewer.ui.interaction,
         ui_model,
         resources,
@@ -182,6 +182,7 @@ pub fn updateFrame(
             .scale = input.dpiScale(),
             .capture_filename = capture_filename,
         },
+        was_hidden or input.window_needs_present,
     ) catch |err| {
         app_state.handleScreenshotPostRender(err);
         return err;
@@ -194,21 +195,26 @@ pub fn updateFrame(
         app_state.handleScreenshotPostRender(null);
         break :blk std.Io.Clock.awake.now(app_state.io);
     };
-    const phase3_total_ms = state_pkg.durationToMs(
-        phase3_start.durationTo(phase3_end),
-    );
-    const ui_layout_ms = @max(
-        0.0,
-        phase3_total_ms - pass_timings.total_pass_ms,
-    );
-    app_state.frame_metrics.record(.{
-        .ingest_ms = ingest_ms,
-        .intents_ms = update_timings.intents_ms,
-        .sync_ms = update_timings.sync_ms,
-        .ui_layout_ms = ui_layout_ms,
-        .gpu_encode_ms = pass_timings.gpu_encode_ms,
-        .swapchain_wait_ms = pass_timings.swapchain_wait_ms,
-    }, pass_timings.swapchain_present_ts);
+    switch (pass_result) {
+        .skipped => {},
+        .rendered => |pass_timings| {
+            const phase3_total_ms = state_pkg.durationToMs(
+                phase3_start.durationTo(phase3_end),
+            );
+            const ui_layout_ms = @max(
+                0.0,
+                phase3_total_ms - pass_timings.total_pass_ms,
+            );
+            app_state.frame_metrics.record(.{
+                .ingest_ms = ingest_ms,
+                .intents_ms = update_timings.intents_ms,
+                .sync_ms = update_timings.sync_ms,
+                .ui_layout_ms = ui_layout_ms,
+                .gpu_encode_ms = pass_timings.gpu_encode_ms,
+                .swapchain_wait_ms = pass_timings.swapchain_wait_ms,
+            }, pass_timings.swapchain_present_ts);
+        },
+    }
 
     // Lazily warm the RGB24 compute unpack pipeline after Frame 0 has been
     // presented so cold-start time-to-first-pixel is never blocked on it.

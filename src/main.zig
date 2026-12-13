@@ -144,19 +144,24 @@ const LibViewer = struct {
         self.load_assets();
     }
 
-    fn safeReload(self: *LibViewer, io: std.Io) void {
+    fn safeReload(self: *LibViewer, io: std.Io) bool {
         const is_outdated = self.check_outdated(io) catch |err| {
             std.log.err("Unable to check reload of viewer lib: {}", .{err});
-            return;
+            return false;
         };
 
         if (is_outdated or !self.is_valid) {
             if (self.updateLib(io)) {
-                std.log.info("Viewer dynamic library reloaded successfully!", .{});
+                std.log.info(
+                    "Viewer dynamic library reloaded successfully!",
+                    .{},
+                );
+                return true;
             } else |err| {
                 std.log.err("Unable to reload viewer lib: {}", .{err});
             }
         }
+        return false;
     }
 };
 
@@ -720,7 +725,12 @@ fn runMainLoop(ctx: *AppGraphicsAndState) !void {
         while (ctx.state.viewer.running) {
             defer _ = frame_arena.reset(.retain_capacity);
             _ = try ctx.tryCompleteAsyncGpuInit();
-            lib_viewer.safeReload(ctx.io);
+            if (lib_viewer.safeReload(ctx.io)) {
+                switch (ctx.backend) {
+                    .gpu_ready => |*r| r.resources.invalidateFrameCache(),
+                    .software_boot => {},
+                }
+            }
             if (lib_viewer.is_valid) {
                 const res_ptr: ?*gpu.graphics.RenderResources =
                     switch (ctx.backend) {

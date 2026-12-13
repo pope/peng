@@ -147,6 +147,13 @@ const sdf_vertex_buf_descs = [_]sdl.gpu.VertexBufferDescription{
     },
 };
 
+/// Nominal 64-bit Wyhash digest identifying a whole rendered window frame.
+pub const FrameHash = enum(u64) { _ };
+
+/// Nominal 64-bit Wyhash digest identifying the Pass 1 base scene stored in
+/// `BlurResources.Textures`.
+pub const BaseSceneHash = enum(u64) { _ };
+
 /// Manages pipelines and offscreen textures for the 2-level, 3-pass Dual Kawase
 /// backdrop blur. State is modeled as a tagged union to guarantee that callers
 /// can never observe or assume partially-initialized resources, with no
@@ -179,6 +186,9 @@ pub const BlurResources = union(enum) {
         target_format: sdl.gpu.TextureFormat,
         half_dims: PositiveDimsU32,
         down_dims: PositiveDimsU32,
+        /// Cached Wyhash of the Pass 1 base scene currently stored in
+        /// `scene` and `blur` (`null` until populated or after resize/hide).
+        cached_base_hash: ?BaseSceneHash = null,
 
         /// Releases the scene and downsample/upsample textures from `dev`.
         pub fn deinit(self: Textures, dev: sdl.gpu.Device) void {
@@ -627,6 +637,27 @@ pub const OffscreenTarget = union(enum) {
     }
 };
 
+/// Tracks the last presented swapchain frame signature so redundant no-op
+/// frames can skip GPU work and swapchain acquisition.
+pub const PresentedFrameCache = struct {
+    last_hash: ?FrameHash = null,
+
+    /// Returns `true` when `hash` matches the last presented frame.
+    pub fn matches(self: PresentedFrameCache, hash: FrameHash) bool {
+        return self.last_hash != null and self.last_hash.? == hash;
+    }
+
+    /// Records `hash` as the most recently presented swapchain frame.
+    pub fn record(self: *PresentedFrameCache, hash: FrameHash) void {
+        self.last_hash = hash;
+    }
+
+    /// Clears any cached presented-frame signature.
+    pub fn invalidate(self: *PresentedFrameCache) void {
+        self.last_hash = null;
+    }
+};
+
 /// Cohesive GPU context and render resources initialized for GPU-accelerated
 /// rendering.
 pub const RenderResources = struct {
@@ -677,6 +708,19 @@ pub const RenderResources = struct {
     fonts: [1]?sdl.Font = .{null},
     fallback_font_attempted: bool = false,
     metrics: UiRenderMetrics = .{},
+    frame_cache: PresentedFrameCache = .{},
+
+    /// Invalidates both the whole-frame presented cache and any cached
+    /// base-scene blur textures so the next frame renders fresh pixels.
+    pub fn invalidateFrameCache(self: *RenderResources) void {
+        self.frame_cache.invalidate();
+        switch (self.blur) {
+            .initialized => |*init_res| {
+                init_res.textures.cached_base_hash = null;
+            },
+            .uninitialized, .failed, .pipelines_ready => {},
+        }
+    }
 
     /// Lazily loads and attaches the CJK/Unicode fallback font to
     /// `self.fonts[font_id]` on first non-ASCII glyph demand.
@@ -1209,6 +1253,7 @@ pub const RenderResources = struct {
             }
         }
         self.metrics = .{};
+        self.frame_cache.invalidate();
         return released;
     }
 

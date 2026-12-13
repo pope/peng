@@ -54,6 +54,10 @@ ______________________________________________________________________
   3. **Kawase Downsample 2 (`blur_down.frag.glsl`)**: Downsamples `tex.blur` (`w/2 x h/2`) -> `tex.blur_down` (`down_dims`, `w/4 x h/4`).
   4. **Kawase Upsample (`blur_up.frag.glsl`)**: Filters `tex.blur_down` (`w/4 x h/4`) -> `tex.blur` (`half_dims`, `w/2 x h/2`) using 8-tap tent-weighted offsets.
   5. **Backdrop Composite**: In the swapchain render pass, `tex.scene` is blitted first, and each `.blurred_surface` batch samples `tex.blur` with vibrancy modulation behind the semi-transparent SDF UI card (with soft SDF drop shadows) before drawing UI borders and text.
+- **Base-Scene + Blur Cache (`BlurResources.Textures.cached_base_hash`)**:
+  - `executeRenderPass` hashes the Pass 1 inputs (`batches[0..split_idx]`, their referenced `Vertex`/`UiQuadInstance` slices, `texture` + `texture_upload_id`, `ImageUniforms`, `target_dims`, `clear_color`, and `text_cache.atlas_revision`) into a nominal `BaseSceneHash`.
+  - On an opaque target (`clear_color.a == 1.0`), when `cached_base_hash` matches, steps 1–4 are skipped and Pass 4 blits the retained `tex.scene` and draws `batches[split_idx..]` sampling retained `tex.blur`.
+  - `executeRenderPass` returns `?PendingBlurCommit` so `cached_base_hash` is committed **only after** `cmd_buf.submit()`, fence wait, or readback completes; resize, format change, `releaseTextures()`, or submit failure clears it automatically.
 - When `findBlurSplit` returns `null` (no `.blurred_surface` batches present, `enable_blur` is false, or `gpu.blur != .initialized`), the offscreen scene pass and all blur passes are completely skipped, falling back to direct single-pass swapchain rendering.
 
 ______________________________________________________________________

@@ -14,6 +14,7 @@ const PairStreamTarget = vfs.PairStreamTarget;
 const PhysicalDims = geom.PhysicalDims;
 const PositiveDimsU32 = geom.PositiveDimsU32;
 const RawMetadata = probe.RawMetadata;
+const TextureUploadId = state_pkg.TextureUploadId;
 const ThumbnailInfo = state_pkg.ThumbnailInfo;
 const UvRect = geom.UvRect;
 const VisibleNeighbors = triage.VisibleNeighbors;
@@ -68,14 +69,6 @@ pub const PendingThumbSurface = struct {
     pub fn deinit(self: *PendingThumbSurface) void {
         self.surface.destroy();
     }
-};
-
-/// Nominal monotonic identifier stamped on every uploaded GPU texture
-/// (primary assets and thumbnails) by `ImageCache.nextUploadId`. `.none` is
-/// reserved for synthetic unit-test stubs.
-pub const TextureUploadId = enum(u64) {
-    none = 0,
-    _,
 };
 
 /// Resident GPU texture allocation and VRAM memory footprint metadata.

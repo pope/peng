@@ -45,7 +45,7 @@ const ResolvedTarget = termgfx.ResolvedTarget;
 const RgbaView = termgfx.RgbaView;
 const TermReadbackMode = gpu.pass.TermReadbackMode;
 const TextureRef = gpu.TextureRef;
-const TextureUploadId = cache.TextureUploadId;
+const TextureUploadId = state_pkg.TextureUploadId;
 const TuiCliArgs = tui.cli.TuiCliArgs;
 const UiImageState = tui.present.UiImageState;
 const UvRect = geom.UvRect;
@@ -650,7 +650,7 @@ fn resolveActiveImageQuad(
             .visible_rect = visible_rect,
             .quad = .{
                 .rect = canvas_rect,
-                .texture = .{ .tex = g.gpu_texture },
+                .texture = TextureRef.uploaded(g.gpu_texture, g.upload_id),
                 .view_params = vp,
                 .uv = .{
                     .rotation_angle = vp.rotation_angle,
@@ -680,7 +680,10 @@ fn resolveActiveImageQuad(
                 .visible_rect = visible_rect,
                 .quad = .{
                     .rect = canvas_rect,
-                    .texture = .{ .tex = thumb.texture },
+                    .texture = TextureRef.uploaded(
+                        thumb.texture,
+                        thumb.upload_id,
+                    ),
                     .view_params = vp,
                     .uv = uv,
                 },

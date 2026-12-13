@@ -21,9 +21,20 @@ description: 2-pass RenderPacket & Dual Kawase blur, GlyphCacheKey atlas, HiDPI/
      vibrancy (`BlurResources` when `enable_blur` and `.blurred_surface`
      batches exist — see `sdl3-gpu-rendering.md` §4), and submits draws.
   - `ImageConfig` (`src/ui/renderer.zig`) and `appendImageCommand`
-    (`src/gpu/render_image.zig`) pass non-null `gpu.TextureRef` handles
-    (`src/gpu/root.zig`) without `*anyopaque` erasure or `@import("sdl")` in
-    `src/ui/`.
+    (`src/gpu/render_image.zig`) pass non-null `gpu.TextureRef` handles paired
+    with required `state.TextureUploadId` (`TextureRef.static` /
+    `TextureRef.uploaded`) without `*anyopaque` erasure or `@import("sdl")` in
+    `src/ui/`; `addBatch` checks `texture_upload_id` before merging batches.
+  - **Whole-Frame & Base-Scene Blur Caches (`src/ui/hash.zig`, `src/gpu/pass.zig`)**:
+    `ui.layout.renderFrame` hashes the built `UiDrawList` into a nominal
+    `FrameHash` and passes `FrameCachePolicy` (`.skip_if_matching` or
+    `.force_and_record` on `window_needs_present` / `was_hidden`) to
+    `executeFrame`, which returns `FramePassResult` (`.skipped` bypasses
+    swapchain acquisition and `frame_metrics.record`, invalidated on
+    `releaseTransientResources`, hot-reload, or submit failure).
+    `BlurResources.Textures.cached_base_hash` (`?BaseSceneHash`) caches the
+    Pass 1 scene + Dual Kawase blur textures and is committed strictly
+    post-submit (`sdl3-gpu-rendering.md` §4).
   - Offscreen readbacks (`executeOffscreenTermReadback` with
     `clear_color.a == 0.0`) select lazy blend-disabled replace pipelines
     (`image_pipeline_replace` / `blit_pipeline_replace`) so semi-transparent

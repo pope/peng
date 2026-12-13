@@ -16,6 +16,14 @@ const PhysicalPoint = geom.PhysicalPoint;
 const ViewMode = triage.ViewMode;
 const ZoomFlags = viewport.ZoomFlags;
 
+/// Nominal monotonic identifier stamped on every uploaded GPU texture
+/// (primary assets and thumbnails) by `ImageCache.nextUploadId`. `.none` is
+/// reserved for static textures and synthetic unit-test stubs.
+pub const TextureUploadId = enum(u64) {
+    none = 0,
+    _,
+};
+
 /// Tagged union representing the visibility state of the current view.
 /// Distinguishes empty directories, active filtered empty states, and valid
 /// image selections.
@@ -86,6 +94,9 @@ pub const FrameInput = struct {
     mouse_inside: bool,
     window_minimized: ?bool = null,
     window_occluded: ?bool = null,
+    /// True when an SDL window surface event requires a fresh swapchain
+    /// presentation even if the drawn UI commands match the previous frame.
+    window_needs_present: bool = false,
     quit_request: QuitRequest = .none,
     scroll_delta_x: f32,
     scroll_delta_y: f32,

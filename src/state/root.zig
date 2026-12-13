@@ -98,6 +98,7 @@ pub const SnackbarRule = snackbar.SnackbarRule;
 pub const SnackbarState = snackbar.SnackbarState;
 pub const SnackbarTrigger = snackbar.SnackbarTrigger;
 pub const StatsSummary = telemetry.StatsSummary;
+pub const TextureUploadId = types.TextureUploadId;
 pub const ThumbnailInfo = telemetry.ThumbnailInfo;
 pub const ThumbnailSource = telemetry.ThumbnailSource;
 pub const ThumbnailStats = telemetry.ThumbnailStats;

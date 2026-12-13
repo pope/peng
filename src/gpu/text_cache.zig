@@ -123,6 +123,9 @@ pub const TextCache = struct {
     pages: [max_font_size_pages]FontSizePage = @splat(.{}),
     page_count: usize = 0,
     glyphs: std.AutoHashMapUnmanaged(GlyphCacheKey, GlyphCacheValue) = .empty,
+    /// Monotonic counter incremented whenever glyph atlas contents change or
+    /// reset, used to invalidate cached frames showing the atlas or glyphs.
+    atlas_revision: u64 = 0,
 
     /// Returns true if the cache currently holds an allocated GPU atlas,
     /// glyph staging buffer, or cached glyph entries.
@@ -255,6 +258,7 @@ pub const TextCache = struct {
         self.page_count = 0;
         self.glyphs.clearRetainingCapacity();
         self.packer.reset();
+        self.atlas_revision +%= 1;
     }
 
     /// Releases the unified GPU atlas texture, glyph staging buffer, and frees
@@ -279,6 +283,7 @@ pub const TextCache = struct {
         self.page_count = 0;
         self.packer.reset();
         self.glyphs.deinit(allocator);
+        self.atlas_revision +%= 1;
     }
 
     /// Looks up a cached glyph entry matching `key`.
@@ -310,10 +315,12 @@ pub const TextCache = struct {
                     p.line_height = value.h;
                 }
                 p.ascii[key.codepoint] = stored;
+                self.atlas_revision +%= 1;
                 return;
             }
         }
         try self.glyphs.put(allocator, key, stored);
+        self.atlas_revision +%= 1;
     }
 
     /// Returns the total number of cached ASCII glyphs across all active

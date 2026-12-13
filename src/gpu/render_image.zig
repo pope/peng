@@ -9,6 +9,7 @@ const FRect = geom.FRect;
 const packRgba = geometry.packRgba;
 const PhysicalDims = geom.PhysicalDims;
 const Rect = geom.Rect;
+const TextureUploadId = state.TextureUploadId;
 const UvRect = geom.UvRect;
 const Vertex = geometry.Vertex;
 const ViewportParams = state.ViewportParams;
@@ -74,14 +75,39 @@ pub const BatchItem = struct {
     vertex_start: u32,
     vertex_count: u32,
     texture: sdl.gpu.Texture,
+    /// Monotonic upload identity of `texture` for cache invalidation against
+    /// freed-and-reused GPU texture handle addresses (`.none` for static
+    /// textures).
+    texture_upload_id: TextureUploadId = .none,
     material: MaterialType = .ui_element,
     scissor: ?Rect,
 };
 
-/// Non-null GPU texture handle passed across module boundaries without
-/// exposing `sdl` types directly to presentation modules.
+/// Non-null GPU texture handle paired with its monotonic upload identity,
+/// passed across module boundaries without exposing `sdl` types to `ui`.
 pub const TextureRef = struct {
     tex: sdl.gpu.Texture,
+    /// Monotonic upload identity (`.none` for static or synthetic textures).
+    upload_id: TextureUploadId,
+
+    /// Wraps a static or synthetic GPU texture with `.none` upload identity.
+    pub inline fn static(tex: sdl.gpu.Texture) TextureRef {
+        return .{ .tex = tex, .upload_id = .none };
+    }
+
+    /// Wraps an uploaded cache GPU texture with its monotonic `upload_id`.
+    pub inline fn uploaded(
+        tex: sdl.gpu.Texture,
+        upload_id: TextureUploadId,
+    ) TextureRef {
+        return .{ .tex = tex, .upload_id = upload_id };
+    }
+
+    /// Returns the opaque numeric handle address of the underlying GPU texture
+    /// for pure-Zig hashing without exposing SDL pointer types to `ui`.
+    pub inline fn rawHandle(self: TextureRef) usize {
+        return @intFromPtr(self.tex.ptr);
+    }
 };
 
 /// Appends image viewer vertex geometry for the current image texture, applying
@@ -193,7 +219,7 @@ pub fn appendImageCommand(
         allocator,
         start,
         6,
-        texture.tex,
+        texture,
         .image_viewer,
         scissor,
     );
@@ -231,14 +257,15 @@ test "appendImageCommand emits rotated batches and preserves TextureRef" {
             alloc: std.mem.Allocator,
             vertex_start: u32,
             vertex_count: u32,
-            texture: sdl.gpu.Texture,
+            texture: TextureRef,
             material: MaterialType,
             scissor: ?Rect,
         ) !void {
             try batches.append(alloc, .{
                 .vertex_start = vertex_start,
                 .vertex_count = vertex_count,
-                .texture = texture,
+                .texture = texture.tex,
+                .texture_upload_id = texture.upload_id,
                 .material = material,
                 .scissor = scissor,
             });
@@ -262,7 +289,7 @@ test "appendImageCommand emits rotated batches and preserves TextureRef" {
         BatchRecorder.add,
         alloc,
         .{ .x = 0.0, .y = 0.0, .w = 0.0, .h = 100.0 },
-        .{ .tex = tex_a },
+        TextureRef.static(tex_a),
         view_params,
         win_dims,
         scissor,
@@ -278,7 +305,7 @@ test "appendImageCommand emits rotated batches and preserves TextureRef" {
         BatchRecorder.add,
         alloc,
         .{ .x = 0.0, .y = 0.0, .w = 200.0, .h = 100.0 },
-        .{ .tex = tex_a },
+        TextureRef.uploaded(tex_a, @fromBackingInt(11)),
         view_params,
         win_dims,
         scissor,
@@ -311,7 +338,7 @@ test "appendImageCommand emits rotated batches and preserves TextureRef" {
         BatchRecorder.add,
         alloc,
         .{ .x = 10.0, .y = 10.0, .w = 100.0, .h = 100.0 },
-        .{ .tex = tex_b },
+        TextureRef.uploaded(tex_b, @fromBackingInt(12)),
         view_params,
         win_dims,
         null,

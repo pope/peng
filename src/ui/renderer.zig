@@ -363,7 +363,7 @@ fn appendRectangleCommand(
             allocator,
             start,
             1,
-            btex,
+            TextureRef.static(btex),
             .blurred_surface,
             scissor,
         );
@@ -375,7 +375,7 @@ fn appendRectangleCommand(
             allocator,
             start,
             1,
-            gpu_res.uiTexture(),
+            TextureRef.static(gpu_res.uiTexture()),
             mat,
             scissor,
         );
@@ -431,7 +431,7 @@ fn appendBorderCommand(
         allocator,
         start,
         1,
-        gpu_res.uiTexture(),
+        TextureRef.static(gpu_res.uiTexture()),
         .sdf_ui,
         scissor,
     );
@@ -600,7 +600,7 @@ fn appendSingleTextRun(
             build_ctx.frame_allocator,
             start_vert,
             vert_count,
-            build_ctx.gpu_res.uiTexture(),
+            TextureRef.static(build_ctx.gpu_res.uiTexture()),
             .glyph,
             current_scissor,
         );
@@ -749,7 +749,7 @@ fn buildGeometryFromCommands(
                         build_ctx.frame_allocator,
                         start,
                         1,
-                        build_ctx.gpu_res.uiTexture(),
+                        TextureRef.static(build_ctx.gpu_res.uiTexture()),
                         .sdf_ui,
                         current_scissor,
                     );
@@ -794,7 +794,7 @@ fn buildGeometryFromCommands(
                         build_ctx.frame_allocator,
                         start_v,
                         6,
-                        build_ctx.gpu_res.uiTexture(),
+                        TextureRef.static(build_ctx.gpu_res.uiTexture()),
                         .glyph,
                         current_scissor,
                     );
@@ -879,7 +879,7 @@ test "buildRenderPacket and executeFrame emit TextureRef image batch" {
     defer list.commands.deinit(allocator);
 
     try list.addImage(.{ .x = 10, .y = 20, .w = 200, .h = 100 }, .{
-        .texture = .{ .tex = gpu_res.white_texture },
+        .texture = TextureRef.static(gpu_res.white_texture),
         .uv = .{ .alpha = 0.5 },
     });
 
@@ -920,7 +920,7 @@ test "buildRenderPacket and executeFrame emit TextureRef image batch" {
         .commands = list.commands.items,
         .view_params = .{},
     };
-    const pass_timings = try gpu_pkg.pass.executeFrame(
+    const pass_result = try gpu_pkg.pass.executeFrame(
         &gpu_res,
         .{},
         allocator,
@@ -933,6 +933,10 @@ test "buildRenderPacket and executeFrame emit TextureRef image batch" {
         &probe,
         ProbeCtx.build,
     );
+    const pass_timings = switch (pass_result) {
+        .rendered => |t| t,
+        .skipped => return error.TestUnexpectedSkippedFrame,
+    };
 
     try std.testing.expectEqual(@as(f64, 0.0), pass_timings.swapchain_wait_ms);
     try std.testing.expectEqual(

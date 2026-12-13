@@ -14,6 +14,7 @@ const state = @import("state");
 const std = @import("std");
 const text_cache = @import("text_cache.zig");
 
+const BaseSceneHash = graphics.BaseSceneHash;
 const BatchItem = render_image.BatchItem;
 const BlurResources = graphics.BlurResources;
 const BlurUniforms = graphics.BlurUniforms;
@@ -22,6 +23,7 @@ const DpiScale = geom.DpiScale;
 const FilteredPngReadback = readback_mod.FilteredPngReadback;
 const filterAndDownloadTexture = readback_mod.filterAndDownloadTexture;
 const FontSizePage = text_cache.FontSizePage;
+const FrameHash = graphics.FrameHash;
 const GlyphCacheKey = text_cache.GlyphCacheKey;
 const GlyphCacheValue = text_cache.GlyphCacheValue;
 const ImageUniforms = render_image.ImageUniforms;
@@ -39,6 +41,7 @@ const RenderResources = graphics.RenderResources;
 const Rgb24Readback = readback_mod.Rgb24Readback;
 const saveReadbackToPng = readback_mod.saveReadbackToPng;
 const SixelKeysReadback = readback_mod.SixelKeysReadback;
+const TextureRef = render_image.TextureRef;
 const UiQuadInstance = geometry.UiQuadInstance;
 const UiSdfVertUniforms = geometry.UiSdfVertUniforms;
 const Vertex = geometry.Vertex;
@@ -63,22 +66,43 @@ pub const PacketBuildContext = struct {
     frame_allocator: std.mem.Allocator,
 };
 
+/// Controls whole-frame swapchain presentation caching for `executeFrame`.
+pub const FrameCachePolicy = union(enum) {
+    /// Always render and never update the presented-frame cache.
+    uncached,
+    /// Skip GPU work and swapchain presentation when `FrameHash` matches the
+    /// last presented frame; otherwise render and record it.
+    skip_if_matching: FrameHash,
+    /// Always render (e.g. window exposed, resized, or unhidden) and record
+    /// `FrameHash` upon successful swapchain submission.
+    force_and_record: FrameHash,
+};
+
 /// Target options and parameters for frame execution and presentation.
 pub const FrameTargetOptions = struct {
     target: FrameTarget,
     scale: DpiScale = .{},
     needs_blur: bool = false,
     capture_filename: ?[:0]const u8 = null,
+    /// Whole-frame swapchain cache policy for window targets.
+    cache_policy: FrameCachePolicy = .uncached,
 };
 
 /// Total pass duration, active GPU command encoding duration, swapchain
 /// acquisition wait duration, and optional window swapchain submission
-/// timestamp returned by `executeFrame`.
+/// timestamp returned when a frame is rendered.
 pub const PassTimings = struct {
     total_pass_ms: f64 = 0.0,
     gpu_encode_ms: f64 = 0.0,
     swapchain_wait_ms: f64 = 0.0,
     swapchain_present_ts: ?std.Io.Timestamp = null,
+};
+
+/// Result of `executeFrame`: either `.skipped` (whole-frame cache hit, zero
+/// GPU work) or `.rendered` with concrete `PassTimings`.
+pub const FramePassResult = union(enum) {
+    skipped,
+    rendered: PassTimings,
 };
 
 /// GPU-side readback mode requested by `executeOffscreenTermReadback`:
@@ -217,20 +241,21 @@ inline fn shouldCycleFrameBuffer(
     return !was_reallocated and aligned_offset == 0;
 }
 
-/// Merges contiguous vertex draw calls sharing identical pipeline/texture
-/// and scissor state.
+/// Merges contiguous vertex draw calls sharing identical pipeline/texture,
+/// upload identity, and scissor state.
 pub fn addBatch(
     batches: *std.ArrayList(BatchItem),
     allocator: std.mem.Allocator,
     start: u32,
     count: u32,
-    texture: sdl.gpu.Texture,
+    texture: TextureRef,
     material: MaterialType,
     scissor: ?Rect,
 ) !void {
     if (batches.items.len > 0) {
         var last = &batches.items[batches.items.len - 1];
-        if (last.texture.eql(texture) and
+        if (last.texture.eql(texture.tex) and
+            last.texture_upload_id == texture.upload_id and
             last.material == material and
             scissorEqual(last.scissor, scissor))
         {
@@ -241,7 +266,8 @@ pub fn addBatch(
     try batches.append(allocator, .{
         .vertex_start = start,
         .vertex_count = count,
-        .texture = texture,
+        .texture = texture.tex,
+        .texture_upload_id = texture.upload_id,
         .material = material,
         .scissor = scissor,
     });
@@ -613,6 +639,134 @@ fn uploadFrameGeometry(
     };
 }
 
+fn buildImageUniforms(view_params: ViewportParams) ImageUniforms {
+    const show_original = view_params.compare_original;
+    const apply_adj = !show_original and view_params.edits.hasEdits();
+    const scale_mode = view_params.getShaderScaleModeInt();
+    const edits = view_params.edits;
+    return .{
+        .brightness = if (apply_adj) edits.get(.brightness) else 0.0,
+        .contrast = if (apply_adj) edits.get(.contrast) else 1.0,
+        .temperature = if (apply_adj) edits.get(.temperature) else 0.0,
+        .tint = if (apply_adj) edits.get(.tint) else 0.0,
+        .highlights = if (apply_adj) edits.get(.highlights) else 0.0,
+        .shadows = if (apply_adj) edits.get(.shadows) else 0.0,
+        .whites = if (apply_adj) edits.get(.whites) else 0.0,
+        .blacks = if (apply_adj) edits.get(.blacks) else 0.0,
+        .saturation = if (apply_adj) edits.get(.saturation) else 0.0,
+        .vibrance = if (apply_adj) edits.get(.vibrance) else 0.0,
+        .contrast_blend = if (apply_adj) edits.get(.contrast_blend) else 1.0,
+        .scale_mode = scale_mode,
+        .has_adjustments = if (apply_adj) 1 else 0,
+        .clarity = if (apply_adj) edits.get(.clarity) else 0.0,
+        .texture = if (apply_adj) edits.get(.texture) else 0.0,
+    };
+}
+
+fn hashF32(hasher: *std.hash.Wyhash, val: f32) void {
+    const canon: f32 = if (val == 0.0) 0.0 else val;
+    const bits: u32 = @bitCast(canon);
+    hasher.update(std.mem.asBytes(&bits));
+}
+
+fn hashVertexSlice(hasher: *std.hash.Wyhash, verts: []const Vertex) void {
+    for (verts) |v| {
+        hashF32(hasher, v.x);
+        hashF32(hasher, v.y);
+        hashF32(hasher, v.u);
+        hashF32(hasher, v.v);
+        hasher.update(std.mem.asBytes(&v.color));
+    }
+}
+
+fn hashInstanceSlice(
+    hasher: *std.hash.Wyhash,
+    insts: []const UiQuadInstance,
+) void {
+    for (insts) |inst| {
+        for (inst.rect) |v| hashF32(hasher, v);
+        for (inst.radii) |v| hashF32(hasher, v);
+        for (inst.border) |v| hashF32(hasher, v);
+        hasher.update(std.mem.asBytes(&inst.fill_color));
+        hasher.update(std.mem.asBytes(&inst.border_color));
+        hashF32(hasher, inst.softness);
+        hashF32(hasher, inst.flags);
+    }
+}
+
+fn computeBaseSceneHash(
+    view_params: ViewportParams,
+    gpu: *const RenderResources,
+    batches: []const BatchItem,
+    vertices: []const Vertex,
+    instances: []const UiQuadInstance,
+    target_dims: PositiveDimsU32,
+    clear_color: sdl.gpu.FColor,
+) BaseSceneHash {
+    var hasher = std.hash.Wyhash.init(0);
+    hasher.update(std.mem.asBytes(&target_dims.w));
+    hasher.update(std.mem.asBytes(&target_dims.h));
+    hashF32(&hasher, clear_color.r);
+    hashF32(&hasher, clear_color.g);
+    hashF32(&hasher, clear_color.b);
+    hashF32(&hasher, clear_color.a);
+    const count: u64 = batches.len;
+    hasher.update(std.mem.asBytes(&count));
+
+    var hashed_image_ubo = false;
+    var hashed_atlas_rev = false;
+
+    for (batches) |batch| {
+        const mat_tag: u8 = @intCast(@backingInt(batch.material));
+        hasher.update(&.{mat_tag});
+        if (batch.scissor) |sc| {
+            hasher.update(&.{1});
+            hasher.update(std.mem.asBytes(&sc.x));
+            hasher.update(std.mem.asBytes(&sc.y));
+            hasher.update(std.mem.asBytes(&sc.w));
+            hasher.update(std.mem.asBytes(&sc.h));
+        } else {
+            hasher.update(&.{0});
+        }
+        const tex_addr: usize = @intFromPtr(batch.texture.ptr);
+        hasher.update(std.mem.asBytes(&tex_addr));
+        const upload_id_raw: u64 = @backingInt(batch.texture_upload_id);
+        hasher.update(std.mem.asBytes(&upload_id_raw));
+        hasher.update(std.mem.asBytes(&batch.vertex_count));
+
+        const start: usize = batch.vertex_start;
+        const end: usize = start + batch.vertex_count;
+        switch (batch.material) {
+            .sdf_ui, .blurred_surface, .overlay_shadow => {
+                if (end <= instances.len) {
+                    hashInstanceSlice(&hasher, instances[start..end]);
+                }
+            },
+            .image_viewer => {
+                if (end <= vertices.len) {
+                    hashVertexSlice(&hasher, vertices[start..end]);
+                }
+                if (!hashed_image_ubo) {
+                    const img_ubo = buildImageUniforms(view_params);
+                    hasher.update(std.mem.asBytes(&img_ubo));
+                    hashed_image_ubo = true;
+                }
+            },
+            .glyph, .ui_element => {
+                if (end <= vertices.len) {
+                    hashVertexSlice(&hasher, vertices[start..end]);
+                }
+                if (!hashed_atlas_rev) {
+                    const rev = gpu.text_cache.atlas_revision;
+                    hasher.update(std.mem.asBytes(&rev));
+                    hashed_atlas_rev = true;
+                }
+            },
+        }
+    }
+    return @fromBackingInt(hasher.final());
+}
+
 fn drawBatches(
     view_params: ViewportParams,
     gpu: *RenderResources,
@@ -737,57 +891,7 @@ fn drawBatches(
         }
 
         if (use_image_pipeline and !image_ubo_pushed) {
-            const edits = view_params.edits;
-            const img_ubo = ImageUniforms{
-                .brightness = if (apply_adj)
-                    edits.get(.brightness)
-                else
-                    0.0,
-                .contrast = if (apply_adj)
-                    edits.get(.contrast)
-                else
-                    1.0,
-                .temperature = if (apply_adj)
-                    edits.get(.temperature)
-                else
-                    0.0,
-                .tint = if (apply_adj)
-                    edits.get(.tint)
-                else
-                    0.0,
-                .highlights = if (apply_adj)
-                    edits.get(.highlights)
-                else
-                    0.0,
-                .shadows = if (apply_adj)
-                    edits.get(.shadows)
-                else
-                    0.0,
-                .whites = if (apply_adj)
-                    edits.get(.whites)
-                else
-                    0.0,
-                .blacks = if (apply_adj)
-                    edits.get(.blacks)
-                else
-                    0.0,
-                .saturation = if (apply_adj)
-                    edits.get(.saturation)
-                else
-                    0.0,
-                .vibrance = if (apply_adj)
-                    edits.get(.vibrance)
-                else
-                    0.0,
-                .contrast_blend = if (apply_adj)
-                    edits.get(.contrast_blend)
-                else
-                    1.0,
-                .scale_mode = scale_mode,
-                .has_adjustments = if (apply_adj) 1 else 0,
-                .clarity = if (apply_adj) edits.get(.clarity) else 0.0,
-                .texture = if (apply_adj) edits.get(.texture) else 0.0,
-            };
+            const img_ubo = buildImageUniforms(view_params);
             cmd_buf.pushFragmentUniform(0, std.mem.asBytes(&img_ubo));
             image_ubo_pushed = true;
         }
@@ -806,16 +910,16 @@ fn drawBatches(
 }
 
 const BlurSplit = struct {
-    blur: BlurResources.Initialized,
+    blur: *BlurResources.Initialized,
     split_idx: usize,
 };
 
 fn findBlurSplit(
     batches: []const BatchItem,
-    blur_res: BlurResources,
+    blur_res: *BlurResources,
 ) ?BlurSplit {
-    const init_res = switch (blur_res) {
-        .initialized => |res| res,
+    const init_res = switch (blur_res.*) {
+        .initialized => |*res| res,
         .uninitialized, .failed, .pipelines_ready => return null,
     };
     var first_shadow_idx: ?usize = null;
@@ -922,17 +1026,23 @@ fn runBlurFilterPass(
     return true;
 }
 
+const PendingBlurCommit = struct {
+    textures: *BlurResources.Textures,
+    hash: BaseSceneHash,
+};
+
 fn executeRenderPass(
     view_params: ViewportParams,
     gpu: *RenderResources,
     cmd_buf: sdl.gpu.CommandBuffer,
     swap_tex: sdl.gpu.Texture,
-    batches: []const BatchItem,
+    packet: *const RenderPacket,
     geom_buf: ?FrameGeometryBuffer,
     target_dims: PositiveDimsU32,
     clear_color: sdl.gpu.FColor,
-) void {
-    const split = findBlurSplit(batches, gpu.blur) orelse {
+) ?PendingBlurCommit {
+    const batches = packet.batches.items;
+    const split = findBlurSplit(batches, &gpu.blur) orelse {
         _ = renderBatchPass(
             view_params,
             gpu,
@@ -943,68 +1053,91 @@ fn executeRenderPass(
             target_dims,
             clear_color,
         );
-        return;
+        return null;
     };
 
     const blur = split.blur;
-    const tex = blur.textures;
+    const tex = &blur.textures;
     const pipes = blur.pipelines;
     const idx = split.split_idx;
 
-    // Pass 1: Render base scene batches under blurred surface into tex.scene
-    if (!renderBatchPass(
+    const base_hash = computeBaseSceneHash(
         view_params,
         gpu,
-        cmd_buf,
-        tex.scene,
         batches[0..idx],
-        geom_buf,
-        tex.target_dims,
+        packet.vertices.items,
+        packet.instances.items,
+        target_dims,
         clear_color,
-    )) {
-        return;
-    }
+    );
+    const cache_hit = clear_color.a == 1.0 and
+        tex.cached_base_hash != null and
+        tex.cached_base_hash.? == base_hash;
 
-    // Pass 2a: Downsample scene into blur (full -> 1/2 res)
-    if (!runBlurFilterPass(
-        cmd_buf,
-        gpu,
-        tex.blur,
-        tex.scene,
-        pipes.down,
-        tex.target_dims,
-        tex.half_dims,
-        1.0,
-    )) {
-        return;
-    }
+    var pending_commit: ?PendingBlurCommit = null;
+    if (!cache_hit) {
+        tex.cached_base_hash = null;
 
-    // Pass 2b: Downsample blur into blur_down (1/2 -> 1/4 res)
-    if (!runBlurFilterPass(
-        cmd_buf,
-        gpu,
-        tex.blur_down,
-        tex.blur,
-        pipes.down,
-        tex.half_dims,
-        tex.down_dims,
-        1.5,
-    )) {
-        return;
-    }
+        // Pass 1: Render base scene batches under blurred surface into
+        // tex.scene.
+        if (!renderBatchPass(
+            view_params,
+            gpu,
+            cmd_buf,
+            tex.scene,
+            batches[0..idx],
+            geom_buf,
+            tex.target_dims,
+            clear_color,
+        )) {
+            return null;
+        }
 
-    // Pass 3: Upsample blur_down into blur (1/4 -> 1/2 res)
-    if (!runBlurFilterPass(
-        cmd_buf,
-        gpu,
-        tex.blur,
-        tex.blur_down,
-        pipes.up,
-        tex.down_dims,
-        tex.half_dims,
-        2.0,
-    )) {
-        return;
+        // Pass 2a: Downsample scene into blur (full -> 1/2 res)
+        if (!runBlurFilterPass(
+            cmd_buf,
+            gpu,
+            tex.blur,
+            tex.scene,
+            pipes.down,
+            tex.target_dims,
+            tex.half_dims,
+            1.0,
+        )) {
+            return null;
+        }
+
+        // Pass 2b: Downsample blur into blur_down (1/2 -> 1/4 res)
+        if (!runBlurFilterPass(
+            cmd_buf,
+            gpu,
+            tex.blur_down,
+            tex.blur,
+            pipes.down,
+            tex.half_dims,
+            tex.down_dims,
+            1.5,
+        )) {
+            return null;
+        }
+
+        // Pass 3: Upsample blur_down into blur (1/4 -> 1/2 res)
+        if (!runBlurFilterPass(
+            cmd_buf,
+            gpu,
+            tex.blur,
+            tex.blur_down,
+            pipes.up,
+            tex.down_dims,
+            tex.half_dims,
+            2.0,
+        )) {
+            return null;
+        }
+
+        if (clear_color.a == 1.0) {
+            pending_commit = .{ .textures = tex, .hash = base_hash };
+        }
     }
 
     // Pass 4: Composite onto swapchain (blit sharp base scene quad + draw
@@ -1022,7 +1155,7 @@ fn executeRenderPass(
                 "SDL GPU beginRenderPass failed for swapchain composite: {s}",
                 .{sdl.getError()},
             );
-            return;
+            return null;
         };
         defer final_pass.end();
 
@@ -1062,6 +1195,7 @@ fn executeRenderPass(
             );
         }
     }
+    return pending_commit;
 }
 
 fn executeRenderPacket(
@@ -1075,7 +1209,7 @@ fn executeRenderPacket(
     temp_buffers: *std.ArrayList(sdl.gpu.TransferBuffer),
     target_dims: PositiveDimsU32,
     clear_color: sdl.gpu.FColor,
-) !void {
+) !?PendingBlurCommit {
     const frame_idx = gpu_res.frame_index % 2;
 
     const geom_buf = try uploadFrameGeometry(
@@ -1091,12 +1225,12 @@ fn executeRenderPacket(
 
     copy_pass.end();
 
-    executeRenderPass(
+    return executeRenderPass(
         view_params,
         gpu_res,
         cmd_buf,
         swap_tex,
-        packet.batches.items,
+        packet,
         geom_buf,
         target_dims,
         clear_color,
@@ -1105,9 +1239,8 @@ fn executeRenderPacket(
 
 /// Orchestrates command buffer acquisition, swapchain vs headless target
 /// binding, invocation of render callback, screenshot capture, and fence sync.
-/// Returns `PassTimings` with pass, active GPU encode, and swapchain wait
-/// durations in milliseconds plus the optional window swapchain submit
-/// timestamp.
+/// Returns `FramePassResult.skipped` when `target.cache_policy` hits the
+/// presented-frame cache, or `FramePassResult.rendered` with pass timings.
 pub fn executeFrame(
     gpu_res: *RenderResources,
     view_params: ViewportParams,
@@ -1119,7 +1252,7 @@ pub fn executeFrame(
         ctx: @TypeOf(context),
         build_ctx: PacketBuildContext,
     ) anyerror!RenderPacket,
-) !PassTimings {
+) !FramePassResult {
     const capture: FrameCapture = if (target.capture_filename) |filename|
         .{ .png_file = filename }
     else
@@ -1175,7 +1308,7 @@ pub fn executeOffscreenTermReadback(
     };
     var payload: ?TermReadbackPayload = null;
     errdefer if (payload) |p| p.deinit();
-    const timings = try executeFrameImpl(
+    const pass_result = try executeFrameImpl(
         gpu_res,
         view_params,
         gpa_allocator,
@@ -1194,6 +1327,10 @@ pub fn executeOffscreenTermReadback(
         context,
         build_packet_fn,
     );
+    const timings = switch (pass_result) {
+        .rendered => |t| t,
+        .skipped => unreachable,
+    };
     return .{
         .payload = payload orelse return error.OffscreenReadbackUnavailable,
         .timings = timings,
@@ -1212,8 +1349,21 @@ fn executeFrameImpl(
         ctx: @TypeOf(context),
         build_ctx: PacketBuildContext,
     ) anyerror!RenderPacket,
-) !PassTimings {
+) !FramePassResult {
     const io = gpu_res.io;
+    const can_skip = switch (target.target) {
+        .window => if (capture.isRequested())
+            false
+        else switch (target.cache_policy) {
+            .uncached, .force_and_record => false,
+            .skip_if_matching => |h| gpu_res.frame_cache.matches(h),
+        },
+        .headless => false,
+    };
+    if (can_skip) {
+        return .skipped;
+    }
+
     const pass_start = std.Io.Clock.awake.now(io);
     var swapchain_wait: std.Io.Duration = .zero;
     var swapchain_present_ts: ?std.Io.Timestamp = null;
@@ -1279,16 +1429,19 @@ fn executeFrameImpl(
 
     if (target_tex) |tex| {
         if (target_w == 0 or target_h == 0) {
+            if (!is_headless) gpu_res.frame_cache.invalidate();
             cmd_buf_submitted = true;
             _ = cmd_buf.submit();
             if (capture.isRequested()) {
                 return error.SwapchainTextureUnavailable;
             }
-            return buildPassTimings(
-                pass_start.untilNow(io, .awake),
-                swapchain_wait,
-                null,
-            );
+            return .{
+                .rendered = buildPassTimings(
+                    pass_start.untilNow(io, .awake),
+                    swapchain_wait,
+                    null,
+                ),
+            };
         }
 
         const target_dims = PositiveDimsU32{
@@ -1341,7 +1494,7 @@ fn executeFrameImpl(
             .none, .png_file => .{ .r = 0.0, .g = 0.0, .b = 0.0, .a = 1.0 },
         };
 
-        try executeRenderPacket(
+        const pending_blur_commit = try executeRenderPacket(
             view_params,
             gpu_res,
             cmd_buf,
@@ -1361,6 +1514,7 @@ fn executeFrameImpl(
 
         switch (capture) {
             .png_file => |filename| {
+                if (!is_headless) gpu_res.frame_cache.invalidate();
                 cmd_buf_submitted = true;
                 const readback = try downloadTexture(
                     dev,
@@ -1372,6 +1526,9 @@ fn executeFrameImpl(
                     null,
                 );
                 defer readback.deinit();
+                if (pending_blur_commit) |commit| {
+                    commit.textures.cached_base_hash = commit.hash;
+                }
                 try saveReadbackToPng(readback, filename);
             },
             .term_readback => |tr| {
@@ -1424,6 +1581,9 @@ fn executeFrameImpl(
                     },
                 };
                 tr.out.* = result;
+                if (pending_blur_commit) |commit| {
+                    commit.textures.cached_base_hash = commit.hash;
+                }
             },
             .none => if (is_headless) {
                 cmd_buf_submitted = true;
@@ -1431,6 +1591,9 @@ fn executeFrameImpl(
                 if (fence_opt) |fence| {
                     _ = dev.waitForFence(fence);
                     dev.releaseFence(fence);
+                    if (pending_blur_commit) |commit| {
+                        commit.textures.cached_base_hash = commit.hash;
+                    }
                 } else {
                     std.log.err(
                         "Failed to acquire GPU fence for headless render: {s}",
@@ -1442,21 +1605,35 @@ fn executeFrameImpl(
                 cmd_buf_submitted = true;
                 if (cmd_buf.submit()) {
                     swapchain_present_ts = std.Io.Clock.awake.now(io);
+                    if (pending_blur_commit) |commit| {
+                        commit.textures.cached_base_hash = commit.hash;
+                    }
+                    switch (target.cache_policy) {
+                        .uncached => gpu_res.frame_cache.invalidate(),
+                        .skip_if_matching, .force_and_record => |h| {
+                            gpu_res.frame_cache.record(h);
+                        },
+                    }
+                } else {
+                    gpu_res.invalidateFrameCache();
                 }
             },
         }
     } else {
+        if (!is_headless) gpu_res.frame_cache.invalidate();
         cmd_buf_submitted = true;
         _ = cmd_buf.submit();
         if (capture.isRequested()) {
             return error.SwapchainTextureUnavailable;
         }
     }
-    return buildPassTimings(
-        pass_start.untilNow(io, .awake),
-        swapchain_wait,
-        swapchain_present_ts,
-    );
+    return .{
+        .rendered = buildPassTimings(
+            pass_start.untilNow(io, .awake),
+            swapchain_wait,
+            swapchain_present_ts,
+        ),
+    };
 }
 
 test "intersectScissor computes correct overlapping rectangle" {
@@ -1634,14 +1811,17 @@ test "findBlurSplit pairs initialized resources with blurred_surface index" {
         },
     };
 
-    try std.testing.expect(findBlurSplit(&batches, .uninitialized) == null);
-    try std.testing.expect(findBlurSplit(&batches, .failed) == null);
-    try std.testing.expect(findBlurSplit(&batches, .{
+    var blur_uninit: BlurResources = .uninitialized;
+    var blur_failed: BlurResources = .failed;
+    var blur_pipes: BlurResources = .{
         .pipelines_ready = .{
             .down = .{ .ptr = @ptrFromInt(0x2001) },
             .up = .{ .ptr = @ptrFromInt(0x2002) },
         },
-    }) == null);
+    };
+    try std.testing.expect(findBlurSplit(&batches, &blur_uninit) == null);
+    try std.testing.expect(findBlurSplit(&batches, &blur_failed) == null);
+    try std.testing.expect(findBlurSplit(&batches, &blur_pipes) == null);
 
     const init_res = BlurResources.Initialized{
         .pipelines = .{
@@ -1658,9 +1838,9 @@ test "findBlurSplit pairs initialized resources with blurred_surface index" {
             .down_dims = .{ .w = 200, .h = 150 },
         },
     };
-    const blur_res: BlurResources = .{ .initialized = init_res };
+    var blur_res: BlurResources = .{ .initialized = init_res };
 
-    const split = findBlurSplit(&batches, blur_res).?;
+    const split = findBlurSplit(&batches, &blur_res).?;
     try std.testing.expectEqual(@as(usize, 1), split.split_idx);
     try std.testing.expectEqual(
         @as(u32, 800),
@@ -1668,7 +1848,7 @@ test "findBlurSplit pairs initialized resources with blurred_surface index" {
     );
 
     // No blurred_surface in batch slice returns null even when initialized
-    try std.testing.expect(findBlurSplit(batches[0..1], blur_res) == null);
+    try std.testing.expect(findBlurSplit(batches[0..1], &blur_res) == null);
 }
 
 test "buildPassTimings subtracts swapchain wait saturating safely" {
@@ -1718,7 +1898,7 @@ test "findBlurSplit includes leading overlay_shadow in Pass 4b" {
             .down_dims = .{ .w = 200, .h = 150 },
         },
     };
-    const blur_res: BlurResources = .{ .initialized = init_res };
+    var blur_res: BlurResources = .{ .initialized = init_res };
 
     const shadow_only = [_]BatchItem{
         .{
@@ -1731,7 +1911,7 @@ test "findBlurSplit includes leading overlay_shadow in Pass 4b" {
     };
     try std.testing.expectEqual(
         @as(?BlurSplit, null),
-        findBlurSplit(&shadow_only, blur_res),
+        findBlurSplit(&shadow_only, &blur_res),
     );
 
     const shadow_then_blur = [_]BatchItem{
@@ -1757,7 +1937,7 @@ test "findBlurSplit includes leading overlay_shadow in Pass 4b" {
             .scissor = null,
         },
     };
-    const split = findBlurSplit(&shadow_then_blur, blur_res).?;
+    const split = findBlurSplit(&shadow_then_blur, &blur_res).?;
     try std.testing.expectEqual(@as(usize, 1), split.split_idx);
 }
 
@@ -1807,7 +1987,7 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
                 build_ctx.frame_allocator,
                 0,
                 verts.len,
-                build_ctx.gpu_res.white_texture,
+                TextureRef.static(build_ctx.gpu_res.white_texture),
                 .ui_element,
                 null,
             );
@@ -1961,7 +2141,7 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
                 build_ctx.frame_allocator,
                 0,
                 verts.len,
-                build_ctx.gpu_res.white_texture,
+                TextureRef.static(build_ctx.gpu_res.white_texture),
                 .ui_element,
                 null,
             );

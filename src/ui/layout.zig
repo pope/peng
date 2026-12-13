@@ -2,6 +2,7 @@ const cache = @import("cache");
 const edit_panel = @import("edit_panel.zig");
 const geom = @import("geom");
 const gpu_pkg = @import("gpu");
+const hash = @import("hash.zig");
 const intents = @import("intents");
 const palette = @import("palette.zig");
 const palette_pkg = @import("palette");
@@ -16,6 +17,7 @@ const view_model = @import("view_model.zig");
 const CacheEntry = cache.CacheEntry;
 const DpiScale = geom.DpiScale;
 const FrameInput = state.FrameInput;
+const FramePassResult = gpu_pkg.pass.FramePassResult;
 const FrameTargetOptions = gpu_pkg.pass.FrameTargetOptions;
 const FRect = geom.FRect;
 const LogicalDims = geom.LogicalDims;
@@ -28,6 +30,7 @@ const RenderPacket = gpu_pkg.pass.RenderPacket;
 const renderPalette = palette.renderPalette;
 const RenderResources = gpu_pkg.graphics.RenderResources;
 const renderStatsOverlay = stats.renderStatsOverlay;
+const TextureRef = gpu_pkg.TextureRef;
 const truncateFilename = text_utils.truncateFilename;
 const UiDrawList = renderer.UiDrawList;
 const UiViewModel = view_model.UiViewModel;
@@ -88,7 +91,8 @@ pub fn renderFrame(
     frame_allocator: std.mem.Allocator,
     measure_data: *MeasureTextUserData,
     target: FrameTargetOptions,
-) !gpu_pkg.pass.PassTimings {
+    force_present: bool,
+) !FramePassResult {
     const width = input.win_w;
     const height = input.win_h;
     const dpi_scale = input.dpiScale();
@@ -201,6 +205,17 @@ pub fn renderFrame(
     var frame_target = target;
     frame_target.needs_blur =
         renderer.hasBlurredSurface(draw_list.commands.items);
+    const frame_hash = hash.computeDrawListHash(
+        draw_list.commands.items,
+        ui_model.viewport,
+        input.logicalWinDims(),
+        dpi_scale,
+        gpu_res.text_cache.atlas_revision,
+    );
+    frame_target.cache_policy = if (force_present)
+        .{ .force_and_record = frame_hash }
+    else
+        .{ .skip_if_matching = frame_hash };
 
     return try gpu_pkg.pass.executeFrame(
         gpu_res,
@@ -738,7 +753,7 @@ fn renderImageCanvas(
                     rotation_angle,
                 );
                 try list.addImage(canvas_rect, .{
-                    .texture = .{ .tex = thumb_tex },
+                    .texture = TextureRef.uploaded(thumb_tex, thumb.upload_id),
                     .uv = thumb_uv,
                 });
             },
@@ -761,7 +776,7 @@ fn renderImageCanvas(
                     rotation_angle,
                 );
                 try list.addImage(canvas_rect, .{
-                    .texture = .{ .tex = thumb_tex },
+                    .texture = TextureRef.uploaded(thumb_tex, thumb.upload_id),
                     .uv = uv_crop,
                 });
             }
@@ -785,7 +800,7 @@ fn renderImageCanvas(
                 .source_h = auth.h,
             };
             try list.addImage(canvas_rect, .{
-                .texture = .{ .tex = tex },
+                .texture = TextureRef.uploaded(tex, gpu.upload_id),
                 .uv = uv,
             });
         },
@@ -899,7 +914,7 @@ fn renderDissolvePrevQuad(
         .w = prev_dims.w,
         .h = prev_dims.h,
     }, .{
-        .texture = .{ .tex = prev_tex },
+        .texture = TextureRef.uploaded(prev_tex, gpu.upload_id),
         .uv = prev_uv,
     });
 }
