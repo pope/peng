@@ -489,12 +489,9 @@ pub fn parseImageDimensions(
     return null;
 }
 
-/// Parsed TIFF payload header located within an APP1 EXIF segment.
-const TiffHeader = struct {
-    tiff: []const u8,
-    is_le: bool,
-    ifd0_off: u32,
-};
+/// Maximum initial file prefix bytes read during Stage-1 header probing
+/// across decode workers, CLI previews, and thumbnail precaching.
+pub const header_probe_limit: usize = 256 * 1024;
 
 inline fn readU16(bytes: *const [2]u8, is_le: bool) u16 {
     return std.mem.readInt(u16, bytes, if (is_le) .little else .big);
@@ -688,6 +685,78 @@ const TiffHeaderSource = struct {
     tiff_start_off: u64 = 0,
 };
 
+const JpegSegment = struct {
+    marker: u8,
+    payload: []const u8,
+    truncated: bool,
+};
+
+const JpegMarkerIter = struct {
+    data: []const u8,
+    idx: usize,
+
+    fn init(data: []const u8) ?JpegMarkerIter {
+        if (data.len < 4 or data[0] != 0xFF or data[1] != 0xD8) return null;
+        return .{ .data = data, .idx = 2 };
+    }
+
+    fn next(self: *JpegMarkerIter) ?JpegSegment {
+        while (self.idx + 1 < self.data.len) {
+            if (self.data[self.idx] != 0xFF) return null;
+            var marker_offset = self.idx + 1;
+            while (marker_offset < self.data.len and
+                self.data[marker_offset] == 0xFF)
+            {
+                marker_offset += 1;
+            }
+            if (marker_offset >= self.data.len) return null;
+            const marker = self.data[marker_offset];
+            self.idx = marker_offset + 1;
+
+            if (marker == 0x00 or marker == 0xD9 or marker == 0xDA) {
+                return null;
+            }
+            if (marker == 0xD8 or (marker >= 0xD0 and marker <= 0xD7)) {
+                return .{
+                    .marker = marker,
+                    .payload = "",
+                    .truncated = false,
+                };
+            }
+            if (self.idx + 2 > self.data.len) {
+                self.idx = self.data.len;
+                return .{
+                    .marker = marker,
+                    .payload = "",
+                    .truncated = true,
+                };
+            }
+
+            const seg_len = (@as(usize, self.data[self.idx]) << 8) |
+                @as(usize, self.data[self.idx + 1]);
+            if (seg_len < 2) {
+                self.idx = self.data.len;
+                return .{
+                    .marker = marker,
+                    .payload = "",
+                    .truncated = true,
+                };
+            }
+
+            const truncated = seg_len > self.data.len - self.idx;
+            const available_len = @min(seg_len, self.data.len - self.idx);
+            const payload = self.data[self.idx + 2 .. self.idx + available_len];
+            self.idx = if (truncated) self.data.len else self.idx + seg_len;
+            return .{
+                .marker = marker,
+                .payload = payload,
+                .truncated = truncated,
+            };
+        }
+        return null;
+    }
+};
+
 fn findTiffPayloadFromSource(source: TiffSource) ?TiffHeaderSource {
     // 1. Direct TIFF container (Sony ARW, DNG, CR2, NEF, ORF, RW2, PEF, etc.)
     if (source.getSlice(0, 8)) |h8| {
@@ -716,147 +785,39 @@ fn findTiffPayloadFromSource(source: TiffSource) ?TiffHeaderSource {
 
     // 2. JPEG APP1 EXIF segment
     if (source.header.len < 14) return null;
-    if (source.header[0] != 0xFF or source.header[1] != 0xD8) return null;
-
-    var idx: usize = 2;
-    while (idx + 4 <= source.header.len) {
-        if (source.header[idx] != 0xFF) break;
-        var marker_offset = idx + 1;
-        while (marker_offset < source.header.len and
-            source.header[marker_offset] == 0xFF)
+    var it = JpegMarkerIter.init(source.header) orelse return null;
+    while (it.next()) |seg| {
+        if (seg.marker == 0xE1 and
+            seg.payload.len >= 14 and
+            std.mem.startsWith(u8, seg.payload, "Exif\x00\x00"))
         {
-            marker_offset += 1;
-        }
-        if (marker_offset >= source.header.len) break;
-        const marker = source.header[marker_offset];
-        idx = marker_offset + 1;
+            const tiff = seg.payload[6..];
+            if (tiff.len < 8) continue;
 
-        if (marker == 0xD9 or marker == 0xDA) break;
+            const is_le = if (std.mem.eql(u8, tiff[0..2], "II"))
+                true
+            else if (std.mem.eql(u8, tiff[0..2], "MM"))
+                false
+            else
+                continue;
 
-        if (idx + 2 > source.header.len) break;
-        const seg_len = (@as(usize, source.header[idx]) << 8) |
-            @as(usize, source.header[idx + 1]);
-        if (seg_len < 2) break;
+            const sig = readU16(tiff[2..4][0..2], is_le);
+            if (sig != 0x002A) continue;
 
-        const available_len = @min(seg_len, source.header.len - idx);
-        const payload = source.header[idx + 2 .. idx + available_len];
-
-        if (marker == 0xE1) {
-            if (payload.len >= 14 and
-                std.mem.startsWith(u8, payload, "Exif\x00\x00"))
-            {
-                const tiff = payload[6..];
-                if (tiff.len < 8) continue;
-
-                const is_le = if (std.mem.eql(u8, tiff[0..2], "II"))
-                    true
-                else if (std.mem.eql(u8, tiff[0..2], "MM"))
-                    false
-                else
-                    continue;
-
-                const sig = readU16(tiff[2..4][0..2], is_le);
-                if (sig != 0x002A) continue;
-
-                const ifd0_off = readU32(tiff[4..8][0..4], is_le);
-                const off: usize = ifd0_off;
-                if (off >= 8 and (off & 1) == 0 and off + 2 <= tiff.len) {
-                    const tiff_start_off: u64 =
-                        @intFromPtr(tiff.ptr) - @intFromPtr(source.header.ptr);
-                    return .{
-                        .source = TiffSource.init(tiff),
-                        .is_le = is_le,
-                        .ifd0_off = ifd0_off,
-                        .tiff_start_off = tiff_start_off,
-                    };
-                }
+            const ifd0_off = readU32(tiff[4..8][0..4], is_le);
+            const off: usize = ifd0_off;
+            if (off >= 8 and (off & 1) == 0 and off + 2 <= tiff.len) {
+                const tiff_start_off: u64 =
+                    @intFromPtr(tiff.ptr) - @intFromPtr(source.header.ptr);
+                return .{
+                    .source = TiffSource.init(tiff),
+                    .is_le = is_le,
+                    .ifd0_off = ifd0_off,
+                    .tiff_start_off = tiff_start_off,
+                };
             }
         }
-
-        if (idx + seg_len > source.header.len) break;
-        idx += seg_len;
-    }
-    return null;
-}
-
-fn findTiffPayload(data: []const u8) ?TiffHeader {
-    // 1. Direct TIFF container (Sony ARW, DNG, CR2, NEF, ORF, RW2, PEF, etc.)
-    if (data.len >= 8) {
-        if (std.mem.eql(u8, data[0..2], "II") or
-            std.mem.eql(u8, data[0..2], "MM"))
-        {
-            const is_le = (data[0] == 'I');
-            const sig = readU16(data[2..4][0..2], is_le);
-            if (sig == 0x002A) {
-                const ifd0_off = readU32(data[4..8][0..4], is_le);
-                const off: usize = ifd0_off;
-                if (off >= 8 and (off & 1) == 0 and off + 2 <= data.len) {
-                    return .{
-                        .tiff = data,
-                        .is_le = is_le,
-                        .ifd0_off = ifd0_off,
-                    };
-                }
-            }
-        }
-    }
-
-    // 2. JPEG APP1 EXIF segment
-    if (data.len < 14) return null;
-    if (data[0] != 0xFF or data[1] != 0xD8) return null;
-
-    var idx: usize = 2;
-    while (idx + 4 <= data.len) {
-        if (data[idx] != 0xFF) break;
-        var marker_offset = idx + 1;
-        while (marker_offset < data.len and data[marker_offset] == 0xFF) {
-            marker_offset += 1;
-        }
-        if (marker_offset >= data.len) break;
-        const marker = data[marker_offset];
-        idx = marker_offset + 1;
-
-        if (marker == 0xD9 or marker == 0xDA) break;
-
-        if (idx + 2 > data.len) break;
-        const seg_len = (@as(usize, data[idx]) << 8) |
-            @as(usize, data[idx + 1]);
-        if (seg_len < 2) break;
-
-        const available_len = @min(seg_len, data.len - idx);
-        const payload = data[idx + 2 .. idx + available_len];
-
-        if (marker == 0xE1) {
-            if (payload.len >= 14 and
-                std.mem.startsWith(u8, payload, "Exif\x00\x00"))
-            {
-                const tiff = payload[6..];
-                if (tiff.len < 8) continue;
-
-                const is_le = if (std.mem.eql(u8, tiff[0..2], "II"))
-                    true
-                else if (std.mem.eql(u8, tiff[0..2], "MM"))
-                    false
-                else
-                    continue;
-
-                const sig = readU16(tiff[2..4][0..2], is_le);
-                if (sig != 0x002A) continue;
-
-                const ifd0_off = readU32(tiff[4..8][0..4], is_le);
-                const off: usize = ifd0_off;
-                if (off >= 8 and (off & 1) == 0 and off + 2 <= tiff.len) {
-                    return .{
-                        .tiff = tiff,
-                        .is_le = is_le,
-                        .ifd0_off = ifd0_off,
-                    };
-                }
-            }
-        }
-
-        if (idx + seg_len > data.len) break;
-        idx += seg_len;
+        if (seg.truncated) break;
     }
     return null;
 }
@@ -931,245 +892,34 @@ fn extractDngPrivatePreview(
 /// Parses image pixel dimensions from EXIF TIFF metadata tags (IFD0, ExifIFD,
 /// or SubIFD).
 fn parseExifDimensions(data: []const u8) ?PhysicalDims {
-    return parseExifDimensionsFromSource(TiffSource.init(data));
-}
-
-/// Parses image pixel dimensions from a segmented TiffSource.
-fn parseExifDimensionsFromSource(source: TiffSource) ?PhysicalDims {
-    const header = findTiffPayloadFromSource(source) orelse return null;
-    const is_le = header.is_le;
-    const ifd0_off = header.ifd0_off;
-    const src = header.source;
-
-    // Detect Canon CR2 container signature at bytes 8..12 ("CR\x02\x00")
-    const is_cr2 = blk: {
-        const sig = src.getSlice(8, 4) orelse break :blk false;
-        break :blk sig[0] == 'C' and sig[1] == 'R' and
-            sig[2] == 0x02 and sig[3] == 0x00;
-    };
-
-    var best_w: ?u32 = null;
-    var best_h: ?u32 = null;
-    var best_area: u64 = 0;
-    var exif_sub_ifd_off: ?u32 = null;
-    var sub_ifd_list: SubIfdList = .{};
-
-    const parseIfd = struct {
-        fn run(
-            s: TiffSource,
-            off: usize,
-            le: bool,
-            b_w: *?u32,
-            b_h: *?u32,
-            b_area: *u64,
-            sub_out: ?*?u32,
-            sub_ifds: ?*SubIfdList,
-            is_cr2_file: bool,
-            depth: usize,
-        ) u32 {
-            if (off < 8 or (off & 1) != 0) return 0;
-            const num_bytes = s.getSlice(off, 2) orelse return 0;
-            const num = readU16(num_bytes[0..2], le);
-            var entry_off = off + 2;
-            var i: usize = 0;
-            var cur_w: ?u32 = null;
-            var cur_h: ?u32 = null;
-            var subfile_type: ?u32 = null;
-            var photometric: ?u16 = null;
-
-            while (i < num) : (i += 1) {
-                const entry = s.getSlice(entry_off, 12) orelse break;
-                entry_off += 12;
-
-                const tag = TiffTag.fromInt(readU16(entry[0..2][0..2], le));
-                const type_id = readU16(entry[2..4][0..2], le);
-                const count = readU32(entry[4..8][0..4], le);
-
-                var val: u32 = 0;
-                if (type_id == 3) {
-                    val = readU16(entry[8..10][0..2], le);
-                } else if (type_id == 4 or type_id == 13) {
-                    val = readU32(entry[8..12][0..4], le);
-                }
-
-                if (tag == .new_subfile_type) {
-                    subfile_type = val;
-                } else if (tag == .photometric_interpretation) {
-                    photometric = std.math.cast(u16, val);
-                } else if (tag == .image_width or
-                    tag == .pixel_x_dimension)
-                {
-                    cur_w = val;
-                } else if (tag == .image_length or
-                    tag == .pixel_y_dimension)
-                {
-                    cur_h = val;
-                } else if (tag == .exif_ifd and
-                    sub_out != null)
-                {
-                    sub_out.?.* = val;
-                } else if (tag == .sub_ifds and
-                    sub_ifds != null)
-                {
-                    collectSubIfdOffsets(
-                        s,
-                        val,
-                        count,
-                        type_id,
-                        le,
-                        sub_ifds.?,
-                    );
-                }
-            }
-
-            // Reject raw Bayer sensor streams:
-            // 1. CFA Bayer (32803) or LinearRaw (34892)
-            // 2. Primary raw sensor SubIFDs (!isReducedImage inside SubIFD)
-            // 3. Canon CR2 IFD2/IFD3 raw sensor slices
-            const is_raw_cfa = (photometric != null and
-                (photometric.? == @backingInt(Photometric.cfa) or
-                    photometric.? == @backingInt(Photometric.linear_raw)));
-            const is_subifd_raw = (sub_ifds == null and subfile_type != null and
-                !NewSubfileType.isReducedImage(subfile_type.?));
-            const is_cr2_raw = (is_cr2_file and depth >= 2);
-            if (!is_raw_cfa and !is_subifd_raw and !is_cr2_raw) {
-                if (cur_w != null and cur_h != null) {
-                    const area = @as(u64, cur_w.?) * @as(u64, cur_h.?);
-                    if (area > b_area.*) {
-                        b_area.* = area;
-                        b_w.* = cur_w;
-                        b_h.* = cur_h;
-                    }
-                }
-            }
-
-            if (i < num) return 0;
-            if (s.getSlice(entry_off, 4)) |next_slice| {
-                return readU32(next_slice[0..4], le);
-            }
-            return 0;
-        }
-    }.run;
-
-    var cur_ifd_off: u32 = ifd0_off;
-    var ifd_depth: usize = 0;
-    // Stack array avoids heap allocation; bounded by loop limit
-    // (ifd_depth < 8).
-    var visited: [8]u32 = undefined;
-    while (cur_ifd_off > 0 and ifd_depth < 8) : (ifd_depth += 1) {
-        var is_cycle = false;
-        for (visited[0..ifd_depth]) |v| {
-            if (v == cur_ifd_off) {
-                is_cycle = true;
-                break;
-            }
-        }
-        if (is_cycle) break;
-        visited[ifd_depth] = cur_ifd_off;
-
-        const next_off = parseIfd(
-            src,
-            cur_ifd_off,
-            is_le,
-            &best_w,
-            &best_h,
-            &best_area,
-            if (ifd_depth == 0) &exif_sub_ifd_off else null,
-            if (ifd_depth == 0) &sub_ifd_list else null,
-            is_cr2,
-            ifd_depth,
-        );
-        cur_ifd_off = next_off;
-    }
-
-    if (exif_sub_ifd_off) |sub_off| {
-        _ = parseIfd(
-            src,
-            sub_off,
-            is_le,
-            &best_w,
-            &best_h,
-            &best_area,
-            null,
-            null,
-            is_cr2,
-            1,
-        );
-    }
-
-    for (sub_ifd_list.slice()) |s_off| {
-        _ = parseIfd(
-            src,
-            s_off,
-            is_le,
-            &best_w,
-            &best_h,
-            &best_area,
-            null,
-            null,
-            is_cr2,
-            1,
-        );
-    }
-
-    if (best_w != null and best_h != null) {
-        return PhysicalDims{
-            .w = @floatFromInt(best_w.?),
-            .h = @floatFromInt(best_h.?),
-        };
-    }
-    return null;
+    return probeTiffSource(TiffSource.init(data), false).sensor_dims;
 }
 
 /// Reads image dimensions from EXIF metadata or scans JPEG Start-of-Frame
 /// (SOF) markers.
 fn readJpegDimensions(data: []const u8) ?PhysicalDims {
     if (parseExifDimensions(data)) |dims| return dims;
-    if (data.len < 4) return null;
-    if (data[0] != 0xFF or data[1] != 0xD8) return null;
-
-    var idx: usize = 2;
-    while (idx + 4 <= data.len) {
-        if (data[idx] != 0xFF) break;
-        var marker_offset = idx + 1;
-        while (marker_offset < data.len and data[marker_offset] == 0xFF) {
-            marker_offset += 1;
-        }
-        if (marker_offset >= data.len) break;
-        const marker = data[marker_offset];
-        idx = marker_offset + 1;
-
-        if (marker == 0xD9 or marker == 0xDA) break;
-
-        if (idx + 2 > data.len) break;
-        const seg_len = (@as(usize, data[idx]) << 8) |
-            @as(usize, data[idx + 1]);
-        if (seg_len < 2 or idx + seg_len > data.len) break;
-
+    var it = JpegMarkerIter.init(data) orelse return null;
+    while (it.next()) |seg| {
+        if (seg.truncated) break;
         // Skip APP1 (0xE1) segment so we don't match the embedded thumbnail's
-        // SOF marker inside EXIF payload
-        if (marker == 0xE1) {
-            idx += seg_len;
-            continue;
-        }
-
-        if ((marker >= 0xC0 and marker <= 0xC3) or
-            (marker >= 0xC5 and marker <= 0xC7) or
-            (marker >= 0xC9 and marker <= 0xCB) or
-            (marker >= 0xCD and marker <= 0xCF))
+        // SOF marker inside EXIF payload.
+        if (seg.marker == 0xE1) continue;
+        if ((seg.marker >= 0xC0 and seg.marker <= 0xC3) or
+            (seg.marker >= 0xC5 and seg.marker <= 0xC7) or
+            (seg.marker >= 0xC9 and seg.marker <= 0xCB) or
+            (seg.marker >= 0xCD and seg.marker <= 0xCF))
         {
-            if (idx + 7 <= data.len) {
-                const h = (@as(u16, data[idx + 3]) << 8) |
-                    @as(u16, data[idx + 4]);
-                const w = (@as(u16, data[idx + 5]) << 8) |
-                    @as(u16, data[idx + 6]);
+            if (seg.payload.len >= 5) {
+                const h = (@as(u16, seg.payload[1]) << 8) |
+                    @as(u16, seg.payload[2]);
+                const w = (@as(u16, seg.payload[3]) << 8) |
+                    @as(u16, seg.payload[4]);
                 if (w > 0 and h > 0) {
                     return .{ .w = @floatFromInt(w), .h = @floatFromInt(h) };
                 }
             }
         }
-
-        idx += seg_len;
     }
     return null;
 }
@@ -1177,28 +927,10 @@ fn readJpegDimensions(data: []const u8) ?PhysicalDims {
 /// Inspects a JPEG bitstream header for Lossless Huffman (SOF3 / 0xC3) markers
 /// used for raw Bayer sensor data in camera RAW files (such as Canon CR2).
 fn isLosslessJpeg(data: []const u8) bool {
-    if (data.len < 4 or data[0] != 0xFF or data[1] != 0xD8) return false;
-    var idx: usize = 2;
-    while (idx + 1 < data.len) {
-        if (data[idx] != 0xFF) break;
-        var marker_offset = idx + 1;
-        while (marker_offset < data.len and data[marker_offset] == 0xFF) {
-            marker_offset += 1;
-        }
-        if (marker_offset >= data.len) break;
-        const marker = data[marker_offset];
-        idx = marker_offset + 1;
-
-        if (marker == 0x00 or marker == 0xD9 or marker == 0xDA) break;
-        if (marker == 0xC3) return true;
-        if (marker == 0xD8 or (marker >= 0xD0 and marker <= 0xD7)) continue;
-
-        if (idx + 2 > data.len) break;
-        const seg_len = (@as(usize, data[idx]) << 8) |
-            @as(usize, data[idx + 1]);
-        if (seg_len < 2 or seg_len > data.len - idx) break;
-
-        idx += seg_len;
+    var it = JpegMarkerIter.init(data) orelse return false;
+    while (it.next()) |seg| {
+        if (seg.marker == 0xC3) return true;
+        if (seg.truncated) break;
     }
     return false;
 }
@@ -1320,6 +1052,39 @@ pub fn readRangePositional(
         total_read += n;
     }
     return total_read;
+}
+
+/// Reads the full file into a `LocationBytes` view, reusing `header_slice`
+/// with zero allocation when `file_size <= header_slice.len` and otherwise
+/// allocating `file_size` bytes and streaming the remainder positionally.
+pub fn readFileBytesWithHeader(
+    allocator: std.mem.Allocator,
+    file: std.Io.File,
+    io: std.Io,
+    cancel: anytype,
+    header_slice: []const u8,
+    file_size: u64,
+    max_file_bytes: u64,
+) !LocationBytes {
+    if (file_size > max_file_bytes) return error.FileTooLarge;
+    const file_usize = std.math.cast(usize, file_size) orelse
+        return error.FileTooLarge;
+    if (file_usize <= header_slice.len) {
+        return .{ .bytes = header_slice[0..file_usize] };
+    }
+
+    const buf = try allocator.alloc(u8, file_usize);
+    errdefer allocator.free(buf);
+    @memcpy(buf[0..header_slice.len], header_slice);
+    const rem_n = try readRangePositional(
+        file,
+        io,
+        cancel,
+        buf[header_slice.len..],
+        header_slice.len,
+    );
+    if (header_slice.len + rem_n != file_usize) return error.UnexpectedEof;
+    return .{ .bytes = buf, .owned_buf = buf };
 }
 
 /// Reads bytes for `loc` either directly by slicing `header_slice` (if within
@@ -1461,21 +1226,23 @@ test "readLocationBytes - in-bounds header slice vs positional read" {
 /// Locates the byte offset and length of an embedded JPEG thumbnail in IFD1
 /// without allocating memory.
 pub fn extractJpegThumbnailLocation(data: []const u8) ?ThumbnailLocation {
-    const header = findTiffPayload(data) orelse return null;
-    const tiff = header.tiff;
+    const header = findTiffPayloadFromSource(TiffSource.init(data)) orelse
+        return null;
+    const src = header.source;
     const is_le = header.is_le;
-    const ifd0_off = header.ifd0_off;
+    const ifd0_off: usize = header.ifd0_off;
 
-    const num_ifd0_entries = readU16(tiff[ifd0_off..][0..2], is_le);
-    const ifd1_ptr_off = @as(usize, ifd0_off) +| 2 +|
-        @as(usize, num_ifd0_entries) *| 12;
-    if (ifd1_ptr_off +| 4 > tiff.len) return null;
+    const num0_bytes = src.getSlice(ifd0_off, 2) orelse return null;
+    const num_ifd0_entries = readU16(num0_bytes[0..2], is_le);
+    const ifd1_ptr_off = ifd0_off +| 2 +| @as(usize, num_ifd0_entries) *| 12;
+    const ifd1_ptr_bytes = src.getSlice(ifd1_ptr_off, 4) orelse return null;
 
-    const ifd1_off = readU32(tiff[ifd1_ptr_off..][0..4], is_le);
+    const ifd1_off = readU32(ifd1_ptr_bytes[0..4], is_le);
     const ifd1_usize = std.math.cast(usize, ifd1_off) orelse return null;
-    if (ifd1_usize == 0 or ifd1_usize +| 2 > tiff.len) return null;
+    if (ifd1_usize == 0) return null;
 
-    const num_ifd1_entries = readU16(tiff[ifd1_usize..][0..2], is_le);
+    const num1_bytes = src.getSlice(ifd1_usize, 2) orelse return null;
+    const num_ifd1_entries = readU16(num1_bytes[0..2], is_le);
     var entry_off = ifd1_usize + 2;
 
     var thumb_off: ?u32 = null;
@@ -1483,8 +1250,7 @@ pub fn extractJpegThumbnailLocation(data: []const u8) ?ThumbnailLocation {
 
     var i: usize = 0;
     while (i < num_ifd1_entries) : (i += 1) {
-        if (entry_off +| 12 > tiff.len) break;
-        const entry = tiff[entry_off .. entry_off + 12];
+        const entry = src.getSlice(entry_off, 12) orelse break;
         entry_off += 12;
 
         const tag = TiffTag.fromInt(readU16(entry[0..2][0..2], is_le));
@@ -1496,9 +1262,8 @@ pub fn extractJpegThumbnailLocation(data: []const u8) ?ThumbnailLocation {
     }
 
     if (thumb_off != null and thumb_len != null and thumb_len.? > 0) {
-        const tiff_start_off = @intFromPtr(tiff.ptr) - @intFromPtr(data.ptr);
         return .{
-            .file_offset = tiff_start_off +| @as(u64, thumb_off.?),
+            .file_offset = header.tiff_start_off +| @as(u64, thumb_off.?),
             .length = thumb_len.?,
         };
     }
@@ -1530,14 +1295,21 @@ const RawPreviewCandidates = struct {
 /// Extracts the largest embedded JPEG preview location and smallest thumbnail
 /// location from a TIFF-based RAW container.
 fn extractTiffRawPreviews(data: []const u8) RawPreviewCandidates {
-    return extractTiffRawPreviewsFromSource(TiffSource.init(data));
+    const res = probeTiffSource(TiffSource.init(data), true);
+    return .{
+        .preview = res.preview,
+        .medium = res.medium,
+        .thumbnail = res.thumbnail,
+    };
 }
 
-/// Extracts the largest embedded JPEG preview location and smallest thumbnail
-/// location from a segmented TiffSource.
-fn extractTiffRawPreviewsFromSource(
+/// Walks a TIFF container's IFD chain, ExifIFD, and SubIFDs in a single pass
+/// to collect orientation, non-RAW dimensions, and (when `collect_previews`
+/// is true) embedded JPEG preview/medium/thumbnail locations.
+fn probeTiffSource(
     source: TiffSource,
-) RawPreviewCandidates {
+    comptime collect_previews: bool,
+) RawHeaderProbe {
     const header = findTiffPayloadFromSource(source) orelse return .{};
     const is_le = header.is_le;
     const ifd0_off = header.ifd0_off;
@@ -1551,31 +1323,44 @@ fn extractTiffRawPreviewsFromSource(
             sig[2] == 0x02 and sig[3] == 0x00;
     };
 
-    const Candidate = PreviewCandidate;
-    var candidates: [16]Candidate = undefined;
+    var best_w: ?u32 = null;
+    var best_h: ?u32 = null;
+    var best_area: u64 = 0;
+    var orientation: Orientation = .normal;
+    var exif_sub_ifd_off: ?u32 = null;
+    var sub_ifd_list: SubIfdList = .{};
+    var candidates: [16]PreviewCandidate = undefined;
     var cand_count: usize = 0;
 
-    const parseIfdForJpegs = struct {
+    const WalkIfd = struct {
         fn run(
             s: TiffSource,
             off: usize,
             le: bool,
-            cands: []Candidate,
-            count: *usize,
+            b_w: *?u32,
+            b_h: *?u32,
+            b_area: *u64,
+            orient_out: ?*Orientation,
+            exif_out: ?*?u32,
             sub_ifds: ?*SubIfdList,
+            cands: []PreviewCandidate,
+            count: *usize,
             is_cr2_file: bool,
             depth: usize,
+            is_exif_sub_ifd: bool,
         ) u32 {
             if (off < 8 or (off & 1) != 0) return 0;
             const num_bytes = s.getSlice(off, 2) orelse return 0;
             const num = readU16(num_bytes[0..2], le);
             var entry_off = off + 2;
             var i: usize = 0;
+            var cur_w: ?u32 = null;
+            var cur_h: ?u32 = null;
+            var subfile_type: ?u32 = null;
+            var photometric: ?u16 = null;
             var j_off: ?u32 = null;
             var j_len: ?u32 = null;
             var compression: ?u16 = null;
-            var photometric: ?u16 = null;
-            var subfile_type: ?u32 = null;
             var strip_off: ?u32 = null;
             var strip_len: ?u32 = null;
             var planar_config: ?u16 = null;
@@ -1588,153 +1373,177 @@ fn extractTiffRawPreviewsFromSource(
                 const tag = TiffTag.fromInt(readU16(entry[0..2][0..2], le));
                 const type_id = readU16(entry[2..4][0..2], le);
                 const val_count = readU32(entry[4..8][0..4], le);
+                const val: u32 = if (type_id == 3)
+                    readU16(entry[8..10][0..2], le)
+                else if (type_id == 4 or type_id == 13)
+                    readU32(entry[8..12][0..4], le)
+                else
+                    0;
 
-                if (tag == .new_subfile_type) {
+                if (tag == .orientation and orient_out != null) {
+                    const o_val = readU16(entry[8..10][0..2], le);
+                    orient_out.?.* = Orientation.fromTiff(o_val);
+                } else if (tag == .new_subfile_type) {
                     subfile_type = if (type_id == 3)
                         readU16(entry[8..10][0..2], le)
                     else
                         readU32(entry[8..12][0..4], le);
-                } else if (tag == .compression) {
-                    compression = readU16(entry[8..10][0..2], le);
                 } else if (tag == .photometric_interpretation) {
-                    photometric = readU16(entry[8..10][0..2], le);
-                } else if (tag == .planar_configuration) {
-                    planar_config = readU16(entry[8..10][0..2], le);
-                } else if (tag == .cr2_slice or
-                    tag == .cr2_raw_image_data or
-                    tag == .cr2_sensor_info or
-                    tag == .cr2_offsets)
-                {
-                    is_cr2_raw_ifd = true;
-                } else if (tag == .strip_offsets) {
-                    // Per DNG Spec / TIFF-EP, embedded JPEG previews must be a
-                    // single contiguous bitstream
-                    if (val_count == 1) {
-                        strip_off = if (type_id == 3)
-                            readU16(entry[8..10][0..2], le)
-                        else
-                            readU32(entry[8..12][0..4], le);
-                    }
-                } else if (tag == .strip_byte_counts) {
-                    if (val_count == 1) {
-                        strip_len = if (type_id == 3)
-                            readU16(entry[8..10][0..2], le)
-                        else
-                            readU32(entry[8..12][0..4], le);
-                    }
-                } else if (tag == .jpeg_interchange_format) {
-                    j_off = readU32(entry[8..12][0..4], le);
-                } else if (tag == .jpeg_interchange_format_length) {
-                    j_len = readU32(entry[8..12][0..4], le);
-                } else if (tag == .dng_private_data) {
-                    const val_or_off = readU32(entry[8..12][0..4], le);
-                    if (extractDngPrivatePreview(
-                        s,
-                        val_or_off,
-                        val_count,
-                    )) |cand| {
-                        if (count.* < cands.len) {
-                            cands[count.*] = cand;
-                            count.* += 1;
-                        }
-                    }
-                } else if (tag == .sub_ifds and
-                    sub_ifds != null)
-                {
-                    const val_or_ptr = readU32(entry[8..12][0..4], le);
+                    photometric = std.math.cast(u16, val);
+                } else if (tag == .image_width or tag == .pixel_x_dimension) {
+                    cur_w = val;
+                } else if (tag == .image_length or tag == .pixel_y_dimension) {
+                    cur_h = val;
+                } else if (tag == .exif_ifd and exif_out != null) {
+                    exif_out.?.* = val;
+                } else if (tag == .sub_ifds and sub_ifds != null) {
                     collectSubIfdOffsets(
                         s,
-                        val_or_ptr,
+                        readU32(entry[8..12][0..4], le),
                         val_count,
                         type_id,
                         le,
                         sub_ifds.?,
                     );
+                } else if (comptime collect_previews) {
+                    if (!is_exif_sub_ifd) {
+                        if (tag == .compression) {
+                            compression = readU16(entry[8..10][0..2], le);
+                        } else if (tag == .planar_configuration) {
+                            planar_config = readU16(entry[8..10][0..2], le);
+                        } else if (tag == .cr2_slice or
+                            tag == .cr2_raw_image_data or
+                            tag == .cr2_sensor_info or
+                            tag == .cr2_offsets)
+                        {
+                            is_cr2_raw_ifd = true;
+                        } else if (tag == .strip_offsets) {
+                            if (val_count == 1) {
+                                strip_off = if (type_id == 3)
+                                    readU16(entry[8..10][0..2], le)
+                                else
+                                    readU32(entry[8..12][0..4], le);
+                            }
+                        } else if (tag == .strip_byte_counts) {
+                            if (val_count == 1) {
+                                strip_len = if (type_id == 3)
+                                    readU16(entry[8..10][0..2], le)
+                                else
+                                    readU32(entry[8..12][0..4], le);
+                            }
+                        } else if (tag == .jpeg_interchange_format) {
+                            j_off = readU32(entry[8..12][0..4], le);
+                        } else if (tag == .jpeg_interchange_format_length) {
+                            j_len = readU32(entry[8..12][0..4], le);
+                        } else if (tag == .dng_private_data) {
+                            const val_or_off = readU32(entry[8..12][0..4], le);
+                            if (extractDngPrivatePreview(
+                                s,
+                                val_or_off,
+                                val_count,
+                            )) |cand| {
+                                if (count.* < cands.len) {
+                                    cands[count.*] = cand;
+                                    count.* += 1;
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            if (j_off != null and
-                j_len != null and
-                j_off.? > 0 and
-                j_len.? > 0)
-            {
-                if (!is_cr2_file or depth < 2) {
-                    if (count.* < cands.len) {
-                        cands[count.*] = .{ .off = j_off.?, .len = j_len.? };
-                        count.* += 1;
+            // Record non-RAW dimensions: reject CFA/LinearRaw, primary raw
+            // sensor SubIFDs, and Canon CR2 IFD2/IFD3 raw sensor slices.
+            const is_raw_cfa = (photometric != null and
+                (photometric.? == @backingInt(Photometric.cfa) or
+                    photometric.? == @backingInt(Photometric.linear_raw)));
+            const is_subifd_raw = (sub_ifds == null and subfile_type != null and
+                !NewSubfileType.isReducedImage(subfile_type.?));
+            const is_cr2_raw = (is_cr2_file and depth >= 2);
+            if (!is_raw_cfa and !is_subifd_raw and !is_cr2_raw) {
+                if (cur_w != null and cur_h != null) {
+                    const area = @as(u64, cur_w.?) * @as(u64, cur_h.?);
+                    if (area > b_area.*) {
+                        b_area.* = area;
+                        b_w.* = cur_w;
+                        b_h.* = cur_h;
                     }
                 }
-            } else if (strip_off != null and strip_len != null and
-                strip_off.? > 0 and strip_len.? > 0)
-            {
-                // Support standard TIFF JPEG compression (6 = OJPEG, 7 = JPEG)
-                const is_jpeg_comp = (compression != null and
-                    (compression.? == @backingInt(Compression.jpeg_old) or
-                        compression.? == @backingInt(Compression.jpeg)));
-                // Standard JPEG preview photometrics (6 = YCbCr, 2 = RGB,
-                // 1 = BlackIsZero, or null).
-                // Specifically excludes 32803 (CFA Bayer) and 34892
-                // (LinearRaw).
-                const is_jpeg_color = (photometric == null or
-                    photometric.? == @backingInt(Photometric.ycbcr) or
-                    photometric.? == @backingInt(Photometric.rgb) or
-                    photometric.? == @backingInt(Photometric.black_is_zero));
-                const is_bayer_color = (photometric != null and
-                    (photometric.? == @backingInt(Photometric.cfa) or
-                        photometric.? == @backingInt(Photometric.linear_raw)));
-                // Reject full-resolution primary raw sensor streams
-                // (NewSubfileType == 0)
-                const is_reduced_or_unspecified = (subfile_type == null or
-                    NewSubfileType.isReducedImage(subfile_type.?));
+            }
 
-                var is_not_jpeg = false;
-                var is_lossless_raw = false;
-
-                // In Canon CR2, IFD2 is uncompressed RGB and IFD3 is
-                // Bayer raw sensor stream
-                if (is_cr2_file and depth >= 2) is_not_jpeg = true;
-                if (is_cr2_raw_ifd) is_not_jpeg = true;
-                // Reject planar TIFFs (PlanarConfiguration == 2); JPEG
-                // strips are always chunky (1)
-                if (planar_config != null and planar_config.? == 2)
-                    is_not_jpeg = true;
-
-                // Validate SOI marker if strip payload header is
-                // accessible in source
-                if (s.getSlice(strip_off.?, 2)) |soi| {
-                    if (soi[0] != 0xFF or soi[1] != 0xD8) {
-                        is_not_jpeg = true;
-                    }
-                }
-
-                // Reject Lossless JPEG SOF3 (FF C3) raw Bayer sensor streams
-                const inspect_len = @min(@as(usize, strip_len.?), 1024);
-                if (s.getSlice(strip_off.?, inspect_len)) |p_hdr| {
-                    if (isLosslessJpeg(p_hdr)) {
-                        is_lossless_raw = true;
-                    }
-                } else if (s.getSlice(strip_off.?, 4)) |magic| {
-                    if (magic[0] == 0xFF and magic[1] == 0xD8 and
-                        magic[2] == 0xFF and magic[3] == 0xC3)
+            if (comptime collect_previews) {
+                if (!is_exif_sub_ifd) {
+                    if (j_off != null and j_len != null and
+                        j_off.? > 0 and j_len.? > 0)
                     {
-                        is_lossless_raw = true;
-                    }
-                }
-
-                if (is_jpeg_comp and is_jpeg_color and !is_bayer_color and
-                    is_reduced_or_unspecified and
-                    !is_not_jpeg and
-                    !is_lossless_raw)
-                {
-                    if (std.math.add(u32, strip_off.?, strip_len.?)) |_| {
-                        if (count.* < cands.len) {
-                            cands[count.*] = .{
-                                .off = strip_off.?,
-                                .len = strip_len.?,
-                            };
-                            count.* += 1;
+                        if (!is_cr2_file or depth < 2) {
+                            if (count.* < cands.len) {
+                                cands[count.*] = .{
+                                    .off = j_off.?,
+                                    .len = j_len.?,
+                                };
+                                count.* += 1;
+                            }
                         }
-                    } else |_| {}
+                    } else if (strip_off != null and strip_len != null and
+                        strip_off.? > 0 and strip_len.? > 0)
+                    {
+                        const is_jpeg_comp = (compression != null and
+                            (compression.? ==
+                                @backingInt(Compression.jpeg_old) or
+                                compression.? ==
+                                    @backingInt(Compression.jpeg)));
+                        const is_jpeg_color = (photometric == null or
+                            photometric.? == @backingInt(Photometric.ycbcr) or
+                            photometric.? == @backingInt(Photometric.rgb) or
+                            photometric.? ==
+                                @backingInt(Photometric.black_is_zero));
+                        const is_reduced_or_unspecified =
+                            (subfile_type == null or
+                                NewSubfileType.isReducedImage(subfile_type.?));
+
+                        var is_not_jpeg = is_cr2_raw or is_cr2_raw_ifd;
+                        var is_lossless_raw = false;
+                        if (planar_config != null and planar_config.? == 2) {
+                            is_not_jpeg = true;
+                        }
+                        if (s.getSlice(strip_off.?, 2)) |soi| {
+                            if (soi[0] != 0xFF or soi[1] != 0xD8) {
+                                is_not_jpeg = true;
+                            }
+                        }
+                        const inspect_len = @min(@as(usize, strip_len.?), 1024);
+                        if (s.getSlice(strip_off.?, inspect_len)) |p_hdr| {
+                            if (isLosslessJpeg(p_hdr)) is_lossless_raw = true;
+                        } else if (s.getSlice(strip_off.?, 4)) |magic| {
+                            if (magic[0] == 0xFF and magic[1] == 0xD8 and
+                                magic[2] == 0xFF and magic[3] == 0xC3)
+                            {
+                                is_lossless_raw = true;
+                            }
+                        }
+
+                        if (is_jpeg_comp and is_jpeg_color and !is_raw_cfa and
+                            is_reduced_or_unspecified and
+                            !is_not_jpeg and
+                            !is_lossless_raw)
+                        {
+                            const strip_end = std.math.add(
+                                u32,
+                                strip_off.?,
+                                strip_len.?,
+                            );
+                            if (strip_end) |_| {
+                                if (count.* < cands.len) {
+                                    cands[count.*] = .{
+                                        .off = strip_off.?,
+                                        .len = strip_len.?,
+                                    };
+                                    count.* += 1;
+                                }
+                            } else |_| {}
+                        }
+                    }
                 }
             }
 
@@ -1746,13 +1555,9 @@ fn extractTiffRawPreviewsFromSource(
         }
     }.run;
 
-    var sub_ifd_list: SubIfdList = .{};
-
     // 1. Follow IFD chain: IFD0 -> IFD1 -> IFD2 -> ...
     var cur_ifd_off: u32 = ifd0_off;
     var ifd_depth: usize = 0;
-    // Stack array avoids heap allocation; bounded by loop limit
-    // (ifd_depth < 8).
     var visited: [8]u32 = undefined;
     while (cur_ifd_off > 0 and ifd_depth < 8) : (ifd_depth += 1) {
         var is_cycle = false;
@@ -1765,77 +1570,125 @@ fn extractTiffRawPreviewsFromSource(
         if (is_cycle) break;
         visited[ifd_depth] = cur_ifd_off;
 
-        const next_ifd_off = parseIfdForJpegs(
+        cur_ifd_off = WalkIfd(
             src,
             cur_ifd_off,
             is_le,
+            &best_w,
+            &best_h,
+            &best_area,
+            if (ifd_depth == 0) &orientation else null,
+            if (ifd_depth == 0) &exif_sub_ifd_off else null,
+            if (ifd_depth == 0) &sub_ifd_list else null,
             &candidates,
             &cand_count,
-            if (ifd_depth == 0) &sub_ifd_list else null,
             is_cr2,
             ifd_depth,
+            false,
         );
-        cur_ifd_off = next_ifd_off;
     }
 
-    // 2. Parse SubIFDs discovered in IFD0
+    // 2. Parse ExifIFD discovered in IFD0 (dimensions only)
+    if (exif_sub_ifd_off) |sub_off| {
+        _ = WalkIfd(
+            src,
+            sub_off,
+            is_le,
+            &best_w,
+            &best_h,
+            &best_area,
+            null,
+            null,
+            null,
+            &candidates,
+            &cand_count,
+            is_cr2,
+            1,
+            true,
+        );
+    }
+
+    // 3. Parse SubIFDs discovered in IFD0
     for (sub_ifd_list.slice()) |s_off| {
-        _ = parseIfdForJpegs(
+        _ = WalkIfd(
             src,
             s_off,
             is_le,
+            &best_w,
+            &best_h,
+            &best_area,
+            null,
+            null,
+            null,
             &candidates,
             &cand_count,
-            null,
             is_cr2,
             1,
+            false,
         );
     }
 
-    if (cand_count == 0) return .{};
+    var res = RawHeaderProbe{
+        .sensor_dims = if (best_w != null and best_h != null) .{
+            .w = @floatFromInt(best_w.?),
+            .h = @floatFromInt(best_h.?),
+        } else null,
+        .orientation = orientation,
+    };
 
-    var best_preview_idx: usize = 0;
-    var best_thumb_idx: usize = 0;
-
-    for (candidates[0..cand_count], 0..) |c, idx| {
-        if (c.len > candidates[best_preview_idx].len) best_preview_idx = idx;
-        if (c.len < candidates[best_thumb_idx].len) best_thumb_idx = idx;
-    }
-
-    const prev_c = candidates[best_preview_idx];
-    const thumb_c = candidates[best_thumb_idx];
-
-    var best_med_idx: ?usize = null;
-    if (prev_c.len > thumb_c.len) {
-        for (candidates[0..cand_count], 0..) |c, idx| {
-            if (idx == best_preview_idx or idx == best_thumb_idx) continue;
-            if (c.len > thumb_c.len and
-                c.len < prev_c.len and
-                c.len <= 2 * 1024 * 1024)
-            {
-                if (best_med_idx) |m_idx| {
-                    if (c.len > candidates[m_idx].len) best_med_idx = idx;
-                } else {
-                    best_med_idx = idx;
+    if (comptime collect_previews) {
+        if (cand_count > 0) {
+            var best_preview_idx: usize = 0;
+            var best_thumb_idx: usize = 0;
+            for (candidates[0..cand_count], 0..) |c, idx| {
+                if (c.len > candidates[best_preview_idx].len) {
+                    best_preview_idx = idx;
+                }
+                if (c.len < candidates[best_thumb_idx].len) {
+                    best_thumb_idx = idx;
                 }
             }
+            const prev_c = candidates[best_preview_idx];
+            const thumb_c = candidates[best_thumb_idx];
+
+            var best_med_idx: ?usize = null;
+            if (prev_c.len > thumb_c.len) {
+                for (candidates[0..cand_count], 0..) |c, idx| {
+                    if (idx == best_preview_idx or idx == best_thumb_idx) {
+                        continue;
+                    }
+                    if (c.len > thumb_c.len and
+                        c.len < prev_c.len and
+                        c.len <= 2 * 1024 * 1024)
+                    {
+                        if (best_med_idx) |m_idx| {
+                            if (c.len > candidates[m_idx].len) {
+                                best_med_idx = idx;
+                            }
+                        } else {
+                            best_med_idx = idx;
+                        }
+                    }
+                }
+            }
+
+            res.preview = .{
+                .file_offset = tiff_start_off + @as(u64, prev_c.off),
+                .length = prev_c.len,
+            };
+            res.medium = if (best_med_idx) |m_idx| .{
+                .file_offset = tiff_start_off +
+                    @as(u64, candidates[m_idx].off),
+                .length = candidates[m_idx].len,
+            } else null;
+            res.thumbnail = if (thumb_c.len <= 512 * 1024) .{
+                .file_offset = tiff_start_off + @as(u64, thumb_c.off),
+                .length = thumb_c.len,
+            } else null;
         }
     }
 
-    return .{
-        .preview = .{
-            .file_offset = tiff_start_off + @as(u64, prev_c.off),
-            .length = prev_c.len,
-        },
-        .medium = if (best_med_idx) |m_idx| .{
-            .file_offset = tiff_start_off + @as(u64, candidates[m_idx].off),
-            .length = candidates[m_idx].len,
-        } else null,
-        .thumbnail = if (thumb_c.len <= 512 * 1024) .{
-            .file_offset = tiff_start_off + @as(u64, thumb_c.off),
-            .length = thumb_c.len,
-        } else null,
-    };
+    return res;
 }
 
 /// Reads the embedded preview JPEG byte offset and length from a
@@ -1968,6 +1821,23 @@ pub const RawHeaderProbe = struct {
     }
 };
 
+fn probeFujiPreviewSlice(
+    res: *RawHeaderProbe,
+    prev_loc: ThumbnailLocation,
+    p_slice: []const u8,
+) void {
+    res.orientation = parseExifOrientation(p_slice) orelse .normal;
+    if (extractJpegThumbnailLocation(p_slice)) |j_thumb| {
+        res.thumbnail = .{
+            .file_offset = prev_loc.file_offset +| j_thumb.file_offset,
+            .length = j_thumb.length,
+        };
+    }
+    if (res.sensor_dims == null) {
+        res.sensor_dims = readJpegDimensions(p_slice);
+    }
+}
+
 /// Probes an in-memory Camera RAW buffer (Fujifilm RAF or TIFF-based RAW)
 /// for preview locations, sensor dimensions, and orientation without
 /// performing full decompression.
@@ -1993,33 +1863,17 @@ pub fn probeRawBuffer(
                 else
                     null;
             if (maybe_p_slice) |p_slice| {
-                res.orientation = parseExifOrientation(p_slice) orelse .normal;
-                if (extractJpegThumbnailLocation(p_slice)) |j_thumb| {
-                    res.thumbnail = .{
-                        .file_offset = ploc.file_offset +| j_thumb.file_offset,
-                        .length = j_thumb.length,
-                    };
-                }
-                if (res.sensor_dims == null) {
-                    res.sensor_dims = readJpegDimensions(p_slice);
-                }
+                probeFujiPreviewSlice(&res, ploc, p_slice);
             }
         }
         return res;
     }
 
-    const raw_cands = extractTiffRawPreviews(raw_bytes);
-    var sensor_dims = parseExifDimensions(raw_bytes);
-    if (sensor_dims == null) {
-        sensor_dims = parseImageDimensions(raw_bytes, mime_type);
+    var res = probeTiffSource(TiffSource.init(raw_bytes), true);
+    if (res.sensor_dims == null) {
+        res.sensor_dims = parseImageDimensions(raw_bytes, mime_type);
     }
-    return .{
-        .preview = raw_cands.preview,
-        .medium = raw_cands.medium,
-        .thumbnail = raw_cands.thumbnail,
-        .sensor_dims = sensor_dims,
-        .orientation = parseExifOrientation(raw_bytes) orelse .normal,
-    };
+    return res;
 }
 
 fn probeFujiRafFileHeader(
@@ -2063,16 +1917,7 @@ fn probeFujiRafFileHeader(
         if (prev_loc.file_offset +| 4 * 1024 <= header_n) {
             const p_slice =
                 header_slice[@intCast(prev_loc.file_offset)..header_n];
-            res.orientation = parseExifOrientation(p_slice) orelse .normal;
-            if (extractJpegThumbnailLocation(p_slice)) |j_thumb| {
-                res.thumbnail = .{
-                    .file_offset = prev_loc.file_offset +| j_thumb.file_offset,
-                    .length = j_thumb.length,
-                };
-            }
-            if (res.sensor_dims == null) {
-                res.sensor_dims = readJpegDimensions(p_slice);
-            }
+            probeFujiPreviewSlice(&res, prev_loc, p_slice);
         } else {
             var p_hdr: [8 * 1024]u8 = undefined;
             var p_slices = [_][]u8{&p_hdr};
@@ -2082,18 +1927,7 @@ fn probeFujiRafFileHeader(
                 prev_loc.file_offset,
             ) catch 0;
             if (pn > 0) {
-                const p_slice = p_hdr[0..pn];
-                res.orientation = parseExifOrientation(p_slice) orelse .normal;
-                if (extractJpegThumbnailLocation(p_slice)) |j_thumb| {
-                    res.thumbnail = .{
-                        .file_offset = prev_loc.file_offset +|
-                            j_thumb.file_offset,
-                        .length = j_thumb.length,
-                    };
-                }
-                if (res.sensor_dims == null) {
-                    res.sensor_dims = readJpegDimensions(p_slice);
-                }
+                probeFujiPreviewSlice(&res, prev_loc, p_hdr[0..pn]);
             }
         }
     }
@@ -2121,20 +1955,11 @@ fn probeTiffRawFileHeader(
         header_slice,
         &tail_buf,
     );
-    const raw_cands = extractTiffRawPreviewsFromSource(tiff_source);
-    var sensor_dims = parseExifDimensionsFromSource(tiff_source);
-    if (sensor_dims == null) {
-        sensor_dims = parseImageDimensions(header_slice, mime_type);
+    var res = probeTiffSource(tiff_source, true);
+    if (res.sensor_dims == null) {
+        res.sensor_dims = parseImageDimensions(header_slice, mime_type);
     }
-    const orientation = parseExifOrientationFromSource(tiff_source) orelse
-        .normal;
-    return .{
-        .preview = raw_cands.preview,
-        .medium = raw_cands.medium,
-        .thumbnail = raw_cands.thumbnail,
-        .sensor_dims = sensor_dims,
-        .orientation = orientation,
-    };
+    return res;
 }
 
 /// Probes a Camera RAW file header via `io` and `file`, streaming tail
@@ -3210,13 +3035,13 @@ test "synthetic streaming tail IFD0 - dims, orient, preview extraction" {
     try std.testing.expectEqual(Orientation.rotate_90, orient.?);
 
     // Test Dimensions
-    const dims = parseExifDimensionsFromSource(source);
+    const dims = probeTiffSource(source, false).sensor_dims;
     try std.testing.expect(dims != null);
     try std.testing.expectEqual(@as(f32, 4000.0), dims.?.w);
     try std.testing.expectEqual(@as(f32, 3000.0), dims.?.h);
 
     // Test Preview Candidates
-    const cands = extractTiffRawPreviewsFromSource(source);
+    const cands = probeTiffSource(source, true);
     try std.testing.expect(cands.preview != null);
     try std.testing.expectEqual(@as(u64, 50000), cands.preview.?.file_offset);
     try std.testing.expectEqual(@as(u32, 12000), cands.preview.?.length);
@@ -3253,9 +3078,9 @@ test "synthetic circular IFD chain in tail terminates cleanly" {
     const source = TiffSource.initWithTail(&hdr, 1000, &tail);
 
     // Must terminate cycle without infinite looping or stack overflow
-    const dims = parseExifDimensionsFromSource(source);
+    const dims = probeTiffSource(source, false).sensor_dims;
     _ = dims;
-    const cands = extractTiffRawPreviewsFromSource(source);
+    const cands = probeTiffSource(source, true);
     _ = cands;
 }
 

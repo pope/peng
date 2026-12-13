@@ -16,6 +16,7 @@ const vfs = @import("vfs");
 
 const createTempPreviewFile = termgfx.createTempPreviewFile;
 const decompressCbzMediaEntry = vfs.decompressCbzMediaEntry;
+const header_probe_limit = probe.header_probe_limit;
 const KittyTransferKind = termgfx.KittyTransferKind;
 const KittyTransferResult = termgfx.KittyTransferResult;
 const loadCachedThumbnail = thumbcache_sdl.loadCachedThumbnail;
@@ -24,6 +25,7 @@ const MediaEntry = vfs.MediaEntry;
 const Orientation = probe.Orientation;
 const PositiveDimsU32 = geom.PositiveDimsU32;
 const PreviewRenderResult = termgfx.PreviewRenderResult;
+const readFileBytesWithHeader = probe.readFileBytesWithHeader;
 const readLocationBytes = probe.readLocationBytes;
 const readRangePositional = probe.readRangePositional;
 const scaleAndOrientSurface = thumbcache_sdl.scaleAndOrientSurface;
@@ -31,8 +33,6 @@ const scanCbzImageEntries = vfs.scanCbzImageEntries;
 const ThumbCacheConfig = thumbcache.ThumbCacheConfig;
 const ThumbDigest = thumbcache.ThumbDigest;
 const ThumbnailLocation = probe.ThumbnailLocation;
-
-const header_probe_limit: usize = 256 * 1024;
 
 /// Zero-cost non-canceling token for one-shot CLI preview rendering.
 pub const NoCancel = struct {
@@ -286,32 +286,20 @@ fn decodePreviewSourceSurface(
         }
     }
 
-    if (file_size > max_cbz_entry_bytes) return error.FileTooLarge;
-    const file_usize = std.math.cast(usize, file_size) orelse
-        return error.FileTooLarge;
-    var full_allocated: ?[]u8 = null;
-    defer if (full_allocated) |b| allocator.free(b);
-
-    const bytes_to_decode: []const u8 = if (file_usize <= header_n)
-        header_slice[0..file_usize]
-    else blk: {
-        const buf = try allocator.alloc(u8, file_usize);
-        full_allocated = buf;
-        @memcpy(buf[0..header_n], header_slice);
-        const rem_n = try readRangePositional(
-            file,
-            io,
-            cancel,
-            buf[header_n..],
-            header_n,
-        );
-        if (header_n + rem_n != file_usize) return error.UnexpectedEof;
-        break :blk buf;
-    };
+    var full_bytes = try readFileBytesWithHeader(
+        allocator,
+        file,
+        io,
+        cancel,
+        header_slice,
+        file_size,
+        max_cbz_entry_bytes,
+    );
+    defer full_bytes.deinit(allocator);
 
     if (cancel.isCanceled()) return error.Canceled;
     const surf = sdl.Surface.loadConstMemScaledOpt(
-        bytes_to_decode,
+        full_bytes.bytes,
         raw_max.w,
         raw_max.h,
     ) orelse return error.DecodeFailed;

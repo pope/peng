@@ -18,9 +18,11 @@ const probe = @import("probe");
 const std = @import("std");
 const vfs = @import("vfs");
 
+const header_probe_limit = probe.header_probe_limit;
 const isImageFile = vfs.isImageFile;
 const Orientation = probe.Orientation;
 const PositiveDimsU32 = geom.PositiveDimsU32;
+const readFileBytesWithHeader = probe.readFileBytesWithHeader;
 const readLocationBytes = probe.readLocationBytes;
 const readRangePositional = probe.readRangePositional;
 const resolveEntryKind = vfs.resolveEntryKind;
@@ -28,7 +30,6 @@ const resolveEntryKind = vfs.resolveEntryKind;
 const png_signature = "\x89PNG\r\n\x1a\n";
 const ihdr_end_offset: usize = 33; // 8-byte signature + 25-byte IHDR chunk
 const max_cached_png_bytes: usize = 2 * 1024 * 1024;
-const precache_header_limit: usize = 256 * 1024;
 const max_precache_file_bytes: u64 = 256 * 1024 * 1024;
 const max_uri_bytes: usize = std.Io.Dir.max_path_bytes * 3 + 16;
 
@@ -1071,7 +1072,7 @@ pub fn precacheFileThumbnail(
     defer file.close(io);
 
     const header_target: usize =
-        @intCast(@min(file_size, precache_header_limit));
+        @intCast(@min(file_size, header_probe_limit));
     const header_buf = allocator.alloc(u8, header_target) catch return .failed;
     defer allocator.free(header_buf);
     const header_n = readRangePositional(
@@ -1176,38 +1177,26 @@ pub fn precacheFileThumbnail(
         return .skipped;
     }
 
-    if (file_size > max_precache_file_bytes) return .skipped;
-    const file_usize = std.math.cast(usize, file_size) orelse return .failed;
-    var full_allocated: ?[]u8 = null;
-    defer if (full_allocated) |b| allocator.free(b);
-
-    const bytes_to_decode: []const u8 = if (file_usize <= header_n)
-        header_slice[0..file_usize]
-    else blk: {
-        const buf = allocator.alloc(u8, file_usize) catch return .failed;
-        full_allocated = buf;
-        @memcpy(buf[0..header_n], header_slice);
-        const rem_n = readRangePositional(
-            file,
-            io,
-            cancel,
-            buf[header_n..],
-            header_n,
-        ) catch |err| {
-            if (err == error.Canceled or cancel.isCanceled()) {
-                return .canceled;
-            }
-            return .failed;
-        };
-        if (header_n + rem_n != file_usize) return .failed;
-        break :blk buf;
+    var full_bytes = readFileBytesWithHeader(
+        allocator,
+        file,
+        io,
+        cancel,
+        header_slice,
+        file_size,
+        max_precache_file_bytes,
+    ) catch |err| {
+        if (err == error.FileTooLarge) return .skipped;
+        if (err == error.Canceled or cancel.isCanceled()) return .canceled;
+        return .failed;
     };
+    defer full_bytes.deinit(allocator);
 
     if (cancel.isCanceled()) return .canceled;
 
     const encoded = encode_fn(
         allocator,
-        bytes_to_decode,
+        full_bytes.bytes,
         cfg.write_tier,
         orientation,
     ) orelse return .failed;
