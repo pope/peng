@@ -11,19 +11,21 @@ description: >-
 
 ## 1. Data-Oriented Animation Engine (`src/state/animation_state.zig`)
 
-Store all channel parameters in flat parallel static arrays (`MAX_CHANNELS = 32`,
+Store all channel parameters in flat parallel static arrays sized to
+`CHANNEL_COUNT` (`@typeInfo(AnimationChannel).@"enum".field_names.len`, 6
+channels, guarded by `comptime { std.debug.assert(CHANNEL_COUNT <= 32); }`,
 zero heap allocations):
 
 ```zig
 pub const AnimationState = struct {
-    values: [MAX_CHANNELS]f32 = initValues(),
-    start_vals: [MAX_CHANNELS]f32 = initValues(),
-    target_vals: [MAX_CHANNELS]f32 = initValues(),
-    elapsed_ms: [MAX_CHANNELS]f32 = @splat(0.0),
-    durations_ms: [MAX_CHANNELS]f32 = @splat(0.0),
-    easings: [MAX_CHANNELS]EasingType = @splat(.linear),
-    velocities: [MAX_CHANNELS]f32 = @splat(0.0),
-    spring_omegas: [MAX_CHANNELS]f32 = @splat(0.0),
+    values: [CHANNEL_COUNT]f32 = initValues(),
+    start_vals: [CHANNEL_COUNT]f32 = initValues(),
+    target_vals: [CHANNEL_COUNT]f32 = initValues(),
+    elapsed_ms: [CHANNEL_COUNT]f32 = @splat(0.0),
+    durations_ms: [CHANNEL_COUNT]f32 = @splat(0.0),
+    easings: [CHANNEL_COUNT]EasingType = @splat(.linear),
+    velocities: [CHANNEL_COUNT]f32 = @splat(0.0),
+    spring_omegas: [CHANNEL_COUNT]f32 = @splat(0.0),
     active_mask: u32 = 0,
     spring_mask: u32 = 0,
 };
@@ -32,8 +34,9 @@ pub const AnimationState = struct {
 - **Bitmask Active Tracking**: `active_mask != 0` (`hasActiveAnimations()`) gives
   $O(1)$ branchless busy checks for `AppState.computeFrameWaitStrategy` alongside
   `pan_controller.isBusy()` and `zoom_controller.isBusy()`.
-- **Static Descriptors**: `CHANNEL_DESCRIPTORS` maps each `AnimationChannel` to
-  default open/close durations, easings, and resting values.
+- **Channel Defaults & Timing Constants**: `defaultChannelValue(channel)`
+  provides each `AnimationChannel`'s resting value, paired with named
+  `DURATION_*` and `SPRING_OMEGA_*` constants.
 
 ______________________________________________________________________
 

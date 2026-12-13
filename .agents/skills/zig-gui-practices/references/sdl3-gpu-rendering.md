@@ -1,6 +1,6 @@
 # SDL3 GPU Rendering & SIMD Vector Reference
 
-## 1. Tight Ink-Box `R8_UNORM` Glyph Atlas & Instanced SDF Quads (`src/gpu/text_cache.zig`, `src/gpu/pass.zig`)
+## 1. Tight Ink-Box `R8_UNORM` Glyph Atlas & Instanced SDF Quads (`src/gpu/text_cache.zig`, `src/gpu/glyph_upload.zig`)
 
 - **Single-Channel `1024x1024` `R8_UNORM` Atlas & Batched `glyph_staging`**:
   - `ensureUiAtlasTexture` lazily allocates a single `1024x1024` `R8_UNORM` GPU texture (`TextCache.atlas_texture`) and uploads a `4x4` opaque coverage (`255`) block at `(0, 0)` for coverage-modulated draws (`glyph.frag.glsl`).
@@ -9,7 +9,7 @@
   - `executeFrame` opens the shared `CopyPass` (`cmd_buf.beginCopyPass()`) and calls `text_cache.beginFrameGlyphUploads()` *before* invoking `buildRenderPacket` with `PacketBuildContext.copy_pass`.
   - Glyphs are indexed by `GlyphCacheKey{ .font_id, .font_size, .codepoint }` and rasterized to tight ink bounds via `TTF_RenderGlyph_Blended`; `getOrRasterizeGlyph` sub-allocates from `TextCache.glyph_staging` (`acquireGlyphUpload`), writes directly to the mapped transfer buffer, and records `build_ctx.copy_pass.uploadToTexture(...)` immediately into that open `CopyPass`.
   - Each glyph upload is padded by a 1px `0` coverage gutter on all four sides (`alloc_w = ink_w + 2`, `alloc_h = ink_h + 2`) inside `ShelfPacker` to prevent bilinear edge bleed or uninitialized VRAM sampling.
-  - Whitespace and zero-ink glyphs (`metrics.maxx <= metrics.minx or metrics.maxy <= metrics.miny`) cache `.has_pixels = false` with their horizontal `advance`, advancing the cursor without consuming atlas space or emitting vertices.
+  - Whitespace and zero-ink glyphs (`metrics.maxx <= metrics.minx or metrics.maxy <= metrics.miny`) cache `.bitmap = null` with their horizontal `advance`, advancing the cursor without consuming atlas space or emitting vertices.
 
 ______________________________________________________________________
 
@@ -20,7 +20,7 @@ ______________________________________________________________________
   - `TextCache` maintains a flat `pages: [max_font_size_pages]FontSizePage` table (keyed by `(font_id, font_size)`) storing `line_height` and a direct-indexed `ascii: [128]GlyphCacheValue` array, falling back to `glyphs` (`AutoHashMapUnmanaged`) only for non-ASCII codepoints (`cp >= 128`).
   - Both `appendSingleTextRun` (`src/ui/renderer.zig`) and `FontMeasurer.measure` / `FontMeasurer.measurePrefix` (`src/gpu/text_cache.zig`) consult `FontSizePage.ascii[byte]` first, performing **zero C-FFI calls** and **zero hash map lookups** for warm ASCII text while guaranteeing exact width parity between layout and rendering.
 - **Lazy Embedded Pan-Unicode/CJK Fallback Font (`src/sdl/font.zig`, `src/gpu/graphics.zig`, `src/gpu/text_cache.zig`)**:
-  - `initGpuResources` loads only `Roboto-Regular.ttf` (`fonts[0].ptr`) to keep startup fast; embedded GNU `unifont_jp.otf` (`src/gpu/text_cache.zig`) is attached lazily via `RenderResources.ensureFallbackFont` (`Font.addFallback` / `TTF_AddFallbackFont`) on the first non-ASCII glyph request (`codepoint >= 0x80` in `src/gpu/pass.zig`).
+  - `initGpuResources` loads only `Roboto-Regular.ttf` (`fonts[0].ptr`) to keep startup fast; embedded GNU `unifont_jp.otf` (`src/gpu/text_cache.zig`) is attached lazily via `RenderResources.ensureFallbackFont` (`Font.addFallback` / `TTF_AddFallbackFont`) on the first non-ASCII glyph request (`codepoint >= 0x80` in `src/gpu/glyph_upload.zig`).
   - Because `TTF_SetFontSize` and `TTF_CloseFont` in `SDL3_ttf` do not automatically resize or free attached fallback handles, `sdl.Font.setFontSize` and `sdl.Font.close` MUST propagate point-size updates and teardown to `fallback_ptr` alongside `ptr`.
 
 ______________________________________________________________________
@@ -28,7 +28,7 @@ ______________________________________________________________________
 ## 3. GPU Compute RGB24/BGR24 Unpack Pipeline (`unpack_rgb.comp.glsl`)
 
 - **Zero CPU 24-to-32-Bit Expansion in GPU Mode**:
-  When `decodeWorker` decodes a 24-bit `rgb24` or `bgr24` surface while a GPU device is present (`gpu_mode`), it retains the 3-byte-per-pixel surface in RAM rather than expanding it to 4-byte RGBA32 on the CPU.
+  When `decodeWorker` decodes a 24-bit `rgb24` or `bgr24` surface while a GPU device is present (`has_gpu_device`), it retains the 3-byte-per-pixel surface in RAM rather than expanding it to 4-byte RGBA32 on the CPU.
 - **2-Phase Async Staging & Compute Dispatch (`src/gpu/upload.zig`, `src/app/systems/asset_upload.zig`)**:
   1. For full-image uploads, the main thread maps a reusable `UploadStagingBuffer` (`AppState.upload_staging`) via `beginAsyncUpload` (`AsyncGpuUploadSlot`) and dispatches `StagedTransferJob.executeStagingCopy` on `stageCopyWorker` (`upload_group`) to perform the multi-megabyte row `memcpy` (and `sdl.Surface` teardown when not queued for thumbnail writing) off the render thread, waking the main loop on completion.
   2. `finishAsyncUpload` unmaps the transfer buffer on the main thread, submits the GPU copy (and for 24-bit `rgb24`/`bgr24`, uploads packed bytes to the shared storage buffer with `cycle = true` and dispatches `unpack_rgb.comp.glsl` at `local_size_x = 64`, swapping R/B if `ubo.is_bgr != 0` and writing `vec4(r, g, b, 1.0)` into the `rgba8` texture).
@@ -74,9 +74,9 @@ ______________________________________________________________________
   - In SDL3's Vulkan backend (`SDL_gpu_vulkan.c`), `SDL_ReleaseGPUTexture`, `SDL_ReleaseGPUBuffer`, and `SDL_ReleaseGPUTransferBuffer` only append handles to internal deferred queues (`texturesToDestroy`, `buffersToDestroy`, `transferBuffersToDestroy`).
   - Calling `SDL_WaitForGPUIdle` runs `VULKAN_INTERNAL_PerformPendingDestroys`, which destroys the `VkImage`/`VkBuffer` objects and marks newly emptied `VkDeviceMemory` slabs via `renderer->hasEmptyAllocations = true`, **but does not call `VULKAN_INTERNAL_DeallocateMemory` (`vkFreeMemory`)**. SDL3 only invokes `VULKAN_INTERNAL_DeallocateMemory` inside `SDL_SubmitGPUCommandBuffer` (`VULKAN_Submit`) before processing new pending destroys.
   - Therefore, when transitioning to `.hidden` in resident `--server` mode (`RenderResources.releaseTransientResources` + `Device.reclaimMemory()`), execute the 3-step flush sequence:
-    1. `waitForIdle()` — drains in-flight work and runs `PerformPendingDestroys` so emptied `VkDeviceMemory` blocks set `hasEmptyAllocations`.
+    1. `SDL_WaitForGPUIdle` — drains in-flight work and runs `PerformPendingDestroys` so emptied `VkDeviceMemory` blocks set `hasEmptyAllocations`.
     2. `acquireCommandBuffer()` -> `submit()` — triggers `VULKAN_INTERNAL_DeallocateMemory` (`vkFreeMemory`) on all empty device-local VRAM and host-visible GTT slabs.
-    3. `waitForIdle()` — retires the empty command buffer so no fences remain pending while hidden.
+    3. `SDL_WaitForGPUIdle` — retires the empty command buffer so no fences remain pending while hidden.
 
 ______________________________________________________________________
 

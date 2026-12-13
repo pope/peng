@@ -43,9 +43,9 @@ description: SDL3 C-ABI encapsulation, hot-reload extern boundaries, IPC JSON co
     `pub fn`.
   - In `src/ui/`, only top-level renderers (`renderFrame`, `renderPalette`,
     `renderEditPanel`, `renderStatsOverlay`, `buildRenderPacket`,
-    `hasBlurredSurface`), `computeDrawDims`, `edit_panel` helpers
-    (`formatValue`, `formatBrightness`, `formatContrast`, `renderSlider`), and
-    `text_utils`/`theme` APIs are `pub fn`.
+    `hasBlurredSurface`), `edit_panel.renderSlider`, `widgets` helpers
+    (`renderPillBadge`, `renderPillBadgeRight`, `renderFrostedSurface`),
+    `hash.computeDrawListHash`, and `text_utils`/`theme` APIs are `pub fn`.
   - In executable roots (`*main.zig`), only `pub fn main` is public. Never mark
     declarations `pub` solely for same-file `test` blocks.
 

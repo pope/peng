@@ -390,7 +390,7 @@ ______________________________________________________________________
 
 Peng is structured around a reactive, unidirectional **game-engine frame
 pipeline** (`src/viewer.zig`, `src/app/systems/root.zig`) backed by an acyclic
-19-package Zig module graph (`build.zig`):
+20-package Zig module graph (`build.zig`):
 
 ```text
 Phase 1: Ingest          Phase 2a: Reduce Intents      Phase 2b: Sync Hardware & Workers    Phase 3: Render Snapshot
@@ -429,7 +429,7 @@ Phase 1: Ingest          Phase 2a: Reduce Intents      Phase 2b: Sync Hardware &
   launches initial file/directory workers *before* window and Vulkan pipeline
   creation to hide cold-start latency, while `computeFrameWaitStrategy` ticks at
   display refresh rate during active animations/glides and drops to blocking
-  `waitEvent` (`0%` CPU) once settled (including after the 5s `32 MiB` staging
+  `waitEvent` (`0%` CPU) once settled (including after the 30s `96 MiB` staging
   buffer idle decay).
 
 ______________________________________________________________________

@@ -141,40 +141,35 @@ ______________________________________________________________________
   During the immediate-mode `RectCut` layout pass (`renderFrame`,
   `renderEditPanel`, `renderPalette`, `renderStatsOverlay`), record widget
   `FRect` bounds into `InteractionState` (`setSliderRects`, `setEditPanelRects`,
-  `setPaletteModalRect`, `recordPaletteItem`, `setInfoPanelRects`,
-  `setStatsPanelRects`), and query them on `InteractionState` in
-  `src/state/interaction.zig` (`hitTestEditPanel`, `hitTestPaletteClick`,
-  `isHovered`):
+  `setPaletteModalRect`, `recordPaletteItem`, `setFloatingPanelRects`), and
+  query them on `InteractionState` in `src/state/interaction.zig`
+  (`hitTestEditPanel`, `hitTestPaletteClick`, `isHovered`):
 
   ```zig
-  // src/state/interaction.zig: hit-test against recorded edit panel ?FRects
+  // src/state/interaction.zig: hit-test against recorded edit panel rects
   pub fn hitTestEditPanel(self: *const InteractionState) ?EditPanelHit {
       if (!self.has_layout) return null;
-      if (self.edit_close_btn) |btn| {
-          if (btn.contains(self.pointer)) return .close;
-      }
-      if (self.edit_reset_btn) |btn| {
-          if (btn.contains(self.pointer)) return .reset_all;
-      }
-      if (self.edit_compare_btn) |btn| {
-          if (btn.contains(self.pointer)) return .toggle_compare;
-      }
+      const pt = self.pointer orelse return null;
+      const edit = self.edit_panel orelse return null;
+
+      if (edit.close_btn.contains(pt)) return .close;
+      if (edit.reset_btn.contains(pt)) return .reset_all;
+      if (edit.compare_btn.contains(pt)) return .toggle_compare;
+
       inline for (std.enums.values(EditParam)) |param| {
           const idx = @backingInt(param);
-          if (self.slider_resets[idx]) |rbtn| {
-              if (rbtn.contains(self.pointer)) return .{ .reset_param = param };
-          }
-          const track_opt = self.slider_tracks[idx];
-          const knob_opt = self.slider_knobs[idx];
-          const over_track = if (track_opt) |t| t.contains(self.pointer) else false;
-          const over_knob = if (knob_opt) |k| k.contains(self.pointer) else false;
-          if (over_track or over_knob) {
-              if (track_opt) |t| {
-                  return .{ .slider = .{
-                      .param = param,
-                      .track_x = t.x,
-                      .track_w = t.w,
-                  } };
+          if (self.sliders[idx]) |slider| {
+              if (slider.reset_btn.contains(pt)) {
+                  return .{ .reset_param = param };
+              }
+              if (slider.track.contains(pt) or slider.knob.contains(pt)) {
+                  return .{
+                      .slider = .{
+                          .param = param,
+                          .track_x = slider.track.x,
+                          .track_w = slider.track.w,
+                      },
+                  };
               }
           }
       }

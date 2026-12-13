@@ -210,7 +210,7 @@ ______________________________________________________________________
     - In resident `--server` mode, closing the window (`hideWindow()`)
       transitions `display` to `.hidden`, unloads the active image cache
       (`clearCache`), resets `directory_arena` and `PaletteState.dir_arena` (via
-      `shrinkToWarmCapacity`), cancels any pending `screenshot_mode`, and
+      `shrinkToWarmCapacity`), cancels any pending `screenshot`, and
       sleeps via `.wait_indefinite` in `computeFrameWaitStrategy` while keeping
       the warm GPU device, compiled pipelines, and `path_classifications`
       resident in memory. While `.hidden`, `sysExecuteIpcCommands` rejects
@@ -356,7 +356,7 @@ ______________________________________________________________________
 
 - **Pattern 13 — Overlapped I/O, Decode & Graphics Device Startup**:
   - Rather than initializing SDL, window, GPU device, and shaders serially before touching any media, peng overlaps CPU disk I/O and image decode with graphics setup:
-    1. **Core SDL Subsystem Init (`gpu.graphics.initSdlCore` in `src/gpu/graphics.zig`)**: Initializes `SDL_INIT_VIDEO | SDL_INIT_EVENTS` (required by background workers for surface operations and thread wakeup via `context.wakeUpMainThread`) and consolidates `TTF_Init` upfront prior to state construction.
+    1. **Core SDL Subsystem Init (`gpu.graphics.initSdlCore` in `src/gpu/graphics.zig`)**: Initializes `SDL_INIT_VIDEO | SDL_INIT_EVENTS` (required by background workers for surface operations and thread wakeup via `workers.wakeMainThread`) and consolidates `TTF_Init` upfront prior to state construction.
     2. **Pinned In-Place State & Early Media Ingestion
        (`AppGraphicsAndState.init` -> `state.openPath` / `readPipedStdin`)**:
        `AppGraphicsAndState.init(self: *AppGraphicsAndState, ...)` initializes
@@ -369,5 +369,5 @@ ______________________________________________________________________
        When opening a directory or CBZ, spawns `pathScanWorker`. When piped from
        stdin, spawns `stdinWorker`.
     3. **Software-First Window Presentation & Async GPU Init (`GraphicsBackend` in `src/main.zig`, `sdl.SoftwarePresenter` in `src/sdl/window.zig`)**: For interactive windowed launches (not `--headless`, `--test-mode`, or hidden `--server`), the main thread creates the window via `createWindowOnly`, initializes a zero-3D `sdl.SoftwarePresenter` (double-buffered `wl_shm` via `src/sdl/wayland_shm.zig` on Wayland, or `SDL_WindowSurface` with `SDL_FRAMEBUFFER_ACCELERATION=0` on X11/Windows/macOS), and spawns `AsyncGpuInit` on a background thread to run `SDL_CreateGPUDevice` (with `PREFERLOWPOWER`). The main loop immediately enters `renderSoftwareFrame` (`src/viewer.zig`), displaying the decoded slot-0 image or thumbnail using matching `computeDrawDims` / `scaleRgba32Smooth` / `scaleUvRectRgba32` geometry. Once `AsyncGpuInit` completes and wakes the loop via `sdl.events.pushUserEvent()`, `tryCompleteAsyncGpuInit` tears down `SoftwarePresenter`, claims the window for GPU, runs `initGpuResources` (which lazily defers `unifont_jp.otf`, `image_pipeline`, and `unpack_compute_pipeline`), and transitions `GraphicsBackend` from `.software_boot` to `.gpu_ready`.
-    4. **GPU Intent (`gpu_enabled`) & Deferred Binding**: Initializes `state.gpu_enabled = true` so early decode workers know a GPU device will be present (avoiding redundant CPU format conversions and preserving raw surfaces for GPU compute unpack), while keeping `state.gpu_device = null` until GPU handoff or synchronous init succeeds. If an intermediate setup step fails, `state.deinit()` cleans up worker threads and CPU caches without accessing unowned or destroyed GPU handles (use-after-free).
+    4. **GPU Intent (`GpuState.deferred`) & Deferred Binding**: Initializes `state.gpu_state = .deferred` (`isEnabled() == true`) so early decode workers know a GPU device will be present (avoiding redundant CPU format conversions and preserving raw surfaces for GPU compute unpack), while keeping `state.gpu_state.device() == null` until GPU handoff or synchronous init transitions it to `.ready`. If an intermediate setup step fails, `state.deinit()` cleans up worker threads and CPU caches without accessing unowned or destroyed GPU handles (use-after-free).
     5. **Latency-Hiding First Frame**: On interactive windowed launches, the first frame presents via `sdl.SoftwarePresenter` as soon as slot-0 decodes (~11.5 ms on Wayland), then upgrades seamlessly to Vulkan/Metal (~95 ms) with `pushUserEvent()` ensuring immediate GPU Frame 0 presentation even on text-only/empty views. On synchronous GPU paths (`--headless`, `--test-mode`, hidden `--server`), `runMainLoop` drains `workers.event_queue` on Frame 1 and renders immediately once GPU init finishes.

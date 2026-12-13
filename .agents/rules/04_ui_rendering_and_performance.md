@@ -101,7 +101,7 @@ description: 2-pass RenderPacket & Dual Kawase blur, GlyphCacheKey atlas, HiDPI/
 - **Dimension Stability**: Exclude raw Bayer CFA/LinearRaw streams from RAW
   probes; keep `full_dims = null` when unknown (never substitute thumbnail dims);
   enforce monotonic area updates (`cand_area > cur_area`); guard `.shrink -> .full`
-  with `only_has_thumb`; sort lists via `std.ascii.lessThanIgnoreCase`.
+  with `thumb_only_loading`; sort lists via `std.ascii.lessThanIgnoreCase`.
 - **Shader & `--test-mode` Invariants (`src/gpu/shaders/image.frag.glsl`)**:
   - Bypass sRGB \<-> linear math via uniform `if (ubo.has_adjustments != 0)` when
     `ImageEdits.hasEdits()` is false; clamp `max(..., 0.0)` before `pow(c, 2.4)`;

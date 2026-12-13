@@ -49,9 +49,9 @@ description: Memory arenas, errdefer lifecycles, --server reclamation, tagged un
   - Every resource-owning struct provides `deinit`. `AppGraphicsAndState.init`
     (`src/main.zig`) initializes `initSdlCore` first, constructs `self.state`
     in-place at its pinned stack address (never copy `AppState` after spawning
-    workers holding interior pointers), and keeps `gpu_device = null` /
-    `display = .headless` (with `gpu_enabled = true`) until all GPU pipelines
-    succeed. `deinit` tears down in reverse order (CLI args -> `exiting = true`
+    workers holding interior pointers), and keeps `gpu_state = .deferred` /
+    `display = .headless` until all GPU pipelines succeed. `deinit` tears down
+    in reverse order (CLI args -> `exiting = true`
     -> IPC server -> workers & `AppState` -> `RenderResources` -> GPU/window ->
     `quitSdlCore`).
   - On `--server` `hideWindow`, release transient textures/buffers/arenas, flush
@@ -113,5 +113,5 @@ description: Memory arenas, errdefer lifecycles, --server reclamation, tagged un
   boolean/error returns; log context + `sdl.getError()` via `std.log.err`/`warn`.
 - Pass strongly typed `*Args` structs to workers (never `?*anyopaque`). On
   uncanceled worker I/O or decode failure: log error, push failure event
-  (`.decode_failed`) to `workers.event_queue`, call `context.wakeUpMainThread()`,
+  (`.decode_failed`) to `workers.event_queue`, call `workers.wakeMainThread()`,
   and `return` immediately.

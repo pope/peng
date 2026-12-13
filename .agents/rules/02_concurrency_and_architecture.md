@@ -8,9 +8,9 @@ description: AppState/ViewerState/UiViewModel split, 3-phase frame pipeline, App
 
 ## 1. State & View Model Split
 
-- **`AppState` (`src/app/state.zig`)**: Owns hardware (`display`, `gpu_device`,
-  `gpu_enabled`, `unpack_compute_pipeline`, `upload_staging`, plus 2-phase async
-  upload fields `pending_gpu_upload: AsyncGpuUploadSlot`, `upload_stage_done`,
+- **`AppState` (`src/app/state.zig`)**: Owns hardware (`display`,
+  `gpu_state: GpuState`, `upload_staging`, plus 2-phase async upload fields
+  `pending_gpu_upload: AsyncGpuUploadSlot`, `upload_stage_done`,
   `upload_stage_result`, `upload_group`), `allocator`, `io`, `cache: ImageCache`,
   `workers: WorkerManager`, `frame_metrics: FrameMetrics`, IPC queues/streams,
   `pending_intents`, `event_batch`, and embeds `viewer: ViewerState`.
@@ -111,14 +111,14 @@ description: AppState/ViewerState/UiViewModel split, 3-phase frame pipeline, App
     `std.Thread.spawn` threads excluded from `active_threads`.
   - Call `workers.drainAndQuiesce(io)` **ONLY** in `AppState.deinit`.
   - In worker `defer` blocks, `fetchSub` `active_threads` *before*
-    `wakeUpMainThread()`. Check `err == error.Canceled or cancel.isCanceled()`
+    `workers.wakeMainThread()`. Check `err == error.Canceled or cancel.isCanceled()`
     before `catch` fallbacks, before intermediate events, and after C decoders.
 - **Worker Isolation & 3-Tier Epoch Cancellation**:
   - Workers MUST NOT import/accept `*AppState` or `*ViewerState`. Wrap results in
     `SlotBound(T)` or `Generational(T)` (`src/app/workers/events.zig`) and check
     `args.cancelToken()` across `exiting`, `cache.generation`, and per-slot
     `job_epochs`. Spawn all slot decodes via `AppState.spawnSlotDecode`
-    (`cache.allocJob()`, `has_gpu_device = (gpu_device != null) or gpu_enabled`).
+    (`cache.allocJob()`, `has_gpu_device = self.gpu_state.isEnabled()`).
 - **Async Stage-1 Probing (`DecodeMode`) & Priority Gating (`DecodePriority`)**:
   - Keep 100% of file header/dimension/EXIF orientation probing off the render
     thread (`reset_rotation` reads `entry.metadata.orientation`): `decodeWorker`

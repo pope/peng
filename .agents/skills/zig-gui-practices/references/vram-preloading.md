@@ -103,14 +103,14 @@ Camera RAW files (`.arw`, `.raf`, `.cr2`, `.nef`, `.dng`, `.orf`, `.rw2`, `.pef`
      when true full dimensions are unknown; never substitute `t_surf.w()` / `t_surf.h()`.
    - **Monotonic Area Updates (`applyProbedMetadata`, `updateFullDims`)**: Event
      handlers only update `metadata.full_dims` when `cand_area > cur_area`.
-   - **Pair Promotion Guards**: When `args.pair_target != .adaptive`, skip
-     embedded EXIF thumbnail extraction in `decodeStandardRasterFile`; in
-     `events.zig`, ignore `.thumb_decoded` when
+   - **Pair Promotion Guards**: When `args.pair_target != .adaptive`,
+     `args.shouldTryThumb()` skips embedded EXIF thumbnail extraction in
+     `decodeWorker`; in `events.zig`, ignore `.thumb_decoded` when
      `entry.resident.asset.isLoaded()` (`.loaded_gpu`, `.loaded_cpu`, or
      `.promoting_gpu`), and in `asset_upload.zig` gate `checkLoadedGpuCrossfade`
      on `!was_loaded_gpu` so promoting a pair never flashes a blurry thumbnail
      over a sharp preview.
-   - **Small-Image Fitting Guard (`only_has_thumb`)**: In `computeDrawDims`, only
+   - **Small-Image Fitting Guard (`thumb_only_loading`)**: In `computeDrawDims`, only
      promote `.shrink` to `.full` during background decode when
      `entry.metadata.full_dims == null`,
      `entry.metadata.raw_metadata.getSensorDims() == null`, and
@@ -248,9 +248,9 @@ ______________________________________________________________________
      epoch instantly cancels only that specific worker on eviction or stream
      switch.
 - **`CancellationToken` & `SlotBound` Injection**:
-  `DecodeArgs` in `src/app/workers/decode.zig` bundles the slot's
+  `DecodeArgs` in `src/app/workers/decode_payload.zig` bundles the slot's
   `ImageCacheKey` (stable `id: MediaId` and assigned `generation`),
-  `MediaEntry`, `current_generation`, `job_id`, `job_epoch`, and
+  `MediaEntry`, `current_generation`, `job_epoch`, and
   `current_job_epoch`, exposing `cancelToken()` (`context.CancellationToken`):
   ```zig
   pub const DecodeArgs = struct {
@@ -258,7 +258,6 @@ ______________________________________________________________________
       allocator: std.mem.Allocator,
       io: std.Io,
       key: ImageCacheKey,
-      job_id: u8 = 0,
       job_epoch: u32 = 0,
       current_job_epoch: ?*const std.atomic.Value(u32) = null,
       entry: MediaEntry,
