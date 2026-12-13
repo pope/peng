@@ -107,17 +107,17 @@ pub fn sysProcessUiInteractions(
 
     // Floating Overlays Close Buttons
     if (self.viewer.ui.overlays.info_panel.visible and
-        self.viewer.ui.interaction.isPointerOverInfoCloseBtn())
+        self.viewer.ui.interaction.isPointerOverFloatingCloseBtn(.info))
     {
         try self.pushIntent(.{ .set_info = false });
     }
     if (self.viewer.ui.overlays.stats_panel.visible and
-        self.viewer.ui.interaction.isPointerOverStatsCloseBtn())
+        self.viewer.ui.interaction.isPointerOverFloatingCloseBtn(.stats))
     {
         try self.pushIntent(.{ .set_stats = false });
     }
     if (self.viewer.ui.overlays.atlas_panel.visible and
-        self.viewer.ui.interaction.isPointerOverAtlasCloseBtn())
+        self.viewer.ui.interaction.isPointerOverFloatingCloseBtn(.atlas))
     {
         try self.pushIntent(.{ .set_atlas = false });
     }

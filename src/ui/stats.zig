@@ -437,7 +437,10 @@ fn renderInfoOverlay(
         .width = .all(1),
         .corner_radius = .all(10),
     });
-    interaction.setInfoPanelRects(card_rect, close_rect);
+    interaction.setFloatingPanelRects(.info, .{
+        .card = card_rect,
+        .close_btn = close_rect,
+    });
 }
 
 fn renderAtlasOverlay(
@@ -568,7 +571,10 @@ fn renderAtlasOverlay(
         .width = .all(1),
         .corner_radius = .all(10),
     });
-    interaction.setAtlasPanelRects(card_rect, close_rect);
+    interaction.setFloatingPanelRects(.atlas, .{
+        .card = card_rect,
+        .close_btn = close_rect,
+    });
 }
 
 /// Emits UI draw commands for the image metadata panel and performance overlay.
@@ -908,7 +914,10 @@ pub fn renderStatsOverlay(
         .width = .all(1),
         .corner_radius = .all(10),
     });
-    interaction.setStatsPanelRects(card_rect, close_rect);
+    interaction.setFloatingPanelRects(.stats, .{
+        .card = card_rect,
+        .close_btn = close_rect,
+    });
 }
 
 test "getRawContainerName - format detection" {
@@ -971,7 +980,10 @@ test "floating HUD overlay card geometry and hit rects" {
 
     const card_rect = FRect{ .x = 10, .y = 10, .w = 380, .h = 200 };
     const close_rect = FRect{ .x = 360, .y = 22, .w = 24, .h = 24 };
-    interaction_inst.setInfoPanelRects(card_rect, close_rect);
+    interaction_inst.setFloatingPanelRects(.info, .{
+        .card = card_rect,
+        .close_btn = close_rect,
+    });
 
     try std.testing.expect(card_rect.contains(.{ .x = 20, .y = 20 }));
     try std.testing.expect(close_rect.contains(.{ .x = 365, .y = 25 }));
@@ -1127,8 +1139,9 @@ test "renderStatsOverlay emits per-phase frame timings and max spikes" {
         &measure_data,
     );
 
-    const card = interaction_inst.stats_card orelse
+    const stats_rects = interaction_inst.getFloatingPanelRects(.stats) orelse
         return error.TestExpectedStatsCard;
+    const card = stats_rects.card;
     try std.testing.expectEqual(@as(f32, 380.0), card.w);
     try std.testing.expect(card.h > 0.0);
 

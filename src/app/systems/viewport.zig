@@ -84,22 +84,23 @@ pub fn sysUpdateViewport(
     if (next_drag_state == .none and input.mouse_left_clicked and
         !palette_blocking)
     {
+        const inter = &state.viewer.ui.interaction;
         const over_close_btn =
             ((state.viewer.ui.overlays.info_panel.visible and
-                state.viewer.ui.interaction.isPointerOverInfoCloseBtn()) or
+                inter.isPointerOverFloatingCloseBtn(.info)) or
                 (state.viewer.ui.overlays.stats_panel.visible and
-                    state.viewer.ui.interaction.isPointerOverStatsCloseBtn()) or
+                    inter.isPointerOverFloatingCloseBtn(.stats)) or
                 (state.viewer.ui.overlays.atlas_panel.visible and
-                    state.viewer.ui.interaction.isPointerOverAtlasCloseBtn()));
+                    inter.isPointerOverFloatingCloseBtn(.atlas)));
         const over_info = state.viewer.ui.overlays.info_panel.visible and
-            state.viewer.ui.interaction.isPointerOverInfoPanel();
+            inter.isPointerOverFloatingPanel(.info);
         const over_stats = state.viewer.ui.overlays.stats_panel.visible and
-            state.viewer.ui.interaction.isPointerOverStatsPanel();
+            inter.isPointerOverFloatingPanel(.stats);
         const over_atlas = state.viewer.ui.overlays.atlas_panel.visible and
-            state.viewer.ui.interaction.isPointerOverAtlasPanel();
+            inter.isPointerOverFloatingPanel(.atlas);
         const over_edit = (state.viewer.ui.overlays.edit_panel.visible or
             state.viewer.animations.get(.edit_panel) > 0.001) and
-            state.viewer.ui.interaction.isPointerOverEditPanel();
+            inter.isPointerOverEditPanel();
 
         if (over_close_btn) {
             // Handled in sysProcessUiInteractions

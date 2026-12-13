@@ -43,32 +43,59 @@ pub const PaletteClickHit = union(enum) {
     item: usize,
 };
 
+/// Identifies a floating overlay card with a close button.
+pub const FloatingPanelKind = enum(u2) {
+    info = 0,
+    stats = 1,
+    atlas = 2,
+
+    /// Number of floating overlay panel kinds.
+    pub const count: usize = 3;
+};
+
+/// Co-present hit-test rectangles for a floating overlay card and its close
+/// button.
+pub const FloatingPanelRects = struct {
+    card: FRect,
+    close_btn: FRect,
+};
+
+/// Co-present hit-test rectangles for the docked edit side panel.
+pub const EditPanelRects = struct {
+    panel: FRect,
+    close_btn: FRect,
+    reset_btn: FRect,
+    compare_btn: FRect,
+    scroll_list: FRect,
+};
+
+/// Co-present hit-test rectangles for an individual edit parameter slider.
+pub const SliderRects = struct {
+    track: FRect,
+    knob: FRect,
+    reset_btn: FRect,
+};
+
+/// Command palette modal bounds paired with pointer-capture gating.
+pub const PaletteModalRect = struct {
+    rect: FRect,
+    captures_pointer: bool,
+};
+
 /// Internal interaction state tracking pointer location and layout bounds.
 pub const InteractionState = struct {
     has_layout: bool = false,
-    pointer: LogicalPoint = .{ .x = -1.0, .y = -1.0 },
-    pointer_inside: bool = false,
+    pointer: ?LogicalPoint = null,
     palette_scroll_y: f32 = 0.0,
     edit_scroll_y: f32 = 0.0,
     edit_content_h: f32 = 0.0,
 
     viewport: ?FRect = null,
-    info_card: ?FRect = null,
-    info_close_btn: ?FRect = null,
-    stats_card: ?FRect = null,
-    stats_close_btn: ?FRect = null,
-    atlas_card: ?FRect = null,
-    atlas_close_btn: ?FRect = null,
-    edit_panel: ?FRect = null,
-    edit_scroll_list: ?FRect = null,
-    edit_close_btn: ?FRect = null,
-    edit_reset_btn: ?FRect = null,
-    edit_compare_btn: ?FRect = null,
-    slider_tracks: [EditParam.count]?FRect = @splat(null),
-    slider_knobs: [EditParam.count]?FRect = @splat(null),
-    slider_resets: [EditParam.count]?FRect = @splat(null),
-    palette_modal: ?FRect = null,
-    palette_captures_pointer: bool = false,
+    floating_panels: [FloatingPanelKind.count]?FloatingPanelRects =
+        @splat(null),
+    edit_panel: ?EditPanelRects = null,
+    sliders: [EditParam.count]?SliderRects = @splat(null),
+    palette_modal: ?PaletteModalRect = null,
     palette_items: [32]PaletteItemHit = undefined,
     palette_item_count: usize = 0,
 
@@ -81,28 +108,17 @@ pub const InteractionState = struct {
     pub fn beginFrameLayout(self: *InteractionState) void {
         self.has_layout = true;
         self.viewport = null;
-        self.info_card = null;
-        self.info_close_btn = null;
-        self.stats_card = null;
-        self.stats_close_btn = null;
-        self.atlas_card = null;
-        self.atlas_close_btn = null;
+        self.floating_panels = @splat(null);
         self.edit_panel = null;
-        self.edit_scroll_list = null;
-        self.edit_close_btn = null;
-        self.edit_reset_btn = null;
-        self.edit_compare_btn = null;
-        self.slider_tracks = @splat(null);
-        self.slider_knobs = @splat(null);
-        self.slider_resets = @splat(null);
+        self.sliders = @splat(null);
         self.palette_modal = null;
-        self.palette_captures_pointer = false;
         self.palette_item_count = 0;
     }
 
     /// Returns true if the pointer is currently inside `rect`.
     pub fn isHovered(self: *const InteractionState, rect: FRect) bool {
-        return self.pointer_inside and rect.contains(self.pointer);
+        const pt = self.pointer orelse return false;
+        return rect.contains(pt);
     }
 
     /// Injects test pointer position for unit testing.
@@ -111,40 +127,24 @@ pub const InteractionState = struct {
         pt: LogicalPoint,
     ) void {
         self.pointer = pt;
-        self.pointer_inside = true;
     }
 
-    /// Records the bounding rectangles for the info overlay card and close
-    /// button.
-    pub fn setInfoPanelRects(
+    /// Records the bounding rectangles for the specified floating overlay
+    /// panel and its close button.
+    pub fn setFloatingPanelRects(
         self: *InteractionState,
-        card: FRect,
-        close_btn: FRect,
+        kind: FloatingPanelKind,
+        rects: FloatingPanelRects,
     ) void {
-        self.info_card = card;
-        self.info_close_btn = close_btn;
+        self.floating_panels[@backingInt(kind)] = rects;
     }
 
-    /// Records the bounding rectangles for the stats overlay card and close
-    /// button.
-    pub fn setStatsPanelRects(
-        self: *InteractionState,
-        card: FRect,
-        close_btn: FRect,
-    ) void {
-        self.stats_card = card;
-        self.stats_close_btn = close_btn;
-    }
-
-    /// Records the bounding rectangles for the font atlas overlay card and
-    /// close button.
-    pub fn setAtlasPanelRects(
-        self: *InteractionState,
-        card: FRect,
-        close_btn: FRect,
-    ) void {
-        self.atlas_card = card;
-        self.atlas_close_btn = close_btn;
+    /// Returns the recorded hit-test rectangles for `kind`, if laid out.
+    pub fn getFloatingPanelRects(
+        self: *const InteractionState,
+        kind: FloatingPanelKind,
+    ) ?FloatingPanelRects {
+        return self.floating_panels[@backingInt(kind)];
     }
 
     /// Records the bounding rectangles for the edit side panel and its
@@ -157,11 +157,13 @@ pub const InteractionState = struct {
         compare_btn: FRect,
         scroll_list: FRect,
     ) void {
-        self.edit_panel = panel;
-        self.edit_close_btn = close_btn;
-        self.edit_reset_btn = reset_btn;
-        self.edit_compare_btn = compare_btn;
-        self.edit_scroll_list = scroll_list;
+        self.edit_panel = .{
+            .panel = panel,
+            .close_btn = close_btn,
+            .reset_btn = reset_btn,
+            .compare_btn = compare_btn,
+            .scroll_list = scroll_list,
+        };
     }
 
     /// Records the bounding rectangles for an individual slider.
@@ -174,9 +176,11 @@ pub const InteractionState = struct {
     ) void {
         const idx = @backingInt(param);
         if (idx < EditParam.count) {
-            self.slider_tracks[idx] = track;
-            self.slider_knobs[idx] = knob;
-            self.slider_resets[idx] = reset_btn;
+            self.sliders[idx] = .{
+                .track = track,
+                .knob = knob,
+                .reset_btn = reset_btn,
+            };
         }
     }
 
@@ -186,8 +190,10 @@ pub const InteractionState = struct {
         rect: FRect,
         captures_pointer: bool,
     ) void {
-        self.palette_modal = rect;
-        self.palette_captures_pointer = captures_pointer;
+        self.palette_modal = .{
+            .rect = rect,
+            .captures_pointer = captures_pointer,
+        };
     }
 
     /// Records a visible palette item hit target.
@@ -215,14 +221,14 @@ pub const InteractionState = struct {
         self.pointer = if (input.mouse_inside)
             input.logicalMousePos()
         else
-            .{ .x = -1.0, .y = -1.0 };
-        self.pointer_inside = input.mouse_inside;
+            null;
 
+        const pt = self.pointer orelse return;
         if (!is_slider_active and input.scroll_delta_y != 0.0) {
-            if (self.edit_scroll_list) |srect| {
-                if (srect.contains(self.pointer)) {
+            if (self.edit_panel) |edit| {
+                if (edit.scroll_list.contains(pt)) {
                     const max_scroll =
-                        @max(0.0, self.edit_content_h - srect.h);
+                        @max(0.0, self.edit_content_h - edit.scroll_list.h);
                     const next_scroll = self.edit_scroll_y +
                         (input.scroll_delta_y * 24.0);
                     self.edit_scroll_y =
@@ -235,89 +241,71 @@ pub const InteractionState = struct {
     /// Returns true if the pointer is currently hovering over an interactive
     /// UI control (close buttons, edit panel controls, or palette items).
     pub fn isPointerOverInteractive(self: *const InteractionState) bool {
-        if (!self.has_layout or !self.pointer_inside) return false;
-        if (self.palette_captures_pointer) {
-            for (self.palette_items[0..self.palette_item_count]) |item| {
-                if (item.rect.contains(self.pointer)) return true;
+        if (!self.has_layout) return false;
+        const pt = self.pointer orelse return false;
+        if (self.palette_modal) |modal| {
+            if (modal.captures_pointer) {
+                for (self.palette_items[0..self.palette_item_count]) |item| {
+                    if (item.rect.contains(pt)) return true;
+                }
+                return false;
             }
-            return false;
         }
-        if (self.isPointerOverInfoCloseBtn() or
-            self.isPointerOverStatsCloseBtn() or
-            self.isPointerOverAtlasCloseBtn())
-        {
-            return true;
+        for (self.floating_panels) |panel_opt| {
+            if (panel_opt) |panel| {
+                if (panel.close_btn.contains(pt)) return true;
+            }
         }
         return self.hitTestEditPanel() != null;
     }
 
-    /// Returns true if pointer is hovering over the info close button.
-    pub fn isPointerOverInfoCloseBtn(self: *const InteractionState) bool {
+    /// Returns true if pointer is hovering over `kind`'s close button.
+    pub fn isPointerOverFloatingCloseBtn(
+        self: *const InteractionState,
+        kind: FloatingPanelKind,
+    ) bool {
         if (!self.has_layout) return false;
-        const btn = self.info_close_btn orelse return false;
-        return btn.contains(self.pointer);
+        const pt = self.pointer orelse return false;
+        const panel = self.floating_panels[@backingInt(kind)] orelse
+            return false;
+        return panel.close_btn.contains(pt);
     }
 
-    /// Returns true if pointer is hovering over the stats close button.
-    pub fn isPointerOverStatsCloseBtn(self: *const InteractionState) bool {
+    /// Returns true if pointer is hovering over `kind`'s overlay panel card.
+    pub fn isPointerOverFloatingPanel(
+        self: *const InteractionState,
+        kind: FloatingPanelKind,
+    ) bool {
         if (!self.has_layout) return false;
-        const btn = self.stats_close_btn orelse return false;
-        return btn.contains(self.pointer);
-    }
-
-    /// Returns true if pointer is hovering over the font atlas close button.
-    pub fn isPointerOverAtlasCloseBtn(self: *const InteractionState) bool {
-        if (!self.has_layout) return false;
-        const btn = self.atlas_close_btn orelse return false;
-        return btn.contains(self.pointer);
-    }
-
-    /// Returns true if pointer is hovering over the info overlay panel.
-    pub fn isPointerOverInfoPanel(self: *const InteractionState) bool {
-        if (!self.has_layout) return false;
-        const card = self.info_card orelse return false;
-        return card.contains(self.pointer);
-    }
-
-    /// Returns true if pointer is hovering over the stats overlay panel.
-    pub fn isPointerOverStatsPanel(self: *const InteractionState) bool {
-        if (!self.has_layout) return false;
-        const card = self.stats_card orelse return false;
-        return card.contains(self.pointer);
-    }
-
-    /// Returns true if pointer is hovering over the font atlas overlay panel.
-    pub fn isPointerOverAtlasPanel(self: *const InteractionState) bool {
-        if (!self.has_layout) return false;
-        const card = self.atlas_card orelse return false;
-        return card.contains(self.pointer);
+        const pt = self.pointer orelse return false;
+        const panel = self.floating_panels[@backingInt(kind)] orelse
+            return false;
+        return panel.card.contains(pt);
     }
 
     /// Returns true if pointer is hovering over the edit side panel.
     pub fn isPointerOverEditPanel(self: *const InteractionState) bool {
         if (!self.has_layout) return false;
-        const panel = self.edit_panel orelse return false;
-        return panel.contains(self.pointer);
+        const pt = self.pointer orelse return false;
+        const edit = self.edit_panel orelse return false;
+        return edit.panel.contains(pt);
     }
 
     /// Returns true if pointer is hovering over the main viewport.
     pub fn isPointerOverViewport(self: *const InteractionState) bool {
         if (!self.has_layout) return false;
+        const pt = self.pointer orelse return false;
         const vp = self.viewport orelse return false;
-        if (!vp.contains(self.pointer)) return false;
-        if (self.palette_captures_pointer) {
-            if (self.palette_modal) |modal| {
-                if (modal.contains(self.pointer)) return false;
+        if (!vp.contains(pt)) return false;
+        if (self.palette_modal) |modal| {
+            if (modal.captures_pointer and modal.rect.contains(pt)) {
+                return false;
             }
         }
-        if (self.info_card) |card| {
-            if (card.contains(self.pointer)) return false;
-        }
-        if (self.stats_card) |card| {
-            if (card.contains(self.pointer)) return false;
-        }
-        if (self.atlas_card) |card| {
-            if (card.contains(self.pointer)) return false;
+        for (self.floating_panels) |panel_opt| {
+            if (panel_opt) |panel| {
+                if (panel.card.contains(pt)) return false;
+            }
         }
         return true;
     }
@@ -344,45 +332,27 @@ pub const InteractionState = struct {
     /// sliders).
     pub fn hitTestEditPanel(self: *const InteractionState) ?EditPanelHit {
         if (!self.has_layout) return null;
+        const pt = self.pointer orelse return null;
+        const edit = self.edit_panel orelse return null;
 
-        if (self.edit_close_btn) |btn| {
-            if (btn.contains(self.pointer)) return .close;
-        }
-        if (self.edit_reset_btn) |btn| {
-            if (btn.contains(self.pointer)) return .reset_all;
-        }
-        if (self.edit_compare_btn) |btn| {
-            if (btn.contains(self.pointer)) return .toggle_compare;
-        }
+        if (edit.close_btn.contains(pt)) return .close;
+        if (edit.reset_btn.contains(pt)) return .reset_all;
+        if (edit.compare_btn.contains(pt)) return .toggle_compare;
 
         inline for (std.enums.values(EditParam)) |param| {
             const idx = @backingInt(param);
-            if (idx < EditParam.count) {
-                if (self.slider_resets[idx]) |rbtn| {
-                    if (rbtn.contains(self.pointer)) {
-                        return .{ .reset_param = param };
-                    }
+            if (self.sliders[idx]) |slider| {
+                if (slider.reset_btn.contains(pt)) {
+                    return .{ .reset_param = param };
                 }
-                const track_opt = self.slider_tracks[idx];
-                const knob_opt = self.slider_knobs[idx];
-                const over_track = if (track_opt) |t|
-                    t.contains(self.pointer)
-                else
-                    false;
-                const over_knob = if (knob_opt) |k|
-                    k.contains(self.pointer)
-                else
-                    false;
-                if (over_track or over_knob) {
-                    if (track_opt) |t| {
-                        return .{
-                            .slider = .{
-                                .param = param,
-                                .track_x = t.x,
-                                .track_w = t.w,
-                            },
-                        };
-                    }
+                if (slider.track.contains(pt) or slider.knob.contains(pt)) {
+                    return .{
+                        .slider = .{
+                            .param = param,
+                            .track_x = slider.track.x,
+                            .track_w = slider.track.w,
+                        },
+                    };
                 }
             }
         }
@@ -396,15 +366,16 @@ pub const InteractionState = struct {
         self: *const InteractionState,
     ) PaletteClickHit {
         if (!self.has_layout) return .inside_unmatched;
+        const pt = self.pointer orelse return .inside_unmatched;
 
         if (self.palette_modal) |modal| {
-            if (!modal.contains(self.pointer)) {
+            if (!modal.rect.contains(pt)) {
                 return .outside;
             }
         }
 
         for (self.palette_items[0..self.palette_item_count]) |item| {
-            if (item.rect.contains(self.pointer)) {
+            if (item.rect.contains(pt)) {
                 return .{ .item = item.real_idx };
             }
         }
@@ -441,23 +412,34 @@ test "resolveViewportCenter fallback arithmetic" {
     try std.testing.expectEqual(@as(f32, 400.0), center.y);
 }
 
-test "interaction state hit-testing and viewport isolation" {
+test "interaction state hit-testing, viewport isolation, and null pointer" {
     var state_inst: InteractionState = .{};
 
     state_inst.beginFrameLayout();
-    state_inst.viewport = .{ .x = 0, .y = 0, .w = 800, .h = 600 };
-    state_inst.setInfoPanelRects(
-        .{ .x = 10, .y = 10, .w = 300, .h = 200 },
-        .{ .x = 280, .y = 14, .w = 20, .h = 20 },
+    state_inst.viewport = .{ .x = -50, .y = -50, .w = 850, .h = 650 };
+    state_inst.setFloatingPanelRects(.info, .{
+        .card = .{ .x = -20, .y = -20, .w = 320, .h = 220 },
+        .close_btn = .{ .x = -10, .y = -10, .w = 20, .h = 20 },
+    });
+
+    // Null pointer (mouse outside window) must never falsely match panels
+    // dragged over negative coordinates like (-1, -1).
+    try std.testing.expect(!state_inst.isPointerOverFloatingCloseBtn(.info));
+    try std.testing.expect(!state_inst.isPointerOverFloatingPanel(.info));
+    try std.testing.expect(!state_inst.isPointerOverViewport());
+    try std.testing.expect(!state_inst.isPointerOverInteractive());
+    try std.testing.expectEqual(
+        PaletteClickHit.inside_unmatched,
+        state_inst.hitTestPaletteClick(),
     );
 
-    state_inst.setPointerStateForTest(.{ .x = 290, .y = 20 });
-    try std.testing.expect(state_inst.isPointerOverInfoCloseBtn());
-    try std.testing.expect(state_inst.isPointerOverInfoPanel());
+    state_inst.setPointerStateForTest(.{ .x = 0, .y = 0 });
+    try std.testing.expect(state_inst.isPointerOverFloatingCloseBtn(.info));
+    try std.testing.expect(state_inst.isPointerOverFloatingPanel(.info));
     try std.testing.expect(!state_inst.isPointerOverViewport());
 
     state_inst.setPointerStateForTest(.{ .x = 500, .y = 300 });
-    try std.testing.expect(!state_inst.isPointerOverInfoCloseBtn());
-    try std.testing.expect(!state_inst.isPointerOverInfoPanel());
+    try std.testing.expect(!state_inst.isPointerOverFloatingCloseBtn(.info));
+    try std.testing.expect(!state_inst.isPointerOverFloatingPanel(.info));
     try std.testing.expect(state_inst.isPointerOverViewport());
 }
