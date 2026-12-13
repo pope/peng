@@ -27,6 +27,10 @@ fn trimTrailingSeparators(path: []const u8) []const u8 {
     return path[0..end];
 }
 
+// Maximum Unix domain socket path length (leaving room for the NUL
+// terminator in `sockaddr_un.sun_path` across Linux and macOS).
+const max_socket_path_len: usize = 104;
+
 /// Resolves the default Unix domain socket path from the process environment:
 /// 1. `$XDG_RUNTIME_DIR/peng.sock`
 /// 2. `/tmp/peng-$UID.sock`
@@ -43,7 +47,9 @@ pub fn resolveDefaultSocketPath(
             const clean = trimTrailingSeparators(xdg);
             const joined = try allocator.print("{s}/peng.sock", .{clean});
             errdefer allocator.free(joined);
-            if (joined.len >= 104) return error.InvalidSocketPath;
+            if (joined.len >= max_socket_path_len) {
+                return error.InvalidSocketPath;
+            }
             return joined;
         }
     }
@@ -53,7 +59,9 @@ pub fn resolveDefaultSocketPath(
         if (uid.len > 0) {
             const joined = try allocator.print("/tmp/peng-{s}.sock", .{uid});
             errdefer allocator.free(joined);
-            if (joined.len >= 104) return error.InvalidSocketPath;
+            if (joined.len >= max_socket_path_len) {
+                return error.InvalidSocketPath;
+            }
             return joined;
         }
     }
@@ -65,7 +73,9 @@ pub fn resolveDefaultSocketPath(
                 const clean = trimTrailingSeparators(tmp);
                 const joined = try allocator.print("{s}/peng.sock", .{clean});
                 errdefer allocator.free(joined);
-                if (joined.len >= 104) return error.InvalidSocketPath;
+                if (joined.len >= max_socket_path_len) {
+                    return error.InvalidSocketPath;
+                }
                 return joined;
             }
         }
@@ -76,7 +86,9 @@ pub fn resolveDefaultSocketPath(
                 const clean = trimTrailingSeparators(tmp);
                 const joined = try allocator.print("{s}\\peng.sock", .{clean});
                 errdefer allocator.free(joined);
-                if (joined.len >= 104) return error.InvalidSocketPath;
+                if (joined.len >= max_socket_path_len) {
+                    return error.InvalidSocketPath;
+                }
                 return joined;
             }
         }
@@ -247,37 +259,10 @@ pub const PaletteTarget = struct {
     query: ?[]const u8 = null,
 };
 
-pub const ThumbAction = enum {
-    enable,
-    disable,
-    toggle,
-};
-
-pub const TitleAction = enum {
-    enable,
-    disable,
-    toggle,
-};
-
-pub const SnackbarAction = enum {
-    enable,
-    disable,
-    toggle,
-};
-
-pub const WindowlessAction = enum {
-    enable,
-    disable,
-    toggle,
-};
-
-pub const CrossfadeAction = enum {
-    enable,
-    disable,
-    toggle,
-};
-
-pub const CompareAction = enum {
+/// Tri-state toggle action shared by boolean IPC commands (`title`,
+/// `snackbar`, `windowless`, `crossfade`, `stack_raw_jpeg`, `compare`,
+/// `thumb`).
+pub const ToggleAction = enum {
     enable,
     disable,
     toggle,
@@ -290,11 +275,48 @@ pub const EditAction = enum {
     reset,
 };
 
-pub const StackingAction = enum {
-    enable,
-    disable,
-    toggle,
-};
+/// Extracts the next whitespace-delimited token from `rest.*`, stripping
+/// surrounding double quotes when a token begins with `"` and has a matching
+/// closing `"`. Advances `rest.*` past the returned token.
+pub fn nextPreviewToken(rest: *[]const u8) ?[]const u8 {
+    const trimmed = std.mem.trimStart(u8, rest.*, " \t\r\n");
+    if (trimmed.len == 0) {
+        rest.* = trimmed;
+        return null;
+    }
+    if (trimmed[0] == '"') {
+        if (std.mem.findScalarPos(u8, trimmed, 1, '"')) |end_q| {
+            rest.* = trimmed[end_q + 1 ..];
+            return trimmed[1..end_q];
+        }
+    }
+    var end: usize = 0;
+    while (end < trimmed.len and
+        trimmed[end] != ' ' and
+        trimmed[end] != '\t' and
+        trimmed[end] != '\r' and
+        trimmed[end] != '\n')
+    {
+        end += 1;
+    }
+    rest.* = trimmed[end..];
+    return trimmed[0..end];
+}
+
+/// Returns `true` when `cmd` is a preview command verb that implies clearing
+/// existing terminal graphics before rendering.
+pub fn isPreviewClearVerb(cmd: []const u8) bool {
+    return std.mem.eql(u8, cmd, "preview-clear") or
+        std.mem.eql(u8, cmd, "preview_clear") or
+        std.mem.eql(u8, cmd, "clear-and-preview");
+}
+
+/// Returns `true` when `cmd` is one of the IPC preview command verbs.
+pub fn isPreviewVerb(cmd: []const u8) bool {
+    return std.mem.eql(u8, cmd, "preview") or
+        std.mem.eql(u8, cmd, "preview-kitty") or
+        isPreviewClearVerb(cmd);
+}
 
 /// Output payload format requested from the server preview worker.
 pub const PreviewFormat = enum {
@@ -341,19 +363,19 @@ pub const IpcCommand = union(enum) {
         param: intents.EditParam,
         value: f32,
     },
-    compare: CompareAction,
+    compare: ToggleAction,
     edit: EditAction,
     filter: TextureScaleMode,
     scale: intents.ZoomPreset,
     manga: bool,
-    title: TitleAction,
-    snackbar: SnackbarAction,
-    windowless: WindowlessAction,
-    crossfade: CrossfadeAction,
-    stack_raw_jpeg: StackingAction,
+    title: ToggleAction,
+    snackbar: ToggleAction,
+    windowless: ToggleAction,
+    crossfade: ToggleAction,
+    stack_raw_jpeg: ToggleAction,
     toggle_stream,
     palette: PaletteTarget,
-    thumb: ThumbAction,
+    thumb: ToggleAction,
     wait_load,
     reset_view,
     reset_adjustments,
@@ -507,52 +529,45 @@ pub const IpcCommand = union(enum) {
             std.mem.eql(u8, val, "off");
     }
 
-    /// Parses a raw IPC command line string into a strongly-typed `IpcCommand` enum.
+    fn parseFiniteF32Str(val: []const u8) !f32 {
+        if (val.len > 128) return error.InvalidArgument;
+        const parsed = try std.fmt.parseFloat(f32, val);
+        if (!std.math.isFinite(parsed)) return error.InvalidArgument;
+        return parsed;
+    }
+
+    fn parseFiniteF32(it: *std.mem.TokenIterator(u8, .any)) !f32 {
+        const val = it.next() orelse return error.MissingArgument;
+        return parseFiniteF32Str(val);
+    }
+
+    fn parseToggleAction(it: *std.mem.TokenIterator(u8, .any)) !ToggleAction {
+        const val = it.next() orelse return .toggle;
+        if (isBoolOn(val)) return .enable;
+        if (isBoolOff(val)) return .disable;
+        if (std.mem.eql(u8, val, "toggle")) return .toggle;
+        return error.InvalidArgument;
+    }
+
+    /// Parses a raw IPC command line string into a strongly-typed `IpcCommand`
+    /// union.
     pub fn parse(command: []const u8) !IpcCommand {
         var it = std.mem.tokenizeAny(u8, command, " \t\r\n");
         const cmd = it.next() orelse return error.UnknownCommand;
 
         if (std.mem.eql(u8, cmd, "zoom")) {
-            const factor_str = it.next() orelse return error.MissingArgument;
-            if (factor_str.len > 128) return error.InvalidArgument;
-            const factor = try std.fmt.parseFloat(f32, factor_str);
-            if (std.math.isNan(factor) or std.math.isInf(factor)) {
-                return error.InvalidArgument;
-            }
-            return .{ .zoom = factor };
+            return .{ .zoom = try parseFiniteF32(&it) };
         } else if (std.mem.eql(u8, cmd, "pan")) {
-            const px_str = it.next() orelse return error.MissingArgument;
-            const py_str = it.next() orelse return error.MissingArgument;
-            if (px_str.len > 128 or py_str.len > 128) return error.InvalidArgument;
-            const px = try std.fmt.parseFloat(f32, px_str);
-            const py = try std.fmt.parseFloat(f32, py_str);
-            if (std.math.isNan(px) or std.math.isInf(px) or
-                std.math.isNan(py) or std.math.isInf(py))
-            {
-                return error.InvalidArgument;
-            }
+            const px = try parseFiniteF32(&it);
+            const py = try parseFiniteF32(&it);
             return .{ .pan = .{ .x = px, .y = py } };
         } else if (std.mem.eql(u8, cmd, "adjust")) {
-            const br_str = it.next() orelse return error.MissingArgument;
-            const co_str = it.next() orelse return error.MissingArgument;
-            const blend_str = it.next();
-            if (br_str.len > 128 or co_str.len > 128) return error.InvalidArgument;
-            const br = try std.fmt.parseFloat(f32, br_str);
-            const co = try std.fmt.parseFloat(f32, co_str);
-            var blend: ?f32 = null;
-            if (blend_str) |bs| {
-                if (bs.len > 128) return error.InvalidArgument;
-                const b_val = try std.fmt.parseFloat(f32, bs);
-                if (std.math.isNan(b_val) or std.math.isInf(b_val)) {
-                    return error.InvalidArgument;
-                }
-                blend = b_val;
-            }
-            if (std.math.isNan(br) or std.math.isInf(br) or
-                std.math.isNan(co) or std.math.isInf(co))
-            {
-                return error.InvalidArgument;
-            }
+            const br = try parseFiniteF32(&it);
+            const co = try parseFiniteF32(&it);
+            const blend: ?f32 = if (it.next()) |bs|
+                try parseFiniteF32Str(bs)
+            else
+                null;
             return .{
                 .adjust = .{
                     .brightness = br,
@@ -561,28 +576,10 @@ pub const IpcCommand = union(enum) {
                 },
             };
         } else if (std.mem.eql(u8, cmd, "tone")) {
-            const hl_str = it.next() orelse return error.MissingArgument;
-            const sh_str = it.next() orelse return error.MissingArgument;
-            const wh_str = it.next() orelse return error.MissingArgument;
-            const bl_str = it.next() orelse return error.MissingArgument;
-            if (hl_str.len > 128 or
-                sh_str.len > 128 or
-                wh_str.len > 128 or
-                bl_str.len > 128)
-            {
-                return error.InvalidArgument;
-            }
-            const hl = try std.fmt.parseFloat(f32, hl_str);
-            const sh = try std.fmt.parseFloat(f32, sh_str);
-            const wh = try std.fmt.parseFloat(f32, wh_str);
-            const bl = try std.fmt.parseFloat(f32, bl_str);
-            if (std.math.isNan(hl) or std.math.isInf(hl) or
-                std.math.isNan(sh) or std.math.isInf(sh) or
-                std.math.isNan(wh) or std.math.isInf(wh) or
-                std.math.isNan(bl) or std.math.isInf(bl))
-            {
-                return error.InvalidArgument;
-            }
+            const hl = try parseFiniteF32(&it);
+            const sh = try parseFiniteF32(&it);
+            const wh = try parseFiniteF32(&it);
+            const bl = try parseFiniteF32(&it);
             return .{
                 .tone = .{
                     .highlights = hl,
@@ -592,28 +589,10 @@ pub const IpcCommand = union(enum) {
                 },
             };
         } else if (std.mem.eql(u8, cmd, "color")) {
-            const temp_str = it.next() orelse return error.MissingArgument;
-            const tint_str = it.next() orelse return error.MissingArgument;
-            const vib_str = it.next() orelse return error.MissingArgument;
-            const sat_str = it.next() orelse return error.MissingArgument;
-            if (temp_str.len > 128 or
-                tint_str.len > 128 or
-                vib_str.len > 128 or
-                sat_str.len > 128)
-            {
-                return error.InvalidArgument;
-            }
-            const temp = try std.fmt.parseFloat(f32, temp_str);
-            const tint = try std.fmt.parseFloat(f32, tint_str);
-            const vib = try std.fmt.parseFloat(f32, vib_str);
-            const sat = try std.fmt.parseFloat(f32, sat_str);
-            if (std.math.isNan(temp) or std.math.isInf(temp) or
-                std.math.isNan(tint) or std.math.isInf(tint) or
-                std.math.isNan(vib) or std.math.isInf(vib) or
-                std.math.isNan(sat) or std.math.isInf(sat))
-            {
-                return error.InvalidArgument;
-            }
+            const temp = try parseFiniteF32(&it);
+            const tint = try parseFiniteF32(&it);
+            const vib = try parseFiniteF32(&it);
+            const sat = try parseFiniteF32(&it);
             return .{
                 .color = .{
                     .temperature = temp,
@@ -623,18 +602,8 @@ pub const IpcCommand = union(enum) {
                 },
             };
         } else if (std.mem.eql(u8, cmd, "presence")) {
-            const clar_str = it.next() orelse return error.MissingArgument;
-            const tex_str = it.next() orelse return error.MissingArgument;
-            if (clar_str.len > 128 or tex_str.len > 128) {
-                return error.InvalidArgument;
-            }
-            const clar = try std.fmt.parseFloat(f32, clar_str);
-            const tex = try std.fmt.parseFloat(f32, tex_str);
-            if (std.math.isNan(clar) or std.math.isInf(clar) or
-                std.math.isNan(tex) or std.math.isInf(tex))
-            {
-                return error.InvalidArgument;
-            }
+            const clar = try parseFiniteF32(&it);
+            const tex = try parseFiniteF32(&it);
             return .{
                 .presence = .{
                     .clarity = clar,
@@ -642,12 +611,7 @@ pub const IpcCommand = union(enum) {
                 },
             };
         } else if (intents.fromSlug(cmd)) |param| {
-            const val_str = it.next() orelse return error.MissingArgument;
-            if (val_str.len > 128) return error.InvalidArgument;
-            const val = try std.fmt.parseFloat(f32, val_str);
-            if (std.math.isNan(val) or std.math.isInf(val)) {
-                return error.InvalidArgument;
-            }
+            const val = try parseFiniteF32(&it);
             if (it.next() != null) return error.InvalidArgument;
             const spec = intents.getSpec(param);
             return .{
@@ -694,95 +658,29 @@ pub const IpcCommand = union(enum) {
                 return .{ .edit = .toggle };
             }
         } else if (std.mem.eql(u8, cmd, "title")) {
-            if (it.next()) |val| {
-                if (isBoolOn(val)) {
-                    return .{ .title = .enable };
-                } else if (isBoolOff(val)) {
-                    return .{ .title = .disable };
-                } else if (std.mem.eql(u8, val, "toggle")) {
-                    return .{ .title = .toggle };
-                } else {
-                    return error.InvalidArgument;
-                }
-            } else {
-                return .{ .title = .toggle };
-            }
+            return .{ .title = try parseToggleAction(&it) };
         } else if (std.mem.eql(u8, cmd, "snackbar")) {
-            if (it.next()) |val| {
-                if (isBoolOn(val)) {
-                    return .{ .snackbar = .enable };
-                } else if (isBoolOff(val)) {
-                    return .{ .snackbar = .disable };
-                } else if (std.mem.eql(u8, val, "toggle")) {
-                    return .{ .snackbar = .toggle };
-                } else {
-                    return error.InvalidArgument;
-                }
-            } else {
-                return .{ .snackbar = .toggle };
-            }
-        } else if (std.mem.eql(u8, cmd, "windowless") or std.mem.eql(u8, cmd, "borderless")) {
-            if (it.next()) |val| {
-                if (isBoolOn(val)) {
-                    return .{ .windowless = .enable };
-                } else if (isBoolOff(val)) {
-                    return .{ .windowless = .disable };
-                } else if (std.mem.eql(u8, val, "toggle")) {
-                    return .{ .windowless = .toggle };
-                } else {
-                    return error.InvalidArgument;
-                }
-            } else {
-                return .{ .windowless = .toggle };
-            }
+            return .{ .snackbar = try parseToggleAction(&it) };
+        } else if (std.mem.eql(u8, cmd, "windowless") or
+            std.mem.eql(u8, cmd, "borderless"))
+        {
+            return .{ .windowless = try parseToggleAction(&it) };
         } else if (std.mem.eql(u8, cmd, "crossfade")) {
-            if (it.next()) |val| {
-                if (isBoolOn(val)) {
-                    return .{ .crossfade = .enable };
-                } else if (isBoolOff(val)) {
-                    return .{ .crossfade = .disable };
-                } else if (std.mem.eql(u8, val, "toggle")) {
-                    return .{ .crossfade = .toggle };
-                } else {
-                    return error.InvalidArgument;
-                }
-            } else {
-                return .{ .crossfade = .toggle };
-            }
+            return .{ .crossfade = try parseToggleAction(&it) };
         } else if (std.mem.eql(u8, cmd, "stack_raw_jpeg")) {
-            if (it.next()) |val| {
-                if (isBoolOn(val)) {
-                    return .{ .stack_raw_jpeg = .enable };
-                } else if (isBoolOff(val)) {
-                    return .{ .stack_raw_jpeg = .disable };
-                } else if (std.mem.eql(u8, val, "toggle")) {
-                    return .{ .stack_raw_jpeg = .toggle };
-                } else {
-                    return error.InvalidArgument;
-                }
-            } else {
-                return .{ .stack_raw_jpeg = .toggle };
-            }
-        } else if (std.mem.eql(u8, cmd, "toggle_stream") or std.mem.eql(u8, cmd, "stream")) {
+            return .{ .stack_raw_jpeg = try parseToggleAction(&it) };
+        } else if (std.mem.eql(u8, cmd, "toggle_stream") or
+            std.mem.eql(u8, cmd, "stream"))
+        {
             return .toggle_stream;
         } else if (std.mem.eql(u8, cmd, "compare")) {
-            if (it.next()) |val| {
-                if (isBoolOn(val)) {
-                    return .{ .compare = .enable };
-                } else if (isBoolOff(val)) {
-                    return .{ .compare = .disable };
-                } else if (std.mem.eql(u8, val, "toggle")) {
-                    return .{ .compare = .toggle };
-                } else {
-                    return error.InvalidArgument;
-                }
-            } else {
-                return .{ .compare = .toggle };
-            }
+            return .{ .compare = try parseToggleAction(&it) };
         } else if (std.mem.eql(u8, cmd, "palette")) {
             const pal_name = it.next() orelse return error.MissingArgument;
             var kind: PaletteKind = undefined;
-            if (std.mem.eql(u8, pal_name, "action") or std.mem.eql(u8, pal_name, "actions")) {
+            if (std.mem.eql(u8, pal_name, "action") or
+                std.mem.eql(u8, pal_name, "actions"))
+            {
                 kind = .actions;
             } else if (std.mem.eql(u8, pal_name, "files")) {
                 kind = .files;
@@ -800,22 +698,12 @@ pub const IpcCommand = union(enum) {
                 null;
             return .{ .palette = .{ .kind = kind, .query = query_opt } };
         } else if (std.mem.eql(u8, cmd, "thumb")) {
-            if (it.next()) |val| {
-                if (isBoolOn(val)) {
-                    return .{ .thumb = .enable };
-                } else if (isBoolOff(val)) {
-                    return .{ .thumb = .disable };
-                } else if (std.mem.eql(u8, val, "toggle")) {
-                    return .{ .thumb = .toggle };
-                } else {
-                    return error.InvalidArgument;
-                }
-            } else {
-                return .{ .thumb = .toggle };
-            }
+            return .{ .thumb = try parseToggleAction(&it) };
         } else if (std.mem.eql(u8, cmd, "wait_load")) {
             return .wait_load;
-        } else if (std.mem.eql(u8, cmd, "reset_view") or std.mem.eql(u8, cmd, "reset")) {
+        } else if (std.mem.eql(u8, cmd, "reset_view") or
+            std.mem.eql(u8, cmd, "reset"))
+        {
             return .reset_view;
         } else if (std.mem.eql(u8, cmd, "reset_adjustments")) {
             return .reset_adjustments;
@@ -850,12 +738,7 @@ pub const IpcCommand = union(enum) {
                 return error.PathTooLong;
             }
             return .{ .open = filepath };
-        } else if (std.mem.eql(u8, cmd, "preview") or
-            std.mem.eql(u8, cmd, "preview-kitty") or
-            std.mem.eql(u8, cmd, "preview-clear") or
-            std.mem.eql(u8, cmd, "preview_clear") or
-            std.mem.eql(u8, cmd, "clear-and-preview"))
-        {
+        } else if (isPreviewVerb(cmd)) {
             return parsePreviewCommand(cmd, it.rest());
         } else if (std.mem.eql(u8, cmd, "screenshot")) {
             const filepath = std.mem.trim(u8, it.rest(), " \t\r\n");
@@ -878,44 +761,8 @@ pub const IpcCommand = union(enum) {
         }
     }
 
-    fn nextPreviewToken(rest: *[]const u8) ?[]const u8 {
-        const trimmed = std.mem.trimStart(u8, rest.*, " \t\r\n");
-        if (trimmed.len == 0) {
-            rest.* = trimmed;
-            return null;
-        }
-        if (trimmed[0] == '"') {
-            if (std.mem.findScalarPos(u8, trimmed, 1, '"')) |end_q| {
-                rest.* = trimmed[end_q + 1 ..];
-                return trimmed[1..end_q];
-            }
-        }
-        var end: usize = 0;
-        while (end < trimmed.len and
-            trimmed[end] != ' ' and
-            trimmed[end] != '\t' and
-            trimmed[end] != '\r' and
-            trimmed[end] != '\n')
-        {
-            end += 1;
-        }
-        rest.* = trimmed[end..];
-        return trimmed[0..end];
-    }
-
-    fn parsePreviewSizeToken(val: []const u8) ?PositiveDimsU32 {
-        const sep = std.mem.findScalar(u8, val, 'x') orelse
-            std.mem.findScalar(u8, val, 'X') orelse
-            return null;
-        const w = std.fmt.parseInt(i64, val[0..sep], 10) catch return null;
-        const h = std.fmt.parseInt(i64, val[sep + 1 ..], 10) catch return null;
-        return PositiveDimsU32.initClamped(w, h, 4096);
-    }
-
     fn parsePreviewCommand(cmd: []const u8, raw_rest: []const u8) !IpcCommand {
-        var clear_first = std.mem.eql(u8, cmd, "preview-clear") or
-            std.mem.eql(u8, cmd, "preview_clear") or
-            std.mem.eql(u8, cmd, "clear-and-preview");
+        var clear_first = isPreviewClearVerb(cmd);
         var max_dims: PositiveDimsU32 = .{ .w = 800, .h = 600 };
         var has_flag_size = false;
         var saw_end_of_options = false;
@@ -950,7 +797,7 @@ pub const IpcCommand = union(enum) {
             if (std.mem.eql(u8, tok, "--size")) {
                 const val = nextPreviewToken(&probe) orelse
                     return error.MissingArgument;
-                max_dims = parsePreviewSizeToken(val) orelse
+                max_dims = PositiveDimsU32.parseWxH(val, 4096) orelse
                     return error.InvalidArgument;
                 has_flag_size = true;
                 rest = std.mem.trim(u8, probe, " \t\r\n");
@@ -1405,117 +1252,150 @@ test "IpcCommand parsing" {
     );
 
     const cmd_title = try IpcCommand.parse("title true");
-    try std.testing.expectEqual(TitleAction.enable, cmd_title.title);
-    try std.testing.expectEqual(intents.AppIntent{ .set_title = true }, cmd_title.toIntent().?);
+    try std.testing.expectEqual(ToggleAction.enable, cmd_title.title);
+    try std.testing.expectEqual(
+        intents.AppIntent{ .set_title = true },
+        cmd_title.toIntent().?,
+    );
 
     const cmd_title_toggle = try IpcCommand.parse("title");
-    try std.testing.expectEqual(TitleAction.toggle, cmd_title_toggle.title);
-    try std.testing.expectEqual(intents.AppIntent.toggle_title, cmd_title_toggle.toIntent().?);
+    try std.testing.expectEqual(ToggleAction.toggle, cmd_title_toggle.title);
+    try std.testing.expectEqual(
+        intents.AppIntent.toggle_title,
+        cmd_title_toggle.toIntent().?,
+    );
 
     const cmd_title_toggle_word = try IpcCommand.parse("title toggle");
-    try std.testing.expectEqual(TitleAction.toggle, cmd_title_toggle_word.title);
-    try std.testing.expectEqual(intents.AppIntent.toggle_title, cmd_title_toggle_word.toIntent().?);
+    try std.testing.expectEqual(
+        ToggleAction.toggle,
+        cmd_title_toggle_word.title,
+    );
+    try std.testing.expectEqual(
+        intents.AppIntent.toggle_title,
+        cmd_title_toggle_word.toIntent().?,
+    );
 
     const cmd_snackbar = try IpcCommand.parse("snackbar true");
-    try std.testing.expectEqual(SnackbarAction.enable, cmd_snackbar.snackbar);
+    try std.testing.expectEqual(ToggleAction.enable, cmd_snackbar.snackbar);
     try std.testing.expectEqual(
         intents.AppIntent{ .set_snackbar = true },
         cmd_snackbar.toIntent().?,
     );
 
     const cmd_snackbar_toggle = try IpcCommand.parse("snackbar");
-    try std.testing.expectEqual(SnackbarAction.toggle, cmd_snackbar_toggle.snackbar);
+    try std.testing.expectEqual(
+        ToggleAction.toggle,
+        cmd_snackbar_toggle.snackbar,
+    );
     try std.testing.expectEqual(
         intents.AppIntent.toggle_snackbar,
         cmd_snackbar_toggle.toIntent().?,
     );
 
     const cmd_snackbar_disable = try IpcCommand.parse("snackbar off");
-    try std.testing.expectEqual(SnackbarAction.disable, cmd_snackbar_disable.snackbar);
+    try std.testing.expectEqual(
+        ToggleAction.disable,
+        cmd_snackbar_disable.snackbar,
+    );
     try std.testing.expectEqual(
         intents.AppIntent{ .set_snackbar = false },
         cmd_snackbar_disable.toIntent().?,
     );
 
     const cmd_wl_true = try IpcCommand.parse("windowless true");
-    try std.testing.expectEqual(WindowlessAction.enable, cmd_wl_true.windowless);
+    try std.testing.expectEqual(ToggleAction.enable, cmd_wl_true.windowless);
     try std.testing.expectEqual(
         intents.AppIntent{ .set_windowless = true },
         cmd_wl_true.toIntent().?,
     );
 
     const cmd_wl_false = try IpcCommand.parse("windowless false");
-    try std.testing.expectEqual(WindowlessAction.disable, cmd_wl_false.windowless);
+    try std.testing.expectEqual(ToggleAction.disable, cmd_wl_false.windowless);
     try std.testing.expectEqual(
         intents.AppIntent{ .set_windowless = false },
         cmd_wl_false.toIntent().?,
     );
 
     const cmd_wl_toggle = try IpcCommand.parse("windowless");
-    try std.testing.expectEqual(WindowlessAction.toggle, cmd_wl_toggle.windowless);
+    try std.testing.expectEqual(ToggleAction.toggle, cmd_wl_toggle.windowless);
     try std.testing.expectEqual(
         intents.AppIntent.toggle_windowless,
         cmd_wl_toggle.toIntent().?,
     );
 
     const cmd_bl_toggle_word = try IpcCommand.parse("borderless toggle");
-    try std.testing.expectEqual(WindowlessAction.toggle, cmd_bl_toggle_word.windowless);
+    try std.testing.expectEqual(
+        ToggleAction.toggle,
+        cmd_bl_toggle_word.windowless,
+    );
     try std.testing.expectEqual(
         intents.AppIntent.toggle_windowless,
         cmd_bl_toggle_word.toIntent().?,
     );
 
     const cmd_bl_on = try IpcCommand.parse("borderless on");
-    try std.testing.expectEqual(WindowlessAction.enable, cmd_bl_on.windowless);
+    try std.testing.expectEqual(ToggleAction.enable, cmd_bl_on.windowless);
     try std.testing.expectEqual(
         intents.AppIntent{ .set_windowless = true },
         cmd_bl_on.toIntent().?,
     );
 
     const cmd_cf_true = try IpcCommand.parse("crossfade true");
-    try std.testing.expectEqual(CrossfadeAction.enable, cmd_cf_true.crossfade);
+    try std.testing.expectEqual(ToggleAction.enable, cmd_cf_true.crossfade);
     try std.testing.expectEqual(
         intents.AppIntent{ .set_crossfade = true },
         cmd_cf_true.toIntent().?,
     );
 
     const cmd_cf_off = try IpcCommand.parse("crossfade off");
-    try std.testing.expectEqual(CrossfadeAction.disable, cmd_cf_off.crossfade);
+    try std.testing.expectEqual(ToggleAction.disable, cmd_cf_off.crossfade);
     try std.testing.expectEqual(
         intents.AppIntent{ .set_crossfade = false },
         cmd_cf_off.toIntent().?,
     );
 
     const cmd_cf_toggle = try IpcCommand.parse("crossfade");
-    try std.testing.expectEqual(CrossfadeAction.toggle, cmd_cf_toggle.crossfade);
+    try std.testing.expectEqual(ToggleAction.toggle, cmd_cf_toggle.crossfade);
     try std.testing.expectEqual(
         intents.AppIntent.toggle_crossfade,
         cmd_cf_toggle.toIntent().?,
     );
 
     const cmd_cf_toggle_word = try IpcCommand.parse("crossfade toggle");
-    try std.testing.expectEqual(CrossfadeAction.toggle, cmd_cf_toggle_word.crossfade);
+    try std.testing.expectEqual(
+        ToggleAction.toggle,
+        cmd_cf_toggle_word.crossfade,
+    );
     try std.testing.expectEqual(
         intents.AppIntent.toggle_crossfade,
         cmd_cf_toggle_word.toIntent().?,
     );
 
     const cmd_stack_true = try IpcCommand.parse("stack_raw_jpeg true");
-    try std.testing.expectEqual(StackingAction.enable, cmd_stack_true.stack_raw_jpeg);
+    try std.testing.expectEqual(
+        ToggleAction.enable,
+        cmd_stack_true.stack_raw_jpeg,
+    );
     try std.testing.expectEqual(
         intents.AppIntent{ .set_raw_jpeg_stacking = true },
         cmd_stack_true.toIntent().?,
     );
 
     const cmd_stack_off = try IpcCommand.parse("stack_raw_jpeg off");
-    try std.testing.expectEqual(StackingAction.disable, cmd_stack_off.stack_raw_jpeg);
+    try std.testing.expectEqual(
+        ToggleAction.disable,
+        cmd_stack_off.stack_raw_jpeg,
+    );
     try std.testing.expectEqual(
         intents.AppIntent{ .set_raw_jpeg_stacking = false },
         cmd_stack_off.toIntent().?,
     );
 
     const cmd_stack_toggle = try IpcCommand.parse("stack_raw_jpeg");
-    try std.testing.expectEqual(StackingAction.toggle, cmd_stack_toggle.stack_raw_jpeg);
+    try std.testing.expectEqual(
+        ToggleAction.toggle,
+        cmd_stack_toggle.stack_raw_jpeg,
+    );
     try std.testing.expectEqual(
         intents.AppIntent.toggle_raw_jpeg_stacking,
         cmd_stack_toggle.toIntent().?,
@@ -1529,28 +1409,31 @@ test "IpcCommand parsing" {
     );
 
     const cmd_cmp_true = try IpcCommand.parse("compare true");
-    try std.testing.expectEqual(CompareAction.enable, cmd_cmp_true.compare);
+    try std.testing.expectEqual(ToggleAction.enable, cmd_cmp_true.compare);
     try std.testing.expectEqual(
         intents.AppIntent{ .adjust = .{ .set_compare = true } },
         cmd_cmp_true.toIntent().?,
     );
 
     const cmd_cmp_off = try IpcCommand.parse("compare off");
-    try std.testing.expectEqual(CompareAction.disable, cmd_cmp_off.compare);
+    try std.testing.expectEqual(ToggleAction.disable, cmd_cmp_off.compare);
     try std.testing.expectEqual(
         intents.AppIntent{ .adjust = .{ .set_compare = false } },
         cmd_cmp_off.toIntent().?,
     );
 
     const cmd_cmp_toggle = try IpcCommand.parse("compare");
-    try std.testing.expectEqual(CompareAction.toggle, cmd_cmp_toggle.compare);
+    try std.testing.expectEqual(ToggleAction.toggle, cmd_cmp_toggle.compare);
     try std.testing.expectEqual(
         intents.AppIntent{ .adjust = .toggle_compare },
         cmd_cmp_toggle.toIntent().?,
     );
 
     const cmd_cmp_toggle_word = try IpcCommand.parse("compare toggle");
-    try std.testing.expectEqual(CompareAction.toggle, cmd_cmp_toggle_word.compare);
+    try std.testing.expectEqual(
+        ToggleAction.toggle,
+        cmd_cmp_toggle_word.compare,
+    );
     try std.testing.expectEqual(
         intents.AppIntent{ .adjust = .toggle_compare },
         cmd_cmp_toggle_word.toIntent().?,
@@ -1805,7 +1688,7 @@ test "IpcCommand parsing" {
     const cmd_manga_on = try IpcCommand.parse("manga on");
     try std.testing.expect(cmd_manga_on.manga);
     const cmd_thumb_off = try IpcCommand.parse("thumb off");
-    try std.testing.expectEqual(ThumbAction.disable, cmd_thumb_off.thumb);
+    try std.testing.expectEqual(ToggleAction.disable, cmd_thumb_off.thumb);
     const cmd_precache = try IpcCommand.parse("precache");
     try std.testing.expectEqual(
         intents.AppIntent.precache_directory,

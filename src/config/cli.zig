@@ -392,15 +392,15 @@ fn parseZoomPreset(val: []const u8) ?ZoomPreset {
     return ZoomPreset.parse(val);
 }
 
+const max_socket_path_len: usize = 104;
+
+fn isValidSocketPath(val: []const u8) bool {
+    return val.len > 0 and val.len < max_socket_path_len;
+}
+
 /// Parses a `<W>x<H>` or `<W>X<H>` positive dimension string.
 pub fn parsePreviewSize(val: []const u8) ?PositiveDimsU32 {
-    const sep = std.mem.findScalar(u8, val, 'x') orelse
-        std.mem.findScalar(u8, val, 'X') orelse
-        return null;
-    const w = std.fmt.parseInt(u32, val[0..sep], 10) catch return null;
-    const h = std.fmt.parseInt(u32, val[sep + 1 ..], 10) catch return null;
-    if (w == 0 or h == 0) return null;
-    return .{ .w = w, .h = h };
+    return PositiveDimsU32.parseWxH(val, null);
 }
 
 /// Parses an idle timeout duration in seconds (`300`, `300s`, `5m`, `1h`, or
@@ -502,7 +502,7 @@ pub fn parseArgsIterator(args_it: anytype, gpa: std.mem.Allocator) !ParsedArgs {
                             }
                             return error.MissingFlagValue;
                         };
-                        if (val.len == 0 or val.len >= 104) {
+                        if (!isValidSocketPath(val)) {
                             if (!builtin.is_test) {
                                 std.log.err(
                                     "Invalid socket path length: {s}",
@@ -707,7 +707,7 @@ pub fn parseIpcArgsIterator(
                             }
                             return error.MissingFlagValue;
                         };
-                        if (val.len == 0 or val.len >= 104) {
+                        if (!isValidSocketPath(val)) {
                             if (!builtin.is_test) {
                                 std.log.err(
                                     "Invalid socket path length: {s}",
@@ -748,7 +748,7 @@ pub fn parseIpcArgsIterator(
         }
 
         if (!in_command and socket_path == null and looksLikeSocketPath(arg)) {
-            if (arg.len == 0 or arg.len >= 104) {
+            if (!isValidSocketPath(arg)) {
                 if (!builtin.is_test) {
                     std.log.err("Invalid socket path length: {s}", .{arg});
                 }

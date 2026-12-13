@@ -28,6 +28,27 @@ pub const PositiveDimsU32 = struct {
             .h = @intCast(@min(h_i, max_i64)),
         };
     }
+
+    /// Parses a `<W>x<H>` or `<W>X<H>` positive integer dimension string.
+    /// When `max_dim` is non-null, positive axes are clamped to `max_dim`.
+    /// Returns `null` on invalid syntax, non-positive axes, or overflow.
+    pub fn parseWxH(val: []const u8, max_dim: ?u32) ?PositiveDimsU32 {
+        const sep = std.mem.findScalar(u8, val, 'x') orelse
+            std.mem.findScalar(u8, val, 'X') orelse
+            return null;
+        if (max_dim) |cap| {
+            const w = std.fmt.parseInt(i64, val[0..sep], 10) catch
+                return null;
+            const h = std.fmt.parseInt(i64, val[sep + 1 ..], 10) catch
+                return null;
+            return initClamped(w, h, cap);
+        }
+        const w = std.fmt.parseInt(u32, val[0..sep], 10) catch return null;
+        const h = std.fmt.parseInt(u32, val[sep + 1 ..], 10) catch
+            return null;
+        if (w == 0 or h == 0) return null;
+        return .{ .w = w, .h = h };
+    }
 };
 
 /// Display DPI scale factor mapping between logical UI points and physical
@@ -596,4 +617,27 @@ test "canonicalF32Bits and UvRect.hash ignore -0.0 and null payload residue" {
     var h3 = std.hash.Wyhash.init(0);
     uv_with_dims.hash(&h3);
     try std.testing.expect(h1.final() != h3.final());
+}
+
+test "PositiveDimsU32.parseWxH validates and optionally clamps" {
+    try std.testing.expectEqual(
+        PositiveDimsU32{ .w = 800, .h = 600 },
+        PositiveDimsU32.parseWxH("800x600", null).?,
+    );
+    try std.testing.expectEqual(
+        PositiveDimsU32{ .w = 1920, .h = 1080 },
+        PositiveDimsU32.parseWxH("1920X1080", null).?,
+    );
+    try std.testing.expectEqual(
+        PositiveDimsU32{ .w = 4096, .h = 2048 },
+        PositiveDimsU32.parseWxH("9999x2048", 4096).?,
+    );
+    try std.testing.expect(PositiveDimsU32.parseWxH("0x600", null) == null);
+    try std.testing.expect(PositiveDimsU32.parseWxH("800x0", 4096) == null);
+    try std.testing.expect(PositiveDimsU32.parseWxH("-10x600", 4096) == null);
+    try std.testing.expect(PositiveDimsU32.parseWxH("800", null) == null);
+    try std.testing.expect(PositiveDimsU32.parseWxH("800xabc", null) == null);
+    try std.testing.expect(
+        PositiveDimsU32.parseWxH("5000000000x10", null) == null,
+    );
 }

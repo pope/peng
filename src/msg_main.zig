@@ -102,31 +102,6 @@ fn spawnServerProcess(
     });
 }
 
-fn nextSpaceToken(rest: *[]const u8) ?[]const u8 {
-    const trimmed = std.mem.trimStart(u8, rest.*, " \t\r\n");
-    if (trimmed.len == 0) {
-        rest.* = trimmed;
-        return null;
-    }
-    if (trimmed[0] == '"') {
-        if (std.mem.findScalarPos(u8, trimmed, 1, '"')) |end_q| {
-            rest.* = trimmed[end_q + 1 ..];
-            return trimmed[1..end_q];
-        }
-    }
-    var end: usize = 0;
-    while (end < trimmed.len and
-        trimmed[end] != ' ' and
-        trimmed[end] != '\t' and
-        trimmed[end] != '\r' and
-        trimmed[end] != '\n')
-    {
-        end += 1;
-    }
-    rest.* = trimmed[end..];
-    return trimmed[0..end];
-}
-
 fn resolveOutputPathAlloc(
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -147,14 +122,6 @@ fn resolveOutputPathAlloc(
     return std.Io.Dir.path.join(gpa, &.{ dir_buf[0..dir_len], base });
 }
 
-fn isPreviewVerb(cmd: []const u8) bool {
-    return std.mem.eql(u8, cmd, "preview") or
-        std.mem.eql(u8, cmd, "preview-kitty") or
-        std.mem.eql(u8, cmd, "preview-clear") or
-        std.mem.eql(u8, cmd, "preview_clear") or
-        std.mem.eql(u8, cmd, "clear-and-preview");
-}
-
 fn preparePreviewCommand(
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -163,9 +130,7 @@ fn preparePreviewCommand(
     raw_rest: []const u8,
     command_ptr: *[]u8,
 ) !PreviewClientMode {
-    var clear_first = std.mem.eql(u8, cmd, "preview-clear") or
-        std.mem.eql(u8, cmd, "preview_clear") or
-        std.mem.eql(u8, cmd, "clear-and-preview");
+    var clear_first = ipc.isPreviewClearVerb(cmd);
     var size: PreviewSize = .default;
     var saw_end_of_options = false;
     var protocol: ProtocolMode = .auto;
@@ -181,7 +146,7 @@ fn preparePreviewCommand(
             break;
         }
         var probe = rest;
-        const tok = nextSpaceToken(&probe) orelse break;
+        const tok = ipc.nextPreviewToken(&probe) orelse break;
         if (std.mem.eql(u8, tok, "--")) {
             saw_end_of_options = true;
             rest = std.mem.trim(u8, probe, " \t\r\n");
@@ -201,7 +166,7 @@ fn preparePreviewCommand(
             }
         }
         if (std.mem.eql(u8, tok, "--size")) {
-            const val = nextSpaceToken(&probe) orelse {
+            const val = ipc.nextPreviewToken(&probe) orelse {
                 std.log.err("Missing value for --size.", .{});
                 return error.InvalidPreviewArgs;
             };
@@ -214,7 +179,7 @@ fn preparePreviewCommand(
             continue;
         }
         if (std.mem.eql(u8, tok, "--cells")) {
-            const val = nextSpaceToken(&probe) orelse {
+            const val = ipc.nextPreviewToken(&probe) orelse {
                 std.log.err("Missing value for --cells.", .{});
                 return error.InvalidPreviewArgs;
             };
@@ -230,7 +195,7 @@ fn preparePreviewCommand(
             continue;
         }
         if (std.mem.eql(u8, tok, "--protocol")) {
-            const val = nextSpaceToken(&probe) orelse {
+            const val = ipc.nextPreviewToken(&probe) orelse {
                 std.log.err("Missing value for --protocol.", .{});
                 return error.InvalidPreviewArgs;
             };
@@ -245,7 +210,7 @@ fn preparePreviewCommand(
             continue;
         }
         if (std.mem.eql(u8, tok, "--output") or std.mem.eql(u8, tok, "-o")) {
-            const val = nextSpaceToken(&probe) orelse {
+            const val = ipc.nextPreviewToken(&probe) orelse {
                 std.log.err("Missing value for --output.", .{});
                 return error.InvalidPreviewArgs;
             };
@@ -389,8 +354,8 @@ fn prepareCommand(
     command_ptr: *[]u8,
 ) !PreviewClientMode {
     var rest = std.mem.trim(u8, command_ptr.*, " \t\r\n");
-    const cmd = nextSpaceToken(&rest) orelse return .none;
-    if (isPreviewVerb(cmd)) {
+    const cmd = ipc.nextPreviewToken(&rest) orelse return .none;
+    if (ipc.isPreviewVerb(cmd)) {
         return preparePreviewCommand(
             gpa,
             io,
