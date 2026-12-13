@@ -165,6 +165,7 @@ pub const TitleDisplay = union(enum) {
 
 pub const EDIT_PANEL_WIDTH: f32 = 280.0;
 pub const EDIT_PANEL_PADDING: f32 = 16.0;
+pub const SLIDER_KNOB_ACTIVE_DIAMETER: f32 = 16.0;
 
 /// Side panel state managing visibility and width for image adjustments.
 pub const EditPanelState = struct {

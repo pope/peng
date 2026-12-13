@@ -58,6 +58,28 @@ pub const ActiveWindow = struct {
         }
     }
 
+    /// Synchronizes OS screensaver inhibition with `inhibit`, invoking SDL
+    /// only when the cached inhibition flag actually changes.
+    pub fn syncScreensaverInhibition(self: *ActiveWindow, inhibit: bool) void {
+        if (self.screensaver_inhibited == inhibit) return;
+        self.screensaver_inhibited = inhibit;
+        if (inhibit) {
+            if (!sdl.disableScreenSaver()) {
+                std.log.warn(
+                    "SDL_DisableScreenSaver failed: {s}",
+                    .{sdl.getError()},
+                );
+            }
+        } else {
+            if (!sdl.enableScreenSaver()) {
+                std.log.warn(
+                    "SDL_EnableScreenSaver failed: {s}",
+                    .{sdl.getError()},
+                );
+            }
+        }
+    }
+
     /// Frees the cached window title string allocation if present and releases
     /// any active OS screensaver inhibition and system cursor handles.
     pub fn deinit(self: *ActiveWindow, gpa: std.mem.Allocator) void {
@@ -72,15 +94,7 @@ pub const ActiveWindow = struct {
             },
         }
         self.cursor = .uninitialized;
-        if (self.screensaver_inhibited) {
-            self.screensaver_inhibited = false;
-            if (!sdl.enableScreenSaver()) {
-                std.log.warn(
-                    "SDL_EnableScreenSaver failed: {s}",
-                    .{sdl.getError()},
-                );
-            }
-        }
+        self.syncScreensaverInhibition(false);
         if (self.cached_title) |t| {
             gpa.free(t);
             self.cached_title = null;

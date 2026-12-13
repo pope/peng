@@ -170,6 +170,17 @@ pub const ViewerState = struct {
         return self.animations.hasActiveAnimations();
     }
 
+    /// Settles all active animations, image crossfade transitions, and
+    /// continuous pan/zoom/drag motion when the window is suspended.
+    pub fn settleSuspendedMotion(self: *ViewerState) void {
+        self.animations.settleAll();
+        self.animations.setImmediate(.image_crossfade, 1.0);
+        self.image_transition = .none;
+        self.pan_controller.reset();
+        self.zoom_controller.reset();
+        self.drag_state = .none;
+    }
+
     /// Associates an override rotation angle with an image file path in the
     /// rotation map.
     pub fn putRotation(

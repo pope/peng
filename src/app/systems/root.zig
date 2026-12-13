@@ -125,15 +125,8 @@ pub fn runUpdatePhase(
     };
 
     const is_suspended = app_state.display.isSuspended();
-    if (parsed_test_mode or is_suspended) {
-        app_state.viewer.animations.settleAll();
-        app_state.viewer.zoom_controller.reset();
-    }
     if (is_suspended) {
-        app_state.viewer.animations.setImmediate(.image_crossfade, 1.0);
-        app_state.viewer.image_transition = .none;
-        app_state.viewer.pan_controller.reset();
-        app_state.viewer.drag_state = .none;
+        app_state.viewer.settleSuspendedMotion();
         switch (app_state.viewer.ui.palette.lifecycle) {
             .closing => app_state.viewer.ui.palette.reset(),
             .closed, .open => {},
@@ -159,6 +152,9 @@ pub fn runUpdatePhase(
             },
             .none => {},
         }
+    } else if (parsed_test_mode) {
+        app_state.viewer.animations.settleAll();
+        app_state.viewer.zoom_controller.reset();
     }
     app_state.viewer.navigation.slideshow.syncClock(
         ctx.now_ms,

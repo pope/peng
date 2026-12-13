@@ -198,36 +198,16 @@ fn prepareCacheTextures(state: *AppState, now_ms: u64) bool {
             const conv_ms = state.upload_stage_result;
             state.upload_stage_result = null;
             state.pending_gpu_upload = .idle;
-            var surface_transferred = false;
-            defer {
-                if (pending.thumb_write) |tw| {
-                    if (!surface_transferred) {
-                        tw.surface.destroy();
-                    }
-                }
-                if (state.workers.active_decode_threads.load(.acquire) == 0) {
-                    sdl.reclaimProcessHeap();
-                }
-            }
-            if (gpu.finishAsyncUpload(
-                state.io,
+            if (finalizeStagedGpuUpload(
+                state,
                 gpu_dev,
+                pending.key,
+                pending.meta,
+                pending.thumb_write,
                 pending.prepared,
                 conv_ms,
-            )) |res| {
+            )) {
                 did_upload = true;
-                completeGpuUpload(
-                    state,
-                    pending.key,
-                    pending.meta,
-                    pending.thumb_write,
-                    res,
-                    gpu_dev,
-                    ImageCache.DEFAULT_MAX_VRAM_BYTES,
-                    &surface_transferred,
-                );
-            } else {
-                handleGpuUploadFailure(state, pending.key);
             }
         },
     }
@@ -431,16 +411,15 @@ fn prepareCacheTextures(state: *AppState, now_ms: u64) bool {
     return did_upload;
 }
 
-fn finishSyncStagedUpload(
+fn finalizeStagedGpuUpload(
     state: *AppState,
     gpu_dev: sdl.gpu.Device,
     key: ImageCacheKey,
     meta: PendingUploadMetadata,
     thumb_write: ?PendingThumbWrite,
-    started: BeginAsyncUploadResult,
+    prepared: gpu.PreparedGpuUpload,
+    conv_ms: ?f64,
 ) bool {
-    var job = started.job;
-    const conv_ms = job.executeStagingCopy(state.io);
     var surface_transferred = false;
     defer {
         if (thumb_write) |tw| {
@@ -455,7 +434,7 @@ fn finishSyncStagedUpload(
     if (gpu.finishAsyncUpload(
         state.io,
         gpu_dev,
-        started.prepared,
+        prepared,
         conv_ms,
     )) |res| {
         completeGpuUpload(
@@ -472,6 +451,27 @@ fn finishSyncStagedUpload(
     }
     handleGpuUploadFailure(state, key);
     return false;
+}
+
+fn finishSyncStagedUpload(
+    state: *AppState,
+    gpu_dev: sdl.gpu.Device,
+    key: ImageCacheKey,
+    meta: PendingUploadMetadata,
+    thumb_write: ?PendingThumbWrite,
+    started: BeginAsyncUploadResult,
+) bool {
+    var job = started.job;
+    const conv_ms = job.executeStagingCopy(state.io);
+    return finalizeStagedGpuUpload(
+        state,
+        gpu_dev,
+        key,
+        meta,
+        thumb_write,
+        started.prepared,
+        conv_ms,
+    );
 }
 
 fn enqueueDecodedThumbWrite(

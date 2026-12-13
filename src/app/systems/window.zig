@@ -60,12 +60,7 @@ pub fn sysSyncWindowVisibility(ctx: FrameContext) void {
     }
     if (!was_suspended and state.display.isSuspended()) {
         state.viewer.ui.interaction.reset();
-        state.viewer.animations.settleAll();
-        state.viewer.animations.setImmediate(.image_crossfade, 1.0);
-        state.viewer.image_transition = .none;
-        state.viewer.pan_controller.reset();
-        state.viewer.zoom_controller.reset();
-        state.viewer.drag_state = .none;
+        state.viewer.settleSuspendedMotion();
     }
 }
 
@@ -123,25 +118,7 @@ pub fn sysSyncWindow(ctx: FrameContext) void {
                         };
                 }
 
-                const inhibit = shouldInhibitScreensaver(state);
-                if (win.screensaver_inhibited != inhibit) {
-                    win.screensaver_inhibited = inhibit;
-                    if (inhibit) {
-                        if (!sdl.disableScreenSaver()) {
-                            std.log.warn(
-                                "SDL_DisableScreenSaver failed: {s}",
-                                .{sdl.getError()},
-                            );
-                        }
-                    } else {
-                        if (!sdl.enableScreenSaver()) {
-                            std.log.warn(
-                                "SDL_EnableScreenSaver failed: {s}",
-                                .{sdl.getError()},
-                            );
-                        }
-                    }
-                }
+                win.syncScreensaverInhibition(shouldInhibitScreensaver(state));
                 const desired_cursor: sdl.SystemCursor =
                     if (state.viewer.ui.interaction.isPointerOverInteractive())
                         .pointer
@@ -154,15 +131,7 @@ pub fn sysSyncWindow(ctx: FrameContext) void {
         .hidden => |*b| switch (b.*) {
             .windowed => |*win| {
                 win.syncCursor(.default);
-                if (win.screensaver_inhibited) {
-                    win.screensaver_inhibited = false;
-                    if (!sdl.enableScreenSaver()) {
-                        std.log.warn(
-                            "SDL_EnableScreenSaver failed: {s}",
-                            .{sdl.getError()},
-                        );
-                    }
-                }
+                win.syncScreensaverInhibition(false);
             },
             .headless => {},
         },

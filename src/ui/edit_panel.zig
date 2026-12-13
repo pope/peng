@@ -79,7 +79,10 @@ pub fn renderSlider(
     else
         0.0;
 
-    const knob_d: f32 = if (is_active or is_hovered) 16.0 else 14.0;
+    const knob_d: f32 = if (is_active or is_hovered)
+        state.SLIDER_KNOB_ACTIVE_DIAMETER
+    else
+        14.0;
     const usable_w = @max(track_w - knob_d, 1.0);
     const knob_x = t * usable_w;
 

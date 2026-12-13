@@ -143,6 +143,23 @@ fn handlePaletteDirectoryDrillDown(ctx: FrameContext) !void {
     try self.loadPaletteDirectory(path_copy, null, false);
 }
 
+fn handlePaletteDirectoryStepUp(ctx: FrameContext) !void {
+    const self = ctx.state;
+    const palette = &self.viewer.ui.palette;
+    const parent_buf = try ctx.frame_allocator.alloc(
+        u8,
+        std.Io.Dir.max_path_bytes,
+    );
+    defer ctx.frame_allocator.free(parent_buf);
+    if (getParentDirBuf(
+        palette.current_nav_dir.items,
+        parent_buf,
+    )) |parent_dir| {
+        palette.query.clearRetainingCapacity();
+        try self.loadPaletteDirectory(parent_dir, null, false);
+    }
+}
+
 /// Handles keyboard shortcut navigation keys (Escape, Up/Down, Left/Right,
 /// PageUp/PageDown, Return, Backspace) while a command palette overlay is
 /// active.
@@ -205,22 +222,7 @@ fn handlePaletteKeys(
             if (palette.openMode()) |mode| switch (mode) {
                 .directory_navigator => {
                     if (key == .tab and mod.shift) {
-                        const parent_buf = try ctx.frame_allocator.alloc(
-                            u8,
-                            std.Io.Dir.max_path_bytes,
-                        );
-                        defer ctx.frame_allocator.free(parent_buf);
-                        if (getParentDirBuf(
-                            palette.current_nav_dir.items,
-                            parent_buf,
-                        )) |parent_dir| {
-                            palette.query.clearRetainingCapacity();
-                            try self.loadPaletteDirectory(
-                                parent_dir,
-                                null,
-                                false,
-                            );
-                        }
+                        try handlePaletteDirectoryStepUp(ctx);
                     } else {
                         try handlePaletteDirectoryDrillDown(ctx);
                     }
@@ -232,18 +234,7 @@ fn handlePaletteKeys(
         .left => {
             if (palette.openMode()) |mode| switch (mode) {
                 .directory_navigator => {
-                    const parent_buf = try ctx.frame_allocator.alloc(
-                        u8,
-                        std.Io.Dir.max_path_bytes,
-                    );
-                    defer ctx.frame_allocator.free(parent_buf);
-                    if (getParentDirBuf(
-                        palette.current_nav_dir.items,
-                        parent_buf,
-                    )) |parent_dir| {
-                        palette.query.clearRetainingCapacity();
-                        try self.loadPaletteDirectory(parent_dir, null, false);
-                    }
+                    try handlePaletteDirectoryStepUp(ctx);
                     return true;
                 },
                 .files, .actions, .prompt => {},
@@ -278,18 +269,7 @@ fn handlePaletteKeys(
             }
             if (palette.openMode()) |mode| switch (mode) {
                 .directory_navigator => {
-                    const parent_buf = try ctx.frame_allocator.alloc(
-                        u8,
-                        std.Io.Dir.max_path_bytes,
-                    );
-                    defer ctx.frame_allocator.free(parent_buf);
-                    if (getParentDirBuf(
-                        palette.current_nav_dir.items,
-                        parent_buf,
-                    )) |parent_dir| {
-                        palette.query.clearRetainingCapacity();
-                        try self.loadPaletteDirectory(parent_dir, null, false);
-                    }
+                    try handlePaletteDirectoryStepUp(ctx);
                     return true;
                 },
                 .files, .actions, .prompt => {},
