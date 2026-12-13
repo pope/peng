@@ -53,7 +53,7 @@ const CpuReadback = struct {
 /// transmission or post-render emission.
 pub const EncodedPayload = union(enum) {
     vaxis_kitty_pre_encoded: struct {
-        b64: []u8,
+        b64: std.ArrayList(u8),
         w: u16,
         h: u16,
         format: vaxis.Image.TransmitFormat,
@@ -79,8 +79,8 @@ pub const EncodedPayload = union(enum) {
     ) void {
         switch (self.*) {
             .vaxis_kitty_pre_encoded => |*k| {
-                gpa.free(k.b64);
-                k.b64 = &.{};
+                k.b64.deinit(gpa);
+                k.b64 = .empty;
             },
             .vaxis_kitty_transfer => |*t| {
                 if (t.transfer) |tr| {
@@ -94,6 +94,7 @@ pub const EncodedPayload = union(enum) {
                     pr.pending_transfer = null;
                 }
                 pr.bytes.deinit(gpa);
+                pr.bytes = .empty;
             },
         }
     }
@@ -192,8 +193,8 @@ pub fn FrameEncoder(comptime Key: type) type {
         // Two-slot pool allows the main thread to stage frame N+1 while the
         // worker still holds frame N's buffer without alloc/memset churn.
         recycle_bufs: [2]?[]u8 = .{ null, null },
-        // Two-slot pool for post-render output payloads (Sixel/iTerm2/Kitty
-        // fallback) so steady-state frames avoid multi-MB mmap/munmap churn.
+        // Two-slot pool for post-render and `.vaxis_kitty_pre_encoded` base64
+        // output payloads so steady-state frames avoid multi-MB mmap churn.
         recycle_out_bufs: [2]std.ArrayList(u8) = .{ .empty, .empty },
         generation: u64 = 0,
         stopping: bool = false,
@@ -374,8 +375,9 @@ pub fn FrameEncoder(comptime Key: type) type {
             self.mutex.unlock(self.io);
         }
 
-        /// Releases `frame`, recycling any retained `.post_render` output
-        /// buffer capacity back into `self.recycle_out_bufs` for reuse.
+        /// Releases `frame`, recycling any retained `.post_render` or
+        /// `.vaxis_kitty_pre_encoded` output buffer capacity back into
+        /// `self.recycle_out_bufs` for reuse.
         pub fn recycleCompletedFrame(self: *Self, frame: *Frame) void {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
@@ -432,7 +434,10 @@ pub fn FrameEncoder(comptime Key: type) type {
         fn recycleFrameLocked(self: *Self, frame: *Frame) void {
             switch (frame.payload) {
                 .post_render => |*pr| self.recycleOutputBufLocked(&pr.bytes),
-                .vaxis_kitty_pre_encoded, .vaxis_kitty_transfer => {},
+                .vaxis_kitty_pre_encoded => |*k| self.recycleOutputBufLocked(
+                    &k.b64,
+                ),
+                .vaxis_kitty_transfer => {},
             }
             frame.deinit(self.gpa, self.io);
         }
@@ -563,6 +568,7 @@ fn encodeJobOffThread(
                         readback,
                         w_u16,
                         h_u16,
+                        out_buf,
                     ),
                     .direct => try encodeVaxisKittyPngPayload(
                         gpa,
@@ -573,6 +579,7 @@ fn encodeJobOffThread(
                         compressed,
                         w_u16,
                         h_u16,
+                        out_buf,
                     ),
                     .shm => shm_blk: {
                         const transfer = switch (readback.format) {
@@ -633,6 +640,7 @@ fn encodeJobOffThread(
                                 compressed,
                                 w_u16,
                                 h_u16,
+                                out_buf,
                             );
                         }
                         const local_res = switch (readback.format) {
@@ -676,6 +684,7 @@ fn encodeJobOffThread(
                                     readback,
                                     w_u16,
                                     h_u16,
+                                    out_buf,
                                 )
                             else
                                 try encodeVaxisKittyPngPayload(
@@ -687,6 +696,7 @@ fn encodeJobOffThread(
                                     compressed,
                                     w_u16,
                                     h_u16,
+                                    out_buf,
                                 );
                         }
                     },
@@ -977,6 +987,19 @@ fn encodeReadbackPng(
     );
 }
 
+fn encodeBase64IntoBuf(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    out_buf: *std.ArrayList(u8),
+    raw: []const u8,
+) !std.ArrayList(u8) {
+    try out_buf.resize(gpa, termgfx.base64.calcSize(raw.len));
+    _ = termgfx.base64.encodeParallel(io, out_buf.items, raw);
+    const owned = out_buf.*;
+    out_buf.* = .empty;
+    return owned;
+}
+
 fn encodeVaxisKittyPngPayload(
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -986,6 +1009,7 @@ fn encodeVaxisKittyPngPayload(
     compressed: bool,
     w_u16: u16,
     h_u16: u16,
+    out_buf: *std.ArrayList(u8),
 ) !EncodedPayload {
     const png = try encodeReadbackPng(
         gpa,
@@ -996,9 +1020,7 @@ fn encodeVaxisKittyPngPayload(
         compressed,
     );
     defer gpa.free(png);
-    const b64 = try gpa.alloc(u8, termgfx.base64.calcSize(png.len));
-    errdefer gpa.free(b64);
-    _ = termgfx.base64.encodeParallel(io, b64, png);
+    const b64 = try encodeBase64IntoBuf(gpa, io, out_buf, png);
     return .{
         .vaxis_kitty_pre_encoded = .{
             .b64 = b64,
@@ -1016,6 +1038,7 @@ fn encodeVaxisKittyRawPayload(
     readback: CpuReadback,
     w_u16: u16,
     h_u16: u16,
+    out_buf: *std.ArrayList(u8),
 ) !EncodedPayload {
     if (w_u16 == 0 or h_u16 == 0) return error.InvalidDimensions;
     const h_usize: usize = @as(usize, h_u16);
@@ -1034,15 +1057,14 @@ fn encodeVaxisKittyRawPayload(
             if (required_bytes > readback.pixels.len) {
                 return error.BufferTooSmall;
             }
-            const b64 = try gpa.alloc(u8, termgfx.base64.calcSize(total_bytes));
-            errdefer gpa.free(b64);
-            if (readback.pitch == rgb_row_bytes) {
-                _ = termgfx.base64.encodeParallel(
+            const b64 = if (readback.pitch == rgb_row_bytes)
+                try encodeBase64IntoBuf(
+                    gpa,
                     io,
-                    b64,
+                    out_buf,
                     readback.pixels[0..total_bytes],
-                );
-            } else {
+                )
+            else blk: {
                 const packed_rgb = try encode_alloc.alloc(u8, total_bytes);
                 defer encode_alloc.free(packed_rgb);
                 for (0..h_usize) |row| {
@@ -1053,8 +1075,13 @@ fn encodeVaxisKittyRawPayload(
                         readback.pixels[src_start .. src_start + rgb_row_bytes],
                     );
                 }
-                _ = termgfx.base64.encodeParallel(io, b64, packed_rgb);
-            }
+                break :blk try encodeBase64IntoBuf(
+                    gpa,
+                    io,
+                    out_buf,
+                    packed_rgb,
+                );
+            };
             return .{
                 .vaxis_kitty_pre_encoded = .{
                     .b64 = b64,
@@ -1091,9 +1118,7 @@ fn encodeVaxisKittyRawPayload(
             readback.pitch,
             readback.dims,
         );
-        const b64 = try gpa.alloc(u8, termgfx.base64.calcSize(rgb.len));
-        errdefer gpa.free(b64);
-        _ = termgfx.base64.encodeParallel(io, b64, rgb);
+        const b64 = try encodeBase64IntoBuf(gpa, io, out_buf, rgb);
         return .{
             .vaxis_kitty_pre_encoded = .{
                 .b64 = b64,
@@ -1106,15 +1131,14 @@ fn encodeVaxisKittyRawPayload(
 
     const total_bytes = std.math.mul(usize, row_bytes, h_usize) catch
         return error.DimensionsTooLarge;
-    const b64 = try gpa.alloc(u8, termgfx.base64.calcSize(total_bytes));
-    errdefer gpa.free(b64);
-    if (readback.pitch == row_bytes) {
-        _ = termgfx.base64.encodeParallel(
+    const b64 = if (readback.pitch == row_bytes)
+        try encodeBase64IntoBuf(
+            gpa,
             io,
-            b64,
+            out_buf,
             readback.pixels[0..total_bytes],
-        );
-    } else {
+        )
+    else blk: {
         const packed_rgba = try encode_alloc.alloc(u8, total_bytes);
         defer encode_alloc.free(packed_rgba);
         for (0..h_usize) |row| {
@@ -1125,8 +1149,8 @@ fn encodeVaxisKittyRawPayload(
                 readback.pixels[src_start .. src_start + row_bytes],
             );
         }
-        _ = termgfx.base64.encodeParallel(io, b64, packed_rgba);
-    }
+        break :blk try encodeBase64IntoBuf(gpa, io, out_buf, packed_rgba);
+    };
     return .{
         .vaxis_kitty_pre_encoded = .{
             .b64 = b64,
@@ -1349,23 +1373,36 @@ test "FrameEncoder encodes Kitty direct PNG, notifies, and recycles staging" {
     try std.testing.expect(enc.hasCompleted());
     try std.testing.expect(enc.hasKey(42));
 
-    var frame = enc.takeCompleted().?;
-    defer frame.deinit(gpa, io);
-    try std.testing.expectEqual(@as(u64, 42), frame.key);
-    switch (frame.payload) {
-        .vaxis_kitty_pre_encoded => |k| {
-            try std.testing.expectEqual(@as(u16, 4), k.w);
-            try std.testing.expectEqual(@as(u16, 4), k.h);
-            try std.testing.expectEqual(
-                vaxis.Image.TransmitFormat.png,
-                k.format,
-            );
-            try std.testing.expect(k.b64.len > 0);
-        },
-        .vaxis_kitty_transfer, .post_render => {
-            return error.UnexpectedPayload;
-        },
-    }
+    const b64_ptr = blk: {
+        var frame = enc.takeCompleted().?;
+        errdefer frame.deinit(gpa, io);
+        try std.testing.expectEqual(@as(u64, 42), frame.key);
+        switch (frame.payload) {
+            .vaxis_kitty_pre_encoded => |k| {
+                try std.testing.expectEqual(@as(u16, 4), k.w);
+                try std.testing.expectEqual(@as(u16, 4), k.h);
+                try std.testing.expectEqual(
+                    vaxis.Image.TransmitFormat.png,
+                    k.format,
+                );
+                try std.testing.expect(k.b64.items.len > 0);
+            },
+            .vaxis_kitty_transfer, .post_render => {
+                return error.UnexpectedPayload;
+            },
+        }
+        const ptr = frame.payload.vaxis_kitty_pre_encoded.b64.items.ptr;
+        enc.recycleCompletedFrame(&frame);
+        break :blk ptr;
+    };
+
+    // Recycling a .vaxis_kitty_pre_encoded frame returns its b64 buffer to the
+    // output pool for reuse.
+    enc.mutex.lockUncancelable(io);
+    var reused = enc.takeOutputBufLocked();
+    enc.mutex.unlock(io);
+    defer reused.deinit(gpa);
+    try std.testing.expectEqual(b64_ptr, reused.items.ptr);
 
     // Staging buffer was recycled and can be reacquired without reallocating.
     const buf2 = try enc.acquireStagingBuf(@as(usize, pitch) * h);
@@ -1464,7 +1501,7 @@ test "encodeJobOffThread handles RGB24 direct_rgba and temp_file transfers" {
                 k.format,
             );
             var decoded: [expected_rgb.len]u8 = undefined;
-            try std.base64.standard.Decoder.decode(&decoded, k.b64);
+            try std.base64.standard.Decoder.decode(&decoded, k.b64.items);
             try std.testing.expectEqualSlices(u8, &expected_rgb, &decoded);
         },
         .vaxis_kitty_transfer, .post_render => {

@@ -2310,6 +2310,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                         &vx,
                         tty.writer(),
                     );
+                    const blit_start = std.Io.Clock.awake.now(io);
                     try hb.update(
                         gpa,
                         .{
@@ -2318,6 +2319,10 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                             .dims = rb.dims,
                         },
                         readback_plan.crop,
+                    );
+                    const blit_end = std.Io.Clock.awake.now(io);
+                    last_term_encode_ms = state_pkg.durationToMs(
+                        blit_start.durationTo(blit_end),
                     );
                     pres.last_key = key;
                     rendered_quality = frame_quality;
@@ -2443,26 +2448,8 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
                         } else null,
                     });
                 },
-                .halfblocks => |hb| {
-                    if (hb.pixels.items.len > 0) {
-                        const blit_start = std.Io.Clock.awake.now(io);
-                        tui.canvas.blitHalfblocksToWindow(
-                            hb.crop.subWindow(image_win),
-                            hb.pixels.items,
-                            hb.pitch,
-                            hb.dims,
-                        );
-                        const blit_end = std.Io.Clock.awake.now(io);
-                        last_term_encode_ms = state_pkg.durationToMs(
-                            blit_start.durationTo(blit_end),
-                        );
-                        switch (active_overlay) {
-                            .stats => |*sm| {
-                                sm.term_encode_ms = last_term_encode_ms;
-                            },
-                            .none, .palette, .details => {},
-                        }
-                    }
+                .halfblocks => |*hb| {
+                    hb.blitToWindow(hb.crop.subWindow(image_win));
                 },
                 .none, .kitty_reuse, .post_render => {},
             };

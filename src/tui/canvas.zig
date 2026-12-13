@@ -506,45 +506,102 @@ fn toVaxisColor(color: termgfx.HalfblockColor) vaxis.Color {
     };
 }
 
-/// Blits an RGBA8888 image (`rgba_pixels`, `pitch`, `dims`) into `win` using
-/// Unicode upper half-blocks (`▀`) backed by `termgfx`'s SIMD box sampler so
-/// `vaxis` diffs dirty cells and composites modals cleanly on top of the image.
-pub fn blitHalfblocksToWindow(
-    win: vaxis.Window,
+fn validateHalfblockSource(
     rgba_pixels: []const u8,
     pitch: usize,
     dims: PositiveDimsU32,
-) void {
-    if (win.width == 0 or win.height == 0 or dims.w == 0 or dims.h == 0) {
-        return;
-    }
+) bool {
+    if (dims.w == 0 or dims.h == 0) return false;
     const min_row_bytes = std.math.mul(usize, @as(usize, dims.w), 4) catch
-        return;
-    if (pitch < min_row_bytes) return;
+        return false;
+    if (pitch < min_row_bytes) return false;
     const last_row_off = std.math.mul(
         usize,
         @as(usize, dims.h - 1),
         pitch,
-    ) catch return;
+    ) catch return false;
     const required_bytes = std.math.add(
         usize,
         last_row_off,
         min_row_bytes,
-    ) catch return;
-    if (rgba_pixels.len < required_bytes) return;
+    ) catch return false;
+    return rgba_pixels.len >= required_bytes;
+}
 
-    const cols: u32 = win.width;
-    const rows: u32 = win.height;
-    const half_rows: u32 = rows * 2;
+fn sampleHalfblockCell(
+    rgba_pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+    col: u32,
+    cols: u32,
+    top_idx: u32,
+    half_rows: u32,
+) vaxis.Cell {
+    const top_raw = termgfx.sampleHalfblockBox(
+        rgba_pixels,
+        pitch,
+        dims,
+        col,
+        cols,
+        top_idx,
+        half_rows,
+    );
+    const bot_raw = termgfx.sampleHalfblockBox(
+        rgba_pixels,
+        pitch,
+        dims,
+        col,
+        cols,
+        top_idx + 1,
+        half_rows,
+    );
+    const top = toVaxisColor(top_raw);
+    const bot = toVaxisColor(bot_raw);
 
+    // Never put `.default` on `.fg` of a block glyph (which would draw
+    // in the terminal's foreground text color instead of background).
+    return if (top_raw.eql(bot_raw))
+        .{
+            .char = .{ .grapheme = " ", .width = 1 },
+            .style = .{ .fg = .default, .bg = top },
+        }
+    else switch (top_raw) {
+        .default => .{
+            .char = .{ .grapheme = lower_half_block, .width = 1 },
+            .style = .{ .fg = bot, .bg = .default },
+        },
+        .rgb => .{
+            .char = .{ .grapheme = upper_half_block, .width = 1 },
+            .style = .{ .fg = top, .bg = bot },
+        },
+    };
+}
+
+/// Quantizes an RGBA8888 image (`rgba_pixels`, `pitch`, `dims`) into a
+/// row-major `cols x rows` slice of Unicode half-block `vaxis.Cell`s.
+/// Returns `false` if the dimensions or pixel buffer are invalid.
+pub fn blitHalfblocksToCells(
+    out_cells: []vaxis.Cell,
+    cols_u16: u16,
+    rows_u16: u16,
+    rgba_pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+) bool {
+    if (cols_u16 == 0 or rows_u16 == 0) return false;
+    const total = @as(usize, cols_u16) * @as(usize, rows_u16);
+    if (out_cells.len < total) return false;
+    if (!validateHalfblockSource(rgba_pixels, pitch, dims)) return false;
+
+    const cols: u32 = cols_u16;
+    const half_rows: u32 = @as(u32, rows_u16) * 2;
     var r: u16 = 0;
-    while (r < win.height) : (r += 1) {
+    while (r < rows_u16) : (r += 1) {
         const top_idx: u32 = @as(u32, r) * 2;
-        const bot_idx: u32 = top_idx + 1;
-
+        const row_base = @as(usize, r) * @as(usize, cols_u16);
         var c: u16 = 0;
-        while (c < win.width) : (c += 1) {
-            const top_raw = termgfx.sampleHalfblockBox(
+        while (c < cols_u16) : (c += 1) {
+            out_cells[row_base + c] = sampleHalfblockCell(
                 rgba_pixels,
                 pitch,
                 dims,
@@ -553,60 +610,12 @@ pub fn blitHalfblocksToWindow(
                 top_idx,
                 half_rows,
             );
-            const bot_raw = termgfx.sampleHalfblockBox(
-                rgba_pixels,
-                pitch,
-                dims,
-                c,
-                cols,
-                bot_idx,
-                half_rows,
-            );
-            const top = toVaxisColor(top_raw);
-            const bot = toVaxisColor(bot_raw);
-
-            // Never put `.default` on `.fg` of a block glyph (which would draw
-            // in the terminal's foreground text color instead of background).
-            const cell: vaxis.Cell = if (top_raw.eql(bot_raw))
-                .{
-                    .char = .{ .grapheme = " ", .width = 1 },
-                    .style = .{ .fg = .default, .bg = top },
-                }
-            else switch (top_raw) {
-                .default => .{
-                    .char = .{ .grapheme = lower_half_block, .width = 1 },
-                    .style = .{ .fg = bot, .bg = .default },
-                },
-                .rgb => .{
-                    .char = .{ .grapheme = upper_half_block, .width = 1 },
-                    .style = .{ .fg = top, .bg = bot },
-                },
-            };
-            win.writeCell(c, r, cell);
         }
     }
+    return true;
 }
 
-test "blitHalfblocksToWindow avoids default foreground on transparent edges" {
-    const allocator = std.testing.allocator;
-    var screen = try vaxis.Screen.init(allocator, .{
-        .cols = 3,
-        .rows = 1,
-        .x_pixel = 30,
-        .y_pixel = 20,
-    });
-    defer screen.deinit(allocator);
-
-    const win: vaxis.Window = .{
-        .x_off = 0,
-        .y_off = 0,
-        .parent_x_off = 0,
-        .parent_y_off = 0,
-        .width = 3,
-        .height = 1,
-        .screen = &screen,
-    };
-
+test "blitHalfblocksToCells avoids default foreground on transparent edges" {
     // 3x2 RGBA image:
     // col 0: both transparent -> space with default bg
     // col 1: top transparent, bottom red -> lower half block (fg=red, bg=def)
@@ -615,25 +624,33 @@ test "blitHalfblocksToWindow avoids default foreground on transparent edges" {
         0, 0, 0, 0, 0,   0, 0, 0,   0, 0, 255, 255,
         0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 255, 255,
     };
-    blitHalfblocksToWindow(win, &pixels, 3 * 4, .{ .w = 3, .h = 2 });
+    var cells: [3]vaxis.Cell = undefined;
+    try std.testing.expect(blitHalfblocksToCells(
+        &cells,
+        3,
+        1,
+        &pixels,
+        3 * 4,
+        .{ .w = 3, .h = 2 },
+    ));
 
-    const c0 = win.readCell(0, 0).?;
-    try std.testing.expectEqualStrings(" ", c0.char.grapheme);
-    try std.testing.expectEqual(vaxis.Color.default, c0.style.bg);
+    try std.testing.expectEqualStrings(" ", cells[0].char.grapheme);
+    try std.testing.expectEqual(vaxis.Color.default, cells[0].style.bg);
 
-    const c1 = win.readCell(1, 0).?;
-    try std.testing.expectEqualStrings(lower_half_block, c1.char.grapheme);
+    try std.testing.expectEqualStrings(
+        lower_half_block,
+        cells[1].char.grapheme,
+    );
     try std.testing.expectEqual(
         vaxis.Color{ .rgb = .{ 255, 0, 0 } },
-        c1.style.fg,
+        cells[1].style.fg,
     );
-    try std.testing.expectEqual(vaxis.Color.default, c1.style.bg);
+    try std.testing.expectEqual(vaxis.Color.default, cells[1].style.bg);
 
-    const c2 = win.readCell(2, 0).?;
-    try std.testing.expectEqualStrings(" ", c2.char.grapheme);
+    try std.testing.expectEqualStrings(" ", cells[2].char.grapheme);
     try std.testing.expectEqual(
         vaxis.Color{ .rgb = .{ 0, 0, 255 } },
-        c2.style.bg,
+        cells[2].style.bg,
     );
 }
 
@@ -852,34 +869,26 @@ test "ViewportLayout computes bottom, top, none, child windows, and clamps" {
     try std.testing.expect(none.infobarWindow(root) == null);
 }
 
-test "blitHalfblocksToWindow handles exact, padded, scaled, and invalid" {
-    const allocator = std.testing.allocator;
-    var screen = try vaxis.Screen.init(allocator, .{
-        .cols = 2,
-        .rows = 1,
-        .x_pixel = 16,
-        .y_pixel = 16,
-    });
-    defer screen.deinit(allocator);
+test "blitHalfblocksToCells handles exact, padded, scaled, and invalid" {
+    var cells: [2]vaxis.Cell = undefined;
 
-    const win: vaxis.Window = .{
-        .x_off = 0,
-        .y_off = 0,
-        .parent_x_off = 0,
-        .parent_y_off = 0,
-        .width = 2,
-        .height = 1,
-        .screen = &screen,
-    };
-
-    // Invalid inputs return safely without panicking or writing.
-    blitHalfblocksToWindow(win, &.{}, 0, .{ .w = 0, .h = 0 });
-    blitHalfblocksToWindow(win, &.{}, 4, .{ .w = 2, .h = 2 });
-    blitHalfblocksToWindow(
-        win,
+    // Invalid inputs return false without panicking or writing.
+    try std.testing.expect(
+        !blitHalfblocksToCells(&cells, 2, 1, &.{}, 0, .{ .w = 0, .h = 0 }),
+    );
+    try std.testing.expect(
+        !blitHalfblocksToCells(&cells, 2, 1, &.{}, 4, .{ .w = 2, .h = 2 }),
+    );
+    try std.testing.expect(!blitHalfblocksToCells(
+        &cells,
+        2,
+        1,
         &.{ 0, 0, 0, 0 },
         std.math.maxInt(usize),
         .{ .w = 2, .h = 2 },
+    ));
+    try std.testing.expect(
+        !blitHalfblocksToCells(cells[0..1], 2, 1, &.{}, 8, .{ .w = 2, .h = 2 }),
     );
 
     // 2x2 RGBA image with padded pitch (12 bytes/row instead of 8).
@@ -887,51 +896,55 @@ test "blitHalfblocksToWindow handles exact, padded, scaled, and invalid" {
         255, 0, 0,   255, 0, 255, 0, 255, 99, 99, 99, 99,
         0,   0, 255, 255, 0, 0,   0, 0,   99, 99, 99, 99,
     };
-    blitHalfblocksToWindow(win, &padded, 12, .{ .w = 2, .h = 2 });
+    try std.testing.expect(
+        blitHalfblocksToCells(&cells, 2, 1, &padded, 12, .{ .w = 2, .h = 2 }),
+    );
 
-    const left_cell = win.readCell(0, 0).?;
     try std.testing.expectEqualStrings(
         upper_half_block,
-        left_cell.char.grapheme,
+        cells[0].char.grapheme,
     );
     try std.testing.expectEqual(
         vaxis.Color{ .rgb = .{ 255, 0, 0 } },
-        left_cell.style.fg,
+        cells[0].style.fg,
     );
     try std.testing.expectEqual(
         vaxis.Color{ .rgb = .{ 0, 0, 255 } },
-        left_cell.style.bg,
+        cells[0].style.bg,
     );
 
-    const right_cell = win.readCell(1, 0).?;
     try std.testing.expectEqual(
         vaxis.Color{ .rgb = .{ 0, 255, 0 } },
-        right_cell.style.fg,
+        cells[1].style.fg,
     );
-    try std.testing.expectEqual(vaxis.Color.default, right_cell.style.bg);
+    try std.testing.expectEqual(vaxis.Color.default, cells[1].style.bg);
 
-    // Upscaling 1x1 solid gray onto 2x1 window fills both cells cleanly.
+    // Upscaling 1x1 solid gray onto 2x1 grid fills both cells cleanly.
     const one_px = [_]u8{ 100, 150, 200, 255 };
-    blitHalfblocksToWindow(win, &one_px, 4, .{ .w = 1, .h = 1 });
-    try std.testing.expectEqualStrings(" ", win.readCell(1, 0).?.char.grapheme);
+    try std.testing.expect(
+        blitHalfblocksToCells(&cells, 2, 1, &one_px, 4, .{ .w = 1, .h = 1 }),
+    );
+    try std.testing.expectEqualStrings(" ", cells[1].char.grapheme);
     try std.testing.expectEqual(
         vaxis.Color{ .rgb = .{ 100, 150, 200 } },
-        win.readCell(1, 0).?.style.bg,
+        cells[1].style.bg,
     );
 
-    // Downscaling 4x2 (top-left pair avg(0, 200)=100) into 2x1 window.
+    // Downscaling 4x2 (top-left pair avg(0, 200)=100) into 2x1 grid.
     const down = [_]u8{
         0, 0,   0, 255, 200, 0,   0, 255, 0, 0, 0, 255, 0, 0, 0, 255,
         0, 100, 0, 255, 0,   200, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255,
     };
-    blitHalfblocksToWindow(win, &down, 16, .{ .w = 4, .h = 2 });
+    try std.testing.expect(
+        blitHalfblocksToCells(&cells, 2, 1, &down, 16, .{ .w = 4, .h = 2 }),
+    );
     try std.testing.expectEqual(
         vaxis.Color{ .rgb = .{ 100, 0, 0 } },
-        win.readCell(0, 0).?.style.fg,
+        cells[0].style.fg,
     );
     try std.testing.expectEqual(
         vaxis.Color{ .rgb = .{ 0, 150, 0 } },
-        win.readCell(0, 0).?.style.bg,
+        cells[0].style.bg,
     );
 }
 

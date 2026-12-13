@@ -20,12 +20,11 @@ const KittyTransferResult = termgfx.KittyTransferResult;
 const PositiveDimsU32 = geom.PositiveDimsU32;
 const RgbaView = termgfx.RgbaView;
 
-/// Retained CPU RGBA32 pixel copy used to paint Unicode half-block cells
-/// during `vaxis` UI frames without re-reading from the GPU.
+/// Retained pre-blitted Unicode half-block cell grid used to paint `vaxis`
+/// UI frames in O(cols * rows) without retaining raw RGBA32 pixels or
+/// re-running pixel box-averaging.
 pub const CachedHalfblocks = struct {
-    pixels: std.ArrayList(u8) = .empty,
-    pitch: usize = 0,
-    dims: PositiveDimsU32 = .{ .w = 1, .h = 1 },
+    cells: std.ArrayList(vaxis.Cell) = .empty,
     crop: ImageCellCrop = .{
         .col_off = 0,
         .row_off = 0,
@@ -34,23 +33,51 @@ pub const CachedHalfblocks = struct {
         .px = .{ .w = 1, .h = 1 },
     },
 
-    /// Releases the retained pixel buffer.
+    /// Releases the retained cell grid buffer.
     pub fn deinit(self: *CachedHalfblocks, gpa: std.mem.Allocator) void {
-        self.pixels.deinit(gpa);
+        self.cells.deinit(gpa);
     }
 
-    /// Replaces the retained pixel copy with `rgba` and its placement `crop`.
+    /// Quantizes `rgba` into `crop.cols x crop.rows` Unicode half-block cells,
+    /// replacing the retained cell grid.
     pub fn update(
         self: *CachedHalfblocks,
         gpa: std.mem.Allocator,
         rgba: RgbaView,
         crop: ImageCellCrop,
     ) !void {
-        try self.pixels.resize(gpa, rgba.pixels.len);
-        @memcpy(self.pixels.items, rgba.pixels);
-        self.pitch = rgba.pitch;
-        self.dims = rgba.dims;
+        const total = @as(usize, crop.cols) * @as(usize, crop.rows);
+        try self.cells.resize(gpa, total);
         self.crop = crop;
+        if (!canvas.blitHalfblocksToCells(
+            self.cells.items,
+            crop.cols,
+            crop.rows,
+            rgba.pixels,
+            rgba.pitch,
+            rgba.dims,
+        )) {
+            self.cells.clearRetainingCapacity();
+        }
+    }
+
+    /// Copies the cached half-block cells into `win`, clamped to `win` bounds.
+    pub fn blitToWindow(self: *const CachedHalfblocks, win: vaxis.Window) void {
+        const cols: usize = self.crop.cols;
+        const rows: usize = self.crop.rows;
+        if (cols == 0 or rows == 0 or self.cells.items.len < cols * rows) {
+            return;
+        }
+        const draw_cols: u16 = @min(win.width, self.crop.cols);
+        const draw_rows: u16 = @min(win.height, self.crop.rows);
+        var r: u16 = 0;
+        while (r < draw_rows) : (r += 1) {
+            const row_base = @as(usize, r) * cols;
+            var c: u16 = 0;
+            while (c < draw_cols) : (c += 1) {
+                win.writeCell(c, r, self.cells.items[row_base + c]);
+            }
+        }
     }
 };
 
@@ -675,7 +702,7 @@ pub fn commitEncodedFrame(
         .vaxis_kitty_pre_encoded => |k| {
             const img = try vx.transmitPreEncodedImage(
                 tty_writer,
-                k.b64,
+                k.b64.items,
                 k.w,
                 k.h,
                 k.format,
@@ -839,4 +866,65 @@ test "writeKittyReuseSync fuses UI bytes with a=T transmit and a=p re-place" {
         ),
     );
     try std.testing.expectEqual(@as(usize, 0), aw3.written().len);
+}
+
+test "CachedHalfblocks caches cells, blits clamped, and clears on invalid" {
+    const gpa = std.testing.allocator;
+    var hb: CachedHalfblocks = .{};
+    defer hb.deinit(gpa);
+
+    const pixels = [_]u8{
+        // Row 0: red, green
+        255, 0, 0,   255, 0,   255, 0,   255,
+        // Row 1: blue, white
+        0,   0, 255, 255, 255, 255, 255, 255,
+    };
+    const crop: ImageCellCrop = .{
+        .col_off = 0,
+        .row_off = 0,
+        .cols = 2,
+        .rows = 1,
+        .px = .{ .w = 2, .h = 2 },
+    };
+    try hb.update(gpa, .{
+        .pixels = &pixels,
+        .pitch = 8,
+        .dims = .{ .w = 2, .h = 2 },
+    }, crop);
+    try std.testing.expectEqual(@as(usize, 2), hb.cells.items.len);
+
+    var screen = try vaxis.Screen.init(gpa, .{
+        .cols = 1,
+        .rows = 1,
+        .x_pixel = 10,
+        .y_pixel = 20,
+    });
+    defer screen.deinit(gpa);
+    const win: vaxis.Window = .{
+        .x_off = 0,
+        .y_off = 0,
+        .parent_x_off = 0,
+        .parent_y_off = 0,
+        .width = 1,
+        .height = 1,
+        .screen = &screen,
+    };
+    hb.blitToWindow(win);
+    const cell = screen.readCell(0, 0).?;
+    try std.testing.expectEqual(
+        vaxis.Color{ .rgb = .{ 255, 0, 0 } },
+        cell.style.fg,
+    );
+    try std.testing.expectEqual(
+        vaxis.Color{ .rgb = .{ 0, 0, 255 } },
+        cell.style.bg,
+    );
+
+    // Invalid source buffer clears cached cells instead of exposing undefined.
+    try hb.update(gpa, .{
+        .pixels = &.{},
+        .pitch = 8,
+        .dims = .{ .w = 2, .h = 2 },
+    }, crop);
+    try std.testing.expectEqual(@as(usize, 0), hb.cells.items.len);
 }
