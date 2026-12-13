@@ -243,27 +243,22 @@ fn blitSoftwareScene(
     _ = dst_surf.fillRgb(0x18, 0x18, 0x25);
 
     if (app_state.getCurrentEntry()) |entry| {
-        const SrcChoice = struct {
-            surface: sdl.Surface,
-            is_thumb: bool,
-            thumb_dct_snapped: bool = false,
-            thumb_pre_oriented: bool = false,
+        const SrcChoice = union(enum) {
+            full: sdl.Surface,
+            thumb: struct {
+                surface: sdl.Surface,
+                info: state_pkg.ThumbnailInfo,
+            },
         };
         const src_choice: SrcChoice = switch (entry.resident.asset) {
-            .loaded_cpu => |cpu| .{
-                .surface = cpu.cpu.surface,
-                .is_thumb = false,
-            },
-            .promoting_gpu => |p| .{
-                .surface = p.staged.cpu.surface,
-                .is_thumb = false,
-            },
+            .loaded_cpu => |cpu| .{ .full = cpu.cpu.surface },
+            .promoting_gpu => |p| .{ .full = p.staged.cpu.surface },
             .none, .loaded_gpu, .failed => switch (entry.resident.thumbnail) {
                 .staged_cpu => |t| .{
-                    .surface = t.surface,
-                    .is_thumb = true,
-                    .thumb_dct_snapped = t.dct_snapped,
-                    .thumb_pre_oriented = t.source.isPreOriented(),
+                    .thumb = .{
+                        .surface = t.surface,
+                        .info = t.toUnloadedInfo(),
+                    },
                 },
                 .none,
                 .pending,
@@ -274,28 +269,15 @@ fn blitSoftwareScene(
             },
         };
 
+        const raw_surf: sdl.Surface = switch (src_choice) {
+            .full => |s| s,
+            .thumb => |t| t.surface,
+        };
+        const raw_w = raw_surf.w();
+        const raw_h = raw_surf.h();
+        if (raw_w <= 0 or raw_h <= 0) return;
+
         const view_angle = app_state.viewer.viewport.rotation_angle;
-        const effective_angle = if (src_choice.is_thumb and
-            src_choice.thumb_pre_oriented)
-            @mod(
-                view_angle - entry.metadata.orientation.toDegrees() + 360.0,
-                360.0,
-            )
-        else
-            view_angle;
-        const angle_i: i32 = @intFromFloat(@round(effective_angle));
-        const turns: u2 = @intCast(@mod(@divFloor(angle_i + 45, 90), 4));
-        const rotated_opt = if (turns != 0)
-            src_choice.surface.rotateOrthogonal(turns)
-        else
-            null;
-        defer if (rotated_opt) |r| r.destroy();
-        const active = rotated_opt orelse src_choice.surface;
-
-        const src_w = active.w();
-        const src_h = active.h();
-        if (src_w <= 0 or src_h <= 0) return;
-
         const log_sz = window.getSize();
         const pix_sz = window.getSizeInPixels();
         const log_w: f32 = @floatFromInt(@max(1, log_sz.w));
@@ -305,8 +287,9 @@ fn blitSoftwareScene(
         const buf_scale_x: f32 = @as(f32, @floatFromInt(win_w)) / log_w;
         const buf_scale_y: f32 = @as(f32, @floatFromInt(win_h)) / log_h;
 
-        const draw_logical = ui.layout.computeDrawDims(
-            entry,
+        const draw_logical = state_pkg.view_transform.computeDrawDims(
+            entry.getAuthoritativeDims(),
+            entry.isThumbnailOnlyLoading(),
             .{ .w = log_w, .h = log_h },
             .{ .x = dpi_x, .y = dpi_y },
             view_angle,
@@ -335,81 +318,113 @@ fn blitSoftwareScene(
         // Avoid huge temporary allocations when fill/1:1 zoom exceeds window.
         const fits_in_window = dst_w <= win_w and dst_h <= win_h;
 
-        if (src_choice.is_thumb) {
-            const pre_swapped = src_choice.thumb_pre_oriented and
-                entry.metadata.orientation.isDimensionSwapped();
-            const active_swapped = pre_swapped != ((turns & 1) != 0);
-            const PhysDims = @TypeOf(entry.metadata.full_dims.?);
-            const known_full = entry.metadata.full_dims orelse
-                entry.metadata.raw_metadata.getSensorDims();
-            const ref_full: PhysDims = if (known_full) |fd|
-                (if (active_swapped) .{ .w = fd.h, .h = fd.w } else fd)
-            else
-                .{ .w = 0.0, .h = 0.0 };
-            const uv = state_pkg.view_transform.computeThumbnailUvCrop(
-                ref_full,
-                .{
-                    .w = @floatFromInt(src_w),
-                    .h = @floatFromInt(src_h),
-                },
-                src_choice.thumb_dct_snapped,
-            );
-            const cropped_opt = if (fits_in_window)
-                active.scaleUvRectRgba32(
-                    uv.u_min,
-                    uv.v_min,
-                    uv.u_max,
-                    uv.v_max,
-                    dst_w,
-                    dst_h,
-                )
-            else
-                null;
-            if (cropped_opt) |cropped| {
-                defer cropped.destroy();
-                _ = cropped.blitScaledTo(
-                    dst_surf,
-                    dst_x,
-                    dst_y,
-                    dst_w,
-                    dst_h,
-                    .nearest,
+        switch (src_choice) {
+            .thumb => |t| {
+                const uv = entry.computeThumbnailUvRect(
+                    t.info,
+                    entry.getAuthoritativeDims(),
+                    view_angle,
                 );
-            } else {
-                _ = active.blitScaledTo(
-                    dst_surf,
-                    dst_x,
-                    dst_y,
-                    dst_w,
-                    dst_h,
-                    .linear,
+                const eff_angle = uv.rotation_angle orelse view_angle;
+                const angle_i: i32 = @intFromFloat(@round(eff_angle));
+                const turns: u2 = @intCast(
+                    @mod(@divFloor(angle_i + 45, 90), 4),
                 );
-            }
-            return;
-        }
+                const odd_turns = (turns & 1) != 0;
+                const pre_w = if (odd_turns) dst_h else dst_w;
+                const pre_h = if (odd_turns) dst_w else dst_h;
+                const cropped_opt = if (fits_in_window)
+                    t.surface.scaleUvRectRgba32(
+                        uv.u_min,
+                        uv.v_min,
+                        uv.u_max,
+                        uv.v_max,
+                        pre_w,
+                        pre_h,
+                    )
+                else
+                    null;
+                if (cropped_opt) |cropped| {
+                    defer cropped.destroy();
+                    const rot_opt = if (turns != 0)
+                        cropped.rotateOrthogonal(turns)
+                    else
+                        null;
+                    defer if (rot_opt) |r| r.destroy();
+                    const blit_src = rot_opt orelse cropped;
+                    const blit_mode: sdl.surface.ScaleMode =
+                        if (blit_src.w() == dst_w and blit_src.h() == dst_h)
+                            .nearest
+                        else
+                            .linear;
+                    _ = blit_src.blitScaledTo(
+                        dst_surf,
+                        dst_x,
+                        dst_y,
+                        dst_w,
+                        dst_h,
+                        blit_mode,
+                    );
+                } else {
+                    const rot_opt = if (turns != 0)
+                        t.surface.rotateOrthogonal(turns)
+                    else
+                        null;
+                    defer if (rot_opt) |r| r.destroy();
+                    const blit_src = rot_opt orelse t.surface;
+                    _ = blit_src.blitScaledTo(
+                        dst_surf,
+                        dst_x,
+                        dst_y,
+                        dst_w,
+                        dst_h,
+                        .linear,
+                    );
+                }
+            },
+            .full => |surf| {
+                const angle_i: i32 = @intFromFloat(@round(view_angle));
+                const turns: u2 = @intCast(
+                    @mod(@divFloor(angle_i + 45, 90), 4),
+                );
+                const odd_turns = (turns & 1) != 0;
+                const pre_w = if (odd_turns) dst_h else dst_w;
+                const pre_h = if (odd_turns) dst_w else dst_h;
 
-        // Use 4x4/2x2 box-filter downsampling when shrinking within window
-        // bounds to match GPU mipmapped trilinear quality.
-        const is_downscale = fits_in_window and
-            (src_w > dst_w or src_h > dst_h);
-        const smooth_opt = if (is_downscale)
-            active.scaleRgba32Smooth(dst_w, dst_h)
-        else
-            null;
-        defer if (smooth_opt) |s| s.destroy();
-        const blit_src = smooth_opt orelse active;
-        const blit_mode: sdl.surface.ScaleMode = if (smooth_opt != null)
-            .nearest
-        else
-            .linear;
-        _ = blit_src.blitScaledTo(
-            dst_surf,
-            dst_x,
-            dst_y,
-            dst_w,
-            dst_h,
-            blit_mode,
-        );
+                // Downscale before rotating so orthogonal rotation operates on
+                // window-sized pixels rather than full-resolution buffers.
+                const is_downscale = fits_in_window and
+                    (raw_w > pre_w or raw_h > pre_h);
+                const smooth_opt = if (is_downscale)
+                    surf.scaleRgba32Smooth(pre_w, pre_h)
+                else
+                    null;
+                defer if (smooth_opt) |s| s.destroy();
+
+                const rot_src = smooth_opt orelse surf;
+                const rot_opt = if (turns != 0)
+                    rot_src.rotateOrthogonal(turns)
+                else
+                    null;
+                defer if (rot_opt) |r| r.destroy();
+                const blit_src = rot_opt orelse rot_src;
+                const blit_mode: sdl.surface.ScaleMode =
+                    if (smooth_opt != null and
+                    blit_src.w() == dst_w and
+                    blit_src.h() == dst_h)
+                        .nearest
+                    else
+                        .linear;
+                _ = blit_src.blitScaledTo(
+                    dst_surf,
+                    dst_x,
+                    dst_y,
+                    dst_w,
+                    dst_h,
+                    blit_mode,
+                );
+            },
+        }
     }
 }
 

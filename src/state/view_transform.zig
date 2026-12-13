@@ -131,6 +131,28 @@ pub fn computeLogicalDrawDims(
     return dims.draw_dims.toLogical(scale);
 }
 
+/// Computes fitted layout dimensions in logical UI points (`LogicalDims`) for
+/// an image with authoritative dimensions `src_phys`, promoting `.shrink` to
+/// `.full` when `thumb_only_loading` is `true`.
+pub fn computeDrawDims(
+    src_phys: PhysicalDims,
+    thumb_only_loading: bool,
+    viewport_logical: LogicalDims,
+    scale: DpiScale,
+    rotation_angle: f32,
+    fit_mode: ZoomPreset,
+) LogicalDims {
+    const effective_fit_mode: ZoomPreset =
+        if (fit_mode == .shrink and thumb_only_loading) .full else fit_mode;
+    return computeLogicalDrawDims(
+        src_phys,
+        viewport_logical,
+        scale,
+        rotation_angle,
+        effective_fit_mode,
+    );
+}
+
 /// Computes the universal pixel zoom factor Z for a target preset.
 pub fn computePresetZoom(
     raw_dims: PhysicalDims,
@@ -694,4 +716,55 @@ test "computeZoomStepTarget steps predefined levels and doubles/halves" {
     const rot_view: PhysicalDims = .{ .w = 1000.0, .h = 500.0 };
     const rot_in = computeZoomStepTarget(0.25, img, 90.0, rot_view, .in).get();
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), rot_in, 0.001);
+}
+
+test "computeDrawDims - DPI scale and thumbnail-only shrink override" {
+    const view_dims: LogicalDims = .{ .w = 1000.0, .h = 800.0 };
+    const retina_scale = DpiScale.init(2.0, 2.0);
+    const full_src: PhysicalDims = .{ .w = 1200.0, .h = 900.0 };
+
+    const shrink_dims = computeDrawDims(
+        full_src,
+        false,
+        view_dims,
+        retina_scale,
+        0.0,
+        .shrink,
+    );
+    try std.testing.expectApproxEqAbs(@as(f32, 600.0), shrink_dims.w, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 450.0), shrink_dims.h, 0.001);
+
+    const none_dims = computeDrawDims(
+        full_src,
+        false,
+        view_dims,
+        retina_scale,
+        0.0,
+        .none,
+    );
+    try std.testing.expectApproxEqAbs(@as(f32, 600.0), none_dims.w, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 450.0), none_dims.h, 0.001);
+
+    const full_dims = computeDrawDims(
+        full_src,
+        false,
+        view_dims,
+        retina_scale,
+        0.0,
+        .full,
+    );
+    try std.testing.expectApproxEqAbs(@as(f32, 1000.0), full_dims.w, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 750.0), full_dims.h, 0.001);
+
+    // Loading entry with only a low-res thumbnail promotes `.shrink` -> `.full`
+    const promoted = computeDrawDims(
+        .{ .w = 160.0, .h = 120.0 },
+        true,
+        view_dims,
+        .{},
+        0.0,
+        .shrink,
+    );
+    try std.testing.expectApproxEqAbs(@as(f32, 1000.0), promoted.w, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 750.0), promoted.h, 0.001);
 }

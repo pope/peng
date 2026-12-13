@@ -569,8 +569,9 @@ fn resolveActiveImageQuad(
         .w = @floatFromInt(layout.image_px.w),
         .h = @floatFromInt(layout.image_px.h),
     };
-    const draw_dims = state_pkg.view_transform.computeLogicalDrawDims(
+    const draw_dims = state_pkg.view_transform.computeDrawDims(
         auth,
+        entry.isThumbnailOnlyLoading(),
         view_logical,
         .{},
         vp.rotation_angle,

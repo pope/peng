@@ -578,6 +578,26 @@ pub const CacheEntry = struct {
         return .{ .w = 0.0, .h = 0.0 };
     }
 
+    /// Returns `true` when the primary asset is still loading, full/sensor
+    /// dimensions are not yet known, and only a thumbnail placeholder exists.
+    pub fn isThumbnailOnlyLoading(self: CacheEntry) bool {
+        if (self.resident.asset.isLoaded()) return false;
+        if (self.metadata.full_dims != null or
+            self.metadata.raw_metadata.getSensorDims() != null)
+        {
+            return false;
+        }
+        return switch (self.resident.thumbnail) {
+            .none => false,
+            .pending,
+            .staged_cpu,
+            .not_available,
+            .unloaded,
+            .loaded,
+            => true,
+        };
+    }
+
     /// Computes the GPU UV crop, effective rotation angle, and source
     /// dimensions for rendering `thumb_info` of this entry at
     /// `rotation_angle`, compensating for pre-oriented cached thumbnails.
@@ -590,7 +610,9 @@ pub const CacheEntry = struct {
         const pre_oriented = thumb_info.source.isPreOriented();
         const swapped = pre_oriented and
             self.metadata.orientation.isDimensionSwapped();
-        const ref_full: PhysicalDims = if (self.metadata.full_dims) |fd|
+        const known_full = self.metadata.full_dims orelse
+            self.metadata.raw_metadata.getSensorDims();
+        const ref_full: PhysicalDims = if (known_full) |fd|
             (if (swapped) .{ .w = fd.h, .h = fd.w } else fd)
         else
             .{ .w = 0.0, .h = 0.0 };
@@ -2246,4 +2268,68 @@ test "ResidentAsset accessors across all variants" {
         @as(?DecodeTelemetry, gpu_decode),
         promo_asset.decodeTelemetry(),
     );
+}
+
+test "CacheEntry.isThumbnailOnlyLoading distinguishes placeholder vs full" {
+    const full_entry = CacheEntry{
+        .resident = .{
+            .asset = .{
+                .loaded_cpu = .{
+                    .cpu = .{
+                        .surface = .{ .ptr = undefined },
+                        .w = 1200,
+                        .h = 900,
+                        .size_bytes = 1000,
+                    },
+                },
+            },
+        },
+        .metadata = .{ .full_dims = .{ .w = 1200, .h = 900 } },
+    };
+    try std.testing.expect(!full_entry.isThumbnailOnlyLoading());
+
+    const thumb_only = CacheEntry{
+        .resident = .{
+            .thumbnail = .{
+                .unloaded = .{ .w = 160, .h = 120 },
+            },
+        },
+    };
+    try std.testing.expect(thumb_only.isThumbnailOnlyLoading());
+
+    const thumb_with_sensor = CacheEntry{
+        .resident = .{
+            .thumbnail = .{
+                .unloaded = .{ .w = 160, .h = 120 },
+            },
+        },
+        .metadata = .{
+            .raw_metadata = RawMetadata.fromDims(.{ .w = 6000.0, .h = 4000.0 }),
+        },
+    };
+    try std.testing.expect(!thumb_with_sensor.isThumbnailOnlyLoading());
+}
+
+test "CacheEntry.computeThumbnailUvRect uses raw sensor_dims fallback" {
+    // 3:2 RAW sensor (6000x4000) with 4:3 letterboxed EXIF thumbnail (160x120)
+    const entry = CacheEntry{
+        .metadata = .{
+            .raw_metadata = RawMetadata.fromDims(.{ .w = 6000.0, .h = 4000.0 }),
+        },
+    };
+    const info: ThumbnailInfo = .{
+        .w = 160.0,
+        .h = 120.0,
+        .source = .embedded_header,
+    };
+    const uv = entry.computeThumbnailUvRect(
+        info,
+        entry.getAuthoritativeDims(),
+        0.0,
+    );
+    // 4:3 -> 3:2 crops top and bottom bars (v_min > 0, v_max < 1)
+    try std.testing.expect(uv.v_min > 0.05);
+    try std.testing.expect(uv.v_max < 0.95);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0), uv.u_min, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), uv.u_max, 0.001);
 }

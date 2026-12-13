@@ -37,49 +37,6 @@ const UiViewModel = view_model.UiViewModel;
 const UvRect = geom.UvRect;
 const view_transform = state.view_transform;
 
-/// Computes fitted layout dimensions in logical UI points (`LogicalDims`) for
-/// an image cache entry within available logical viewport bounds, evaluating
-/// preset fit modes in physical framebuffer space via `scale`.
-pub fn computeDrawDims(
-    entry_opt: ?CacheEntry,
-    available_dims: LogicalDims,
-    scale: DpiScale,
-    rotation_angle: f32,
-    fit_mode: intents.ZoomPreset,
-) LogicalDims {
-    const entry = entry_opt orelse return .{ .w = 0, .h = 0 };
-    const auth = entry.getAuthoritativeDims();
-
-    if (auth.w > 0 and auth.h > 0) {
-        const is_loading = !entry.resident.asset.isLoaded();
-        const has_thumb = switch (entry.resident.thumbnail) {
-            .none => false,
-            .pending,
-            .staged_cpu,
-            .not_available,
-            .unloaded,
-            .loaded,
-            => true,
-        };
-        const only_has_thumb = entry.metadata.full_dims == null and
-            entry.metadata.raw_metadata.getSensorDims() == null and
-            has_thumb;
-        const effective_fit_mode: intents.ZoomPreset =
-            if (fit_mode == .shrink and is_loading and only_has_thumb)
-                .full
-            else
-                fit_mode;
-        return view_transform.computeLogicalDrawDims(
-            auth,
-            available_dims,
-            scale,
-            rotation_angle,
-            effective_fit_mode,
-        );
-    }
-    return .{ .w = 0, .h = 0 };
-}
-
 /// Builds the complete UI layout hierarchy, accumulates immediate-mode draw
 /// commands, and submits the frame render pass, returning `PassTimings` in ms.
 pub fn renderFrame(
@@ -113,13 +70,17 @@ pub fn renderFrame(
         .h = @max(height - padding * 2.0, 1.0),
     };
 
-    const draw_dims = computeDrawDims(
-        current_entry,
-        view_dims,
-        dpi_scale,
-        ui_model.viewport.rotation_angle,
-        ui_model.viewport.fit_mode,
-    );
+    const draw_dims: LogicalDims = if (current_entry) |entry|
+        view_transform.computeDrawDims(
+            entry.getAuthoritativeDims(),
+            entry.isThumbnailOnlyLoading(),
+            view_dims,
+            dpi_scale,
+            ui_model.viewport.rotation_angle,
+            ui_model.viewport.fit_mode,
+        )
+    else
+        .{ .w = 0, .h = 0 };
 
     var draw_list = UiDrawList{ .allocator = frame_allocator };
 
@@ -884,8 +845,9 @@ fn renderDissolvePrevQuad(
     const gpu = prev_entry.resident.asset.activeGpu() orelse return;
 
     const prev_auth = prev_entry.getAuthoritativeDims();
-    const prev_dims = computeDrawDims(
-        prev_entry,
+    const prev_dims = view_transform.computeDrawDims(
+        prev_auth,
+        prev_entry.isThumbnailOnlyLoading(),
         view_dims,
         scale,
         dissolve.prev_rotation,
@@ -1065,57 +1027,6 @@ test "formatLoadingText - narrow viewport fallback" {
     const res =
         formatLoadingText(std.testing.allocator, null, 100.0, 22, &data);
     try std.testing.expectEqualStrings("Loading...", res);
-}
-
-test "computeDrawDims - matches physical DPI scale in shrink and none modes" {
-    const entry = CacheEntry{
-        .resident = .{
-            .asset = .{
-                .loaded_cpu = .{
-                    .cpu = .{
-                        .surface = .{ .ptr = undefined },
-                        .w = 1200,
-                        .h = 900,
-                        .size_bytes = 1000,
-                    },
-                },
-            },
-        },
-        .metadata = .{ .full_dims = .{ .w = 1200, .h = 900 } },
-    };
-
-    const view_dims = LogicalDims{ .w = 1000.0, .h = 800.0 };
-    const retina_scale = DpiScale.init(2.0, 2.0);
-
-    const shrink_dims = computeDrawDims(
-        entry,
-        view_dims,
-        retina_scale,
-        0.0,
-        .shrink,
-    );
-    try std.testing.expectApproxEqAbs(@as(f32, 600.0), shrink_dims.w, 0.001);
-    try std.testing.expectApproxEqAbs(@as(f32, 450.0), shrink_dims.h, 0.001);
-
-    const none_dims = computeDrawDims(
-        entry,
-        view_dims,
-        retina_scale,
-        0.0,
-        .none,
-    );
-    try std.testing.expectApproxEqAbs(@as(f32, 600.0), none_dims.w, 0.001);
-    try std.testing.expectApproxEqAbs(@as(f32, 450.0), none_dims.h, 0.001);
-
-    const full_dims = computeDrawDims(
-        entry,
-        view_dims,
-        retina_scale,
-        0.0,
-        .full,
-    );
-    try std.testing.expectApproxEqAbs(@as(f32, 1000.0), full_dims.w, 0.001);
-    try std.testing.expectApproxEqAbs(@as(f32, 750.0), full_dims.h, 0.001);
 }
 
 test "renderViewport - floating crossfade quads allow Viewport hit-testing" {
