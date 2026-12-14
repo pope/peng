@@ -17,6 +17,12 @@ pub fn build(b: *std.Build) void {
 
     const use_llvm = b.option(bool, "llvm", "Use LLVM backend");
 
+    const test_filters = b.option(
+        []const []const u8,
+        "test-filter",
+        "Skip unit tests that do not match any filter",
+    ) orelse &.{};
+
     if (hot_reload and static_sdl) {
         @panic("-Dhot_reload=true cannot be combined with -Dstatic_sdl=true");
     }
@@ -705,7 +711,12 @@ pub fn build(b: *std.Build) void {
 
     const test_unit_step = b.step("test-unit", "Run all unit tests");
     for (unit_test_specs) |spec| {
-        const mod_tests = addModuleTest(b, spec.module, use_llvm);
+        const mod_tests = addModuleTest(
+            b,
+            spec.module,
+            use_llvm,
+            test_filters,
+        );
         if (spec.needs_shaders) {
             mod_tests.step.dependOn(compile_shaders);
         }
@@ -735,7 +746,12 @@ pub fn build(b: *std.Build) void {
         "Run hot-reload dynamic library smoke test",
     );
     if (hot_reload) {
-        const hot_reload_tests = addModuleTest(b, exe.root_module, use_llvm);
+        const hot_reload_tests = addModuleTest(
+            b,
+            exe.root_module,
+            use_llvm,
+            test_filters,
+        );
         hot_reload_tests.step.dependOn(compile_shaders);
         hot_reload_tests.rdynamic = true;
         const run_hot_reload_tests = b.addRunArtifact(hot_reload_tests);
@@ -962,9 +978,11 @@ fn addModuleTest(
     b: *std.Build,
     root_module: *std.Build.Module,
     use_llvm: ?bool,
+    filters: []const []const u8,
 ) *std.Build.Step.Compile {
     const t = b.addTest(.{
         .root_module = root_module,
+        .filters = filters,
         .use_llvm = use_llvm,
     });
     const is_darwin = t.rootModuleTarget().os.tag.isDarwin();

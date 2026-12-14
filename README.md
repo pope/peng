@@ -497,6 +497,13 @@ We have a native visual regression testing suite that runs the app in headless m
 # Run all unit tests and visual integration tests
 zig build test
 
+# Run an isolated module's unit tests (optionally filtered)
+zig build test-geom -Dtest-filter="FRect"
+
+# Run coverage-guided fuzzing on a module's std.testing.fuzz target
+# (-Dllvm=true is required on x86_64 Linux for coverage instrumentation)
+zig build test-geom -Dllvm=true -Dtest-filter="fuzz FRect cut" --fuzz=10K
+
 # Overwrite golden baseline screenshots with the current run's outputs
 zig build test-integration -- --update-baselines
 ```

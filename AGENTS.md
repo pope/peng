@@ -12,10 +12,16 @@ ______________________________________________________________________
 - `zig build test-unit` — Fast unit suite across all 20 modules (`geom`, `probe`,
   `vfs`, `triage`, `palette`, `sdl`, `deflate`, `gpu`, `state`, `cache`, `core`,
   `app`, `ui`, `tui`, `intents`, `config`, `input`, `ipc`, `thumbcache`,
-  `termgfx`).
+  `termgfx`). Supports `-Dtest-filter=<substr>` (repeatable).
 - `zig build test-<mod>` — Isolated module tests (`geom`, `probe`, `vfs`,
   `triage`, `palette`, `thumbcache`, `deflate`, `termgfx`, `tui`, `cache`,
-  `core`, `state`, `gpu`, `ui`, `ipc`).
+  `core`, `state`, `gpu`, `ui`, `ipc`). Supports `-Dtest-filter=<substr>`.
+- `zig build test-<mod> -Dllvm=true --fuzz[=10K]` — Coverage-guided fuzzing for
+  `std.testing.fuzz` (`std.testing.Smith`) tests (`-Dllvm=true` is required on
+  x86_64 Linux for coverage instrumentation; pair with `-Dtest-filter=<substr>`
+  when a module defines multiple fuzz targets; use a bounded limit like
+  `--fuzz=10K` to run headless without the web UI). For everyday `test-unit`
+  property coverage, pair fuzz tests with deterministic seeded PRNG loops.
 - `zig build test-integration` — Headless integration & golden screenshot suite.
 - `zig build test` — Full unit + headless integration suite.
 - `zig build -Dhot_reload=true` — Verify shared-library (`libviewer`) build

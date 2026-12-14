@@ -641,3 +641,148 @@ test "PositiveDimsU32.parseWxH validates and optionally clamps" {
         PositiveDimsU32.parseWxH("5000000000x10", null) == null,
     );
 }
+
+const CutEdge = enum { left, right, top, bottom };
+
+fn applyCheckedCut(
+    bounds: FRect,
+    rem: *FRect,
+    edge: CutEdge,
+    raw_amt: f32,
+) !f64 {
+    const piece = switch (edge) {
+        .left => rem.cutLeft(raw_amt),
+        .right => rem.cutRight(raw_amt),
+        .top => rem.cutTop(raw_amt),
+        .bottom => rem.cutBottom(raw_amt),
+    };
+
+    try std.testing.expect(piece.w >= 0.0 and piece.h >= 0.0);
+    try std.testing.expect(rem.w >= 0.0 and rem.h >= 0.0);
+    try std.testing.expect(piece.x >= bounds.x);
+    try std.testing.expect(piece.y >= bounds.y);
+    try std.testing.expect(piece.x + piece.w <= bounds.x + bounds.w);
+    try std.testing.expect(piece.y + piece.h <= bounds.y + bounds.h);
+
+    return @as(f64, piece.w) * @as(f64, piece.h);
+}
+
+fn fuzzParseWxH(_: void, smith: *std.testing.Smith) !void {
+    var buf: [64]u8 = undefined;
+    const len = smith.slice(&buf);
+    const input = buf[0..len];
+
+    if (PositiveDimsU32.parseWxH(input, null)) |dims| {
+        try std.testing.expect(dims.w >= 1 and dims.h >= 1);
+
+        var rt_buf: [32]u8 = undefined;
+        const formatted = try std.mem.print(
+            &rt_buf,
+            "{d}x{d}",
+            .{ dims.w, dims.h },
+        );
+        try std.testing.expectEqual(
+            dims,
+            PositiveDimsU32.parseWxH(formatted, null).?,
+        );
+    }
+
+    const cap = smith.value(u32);
+    if (PositiveDimsU32.parseWxH(input, cap)) |clamped| {
+        try std.testing.expect(cap > 0);
+        try std.testing.expect(clamped.w >= 1 and clamped.w <= cap);
+        try std.testing.expect(clamped.h >= 1 and clamped.h <= cap);
+    }
+}
+
+fn fuzzRectCutSequence(_: void, smith: *std.testing.Smith) !void {
+    const init_x: f32 = @floatFromInt(smith.valueRangeAtMost(i16, -1000, 1000));
+    const init_y: f32 = @floatFromInt(smith.valueRangeAtMost(i16, -1000, 1000));
+    const init_w: f32 = @floatFromInt(smith.valueRangeAtMost(u16, 0, 4096));
+    const init_h: f32 = @floatFromInt(smith.valueRangeAtMost(u16, 0, 4096));
+
+    const bounds = FRect{ .x = init_x, .y = init_y, .w = init_w, .h = init_h };
+    var rem = bounds;
+    var cut_area: f64 = 0.0;
+
+    while (!smith.eos()) {
+        const edge = smith.value(CutEdge);
+        const raw_amt: f32 = @floatFromInt(
+            smith.valueRangeAtMost(i16, -64, 5000),
+        );
+        cut_area += try applyCheckedCut(bounds, &rem, edge, raw_amt);
+    }
+
+    const initial_area = @as(f64, bounds.w) * @as(f64, bounds.h);
+    const rem_area = @as(f64, rem.w) * @as(f64, rem.h);
+    try std.testing.expectApproxEqAbs(initial_area, cut_area + rem_area, 1e-3);
+}
+
+test "fuzz PositiveDimsU32.parseWxH" {
+    try std.testing.fuzz({}, fuzzParseWxH, .{});
+}
+
+test "fuzz FRect cut sequence invariants" {
+    try std.testing.fuzz({}, fuzzRectCutSequence, .{});
+}
+
+test "property parseWxH, DpiScale round-trip, and FRect cuts" {
+    var prng = std.Random.DefaultPrng.init(0x50454e47_67656f6d);
+    const rng = prng.random();
+    const edges = [_]CutEdge{ .left, .right, .top, .bottom };
+
+    for (0..256) |_| {
+        const w = rng.intRangeAtMost(u32, 1, 65536);
+        const h = rng.intRangeAtMost(u32, 1, 65536);
+        const cap = rng.intRangeAtMost(u32, 1, 8192);
+        const sep: u8 = if (rng.boolean()) 'x' else 'X';
+        var dim_buf: [32]u8 = undefined;
+        const dim_str = try std.mem.print(
+            &dim_buf,
+            "{d}{c}{d}",
+            .{ w, sep, h },
+        );
+        try std.testing.expectEqual(
+            PositiveDimsU32{ .w = w, .h = h },
+            PositiveDimsU32.parseWxH(dim_str, null).?,
+        );
+        try std.testing.expectEqual(
+            PositiveDimsU32{ .w = @min(w, cap), .h = @min(h, cap) },
+            PositiveDimsU32.parseWxH(dim_str, cap).?,
+        );
+        try std.testing.expect(PositiveDimsU32.parseWxH(dim_str, 0) == null);
+
+        const sx = 0.25 + rng.float(f32) * 7.75;
+        const sy = 0.25 + rng.float(f32) * 7.75;
+        const scale = DpiScale.init(sx, sy);
+        const logical = LogicalDims{
+            .w = 1.0 + rng.float(f32) * 8191.0,
+            .h = 1.0 + rng.float(f32) * 8191.0,
+        };
+        const back = logical.toPhysical(scale).toLogical(scale);
+        try std.testing.expectApproxEqRel(logical.w, back.w, 1e-5);
+        try std.testing.expectApproxEqRel(logical.h, back.h, 1e-5);
+
+        const bounds = FRect{
+            .x = @floatFromInt(rng.intRangeAtMost(i16, -1000, 1000)),
+            .y = @floatFromInt(rng.intRangeAtMost(i16, -1000, 1000)),
+            .w = @floatFromInt(rng.intRangeAtMost(u16, 0, 4096)),
+            .h = @floatFromInt(rng.intRangeAtMost(u16, 0, 4096)),
+        };
+        var rem = bounds;
+        var cut_area: f64 = 0.0;
+        const n_cuts = rng.intRangeAtMost(usize, 1, 16);
+        for (0..n_cuts) |_| {
+            const edge = edges[rng.uintLessThan(usize, edges.len)];
+            const amt: f32 = @floatFromInt(rng.intRangeAtMost(i16, -64, 5000));
+            cut_area += try applyCheckedCut(bounds, &rem, edge, amt);
+        }
+        const initial_area = @as(f64, bounds.w) * @as(f64, bounds.h);
+        const rem_area = @as(f64, rem.w) * @as(f64, rem.h);
+        try std.testing.expectApproxEqAbs(
+            initial_area,
+            cut_area + rem_area,
+            1e-3,
+        );
+    }
+}
