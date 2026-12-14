@@ -250,3 +250,47 @@ test "encodeParallel matches encode across multi-worker buffers and tails" {
         try std.testing.expectEqualStrings(exp, got);
     }
 }
+
+fn fuzzBase64SimdOracle(_: void, smith: *std.testing.Smith) !void {
+    var src_buf: [512]u8 = undefined;
+    const len = smith.slice(&src_buf);
+    const src = src_buf[0..len];
+
+    var got_buf: [calcSize(512)]u8 = undefined;
+    var exp_buf: [calcSize(512)]u8 = undefined;
+    const got = encode(&got_buf, src);
+    const exp = std.base64.standard.Encoder.encode(&exp_buf, src);
+    try std.testing.expectEqualStrings(exp, got);
+}
+
+test "fuzz termgfx base64 SIMD vs std oracle" {
+    try std.testing.fuzz({}, fuzzBase64SimdOracle, .{});
+}
+
+test "property termgfx base64 round-trip and std oracle" {
+    var prng = std.Random.DefaultPrng.init(0x50454e47_62363431);
+    const rng = prng.random();
+
+    var src_buf: [256]u8 = undefined;
+    var got_buf: [calcSize(256)]u8 = undefined;
+    var exp_buf: [calcSize(256)]u8 = undefined;
+    var dec_buf: [256]u8 = undefined;
+
+    for (0..128) |iter| {
+        const len: usize = if (iter < 40)
+            iter
+        else
+            rng.intRangeAtMost(usize, 0, src_buf.len);
+        const src = src_buf[0..len];
+        rng.bytes(src);
+
+        const got = encode(&got_buf, src);
+        const exp = std.base64.standard.Encoder.encode(&exp_buf, src);
+        try std.testing.expectEqualStrings(exp, got);
+
+        const dec_len = try std.base64.standard.Decoder.calcSizeForSlice(got);
+        try std.testing.expectEqual(len, dec_len);
+        try std.base64.standard.Decoder.decode(dec_buf[0..dec_len], got);
+        try std.testing.expectEqualSlices(u8, src, dec_buf[0..dec_len]);
+    }
+}

@@ -764,6 +764,19 @@ pub fn build(b: *std.Build) void {
             .module = triage_module,
             .filter = "fuzz triage SIMD filter vs scalar oracle",
         },
+        .{
+            .module = termgfx_module,
+            .filter = "fuzz termgfx base64 SIMD vs std oracle",
+        },
+        .{
+            .module = termgfx_module,
+            .filter = "fuzz termgfx sixel_quant SIMD nearest vs scalar oracle",
+        },
+        .{
+            .module = termgfx_module,
+            .filter = "fuzz termgfx fast_png SIMD RGBA helpers " ++
+                "vs scalar oracle",
+        },
     };
 
     const fuzz_step = b.step(

@@ -511,3 +511,37 @@ test "sampleBox 1:1 fast path respects pitch and alpha threshold" {
     }));
     try std.testing.expect(sampleBox(&px, 12, dims, 1, 2, 1, 2).eql(.default));
 }
+
+test "property termgfx halfblocks framing and box sampling" {
+    const alloc = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x50454e47_68616c66);
+    const rng = prng.random();
+
+    var px_buf: [(20 * 4 + 12) * 20]u8 = undefined;
+    for (0..64) |_| {
+        const w = rng.intRangeAtMost(u32, 1, 20);
+        const h = rng.intRangeAtMost(u32, 1, 20);
+        const pad = rng.intRangeAtMost(usize, 0, 12);
+        const pitch = @as(usize, w) * 4 + pad;
+        const pixels = px_buf[0 .. pitch * @as(usize, h)];
+        rng.bytes(pixels);
+
+        const cell_px: ?CellPixelSize = if (rng.boolean()) null else .{
+            .w = rng.intRangeAtMost(u16, 1, 16),
+            .h = rng.intRangeAtMost(u16, 1, 32),
+        };
+
+        var aw: std.Io.Writer.Allocating = .init(alloc);
+        defer aw.deinit();
+        try writeHalfblocksPreview(
+            &aw.writer,
+            pixels,
+            pitch,
+            .{ .w = w, .h = h },
+            cell_px,
+        );
+        const out = aw.written();
+        try std.testing.expect(out.len > 0);
+        try std.testing.expect(std.mem.endsWith(u8, out, "\x1b[0m"));
+    }
+}

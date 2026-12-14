@@ -577,3 +577,93 @@ pub fn ditherBayerSimdRows(
         }
     }
 }
+
+fn oracleNearestPalette(pal: *const Palette, r: i16, g: i16, b: i16) u8 {
+    var best_dist: i32 = std.math.maxInt(i32);
+    var best_idx: u8 = 0;
+    for (0..pal.len) |i| {
+        const dr = @as(i32, r) - @as(i32, pal.r[i]);
+        const dg = @as(i32, g) - @as(i32, pal.g[i]);
+        const db = @as(i32, b) - @as(i32, pal.b[i]);
+        const d = dr * dr + dg * dg + db * db;
+        if (d < best_dist) {
+            best_dist = d;
+            best_idx = @intCast(i);
+        }
+    }
+    return best_idx;
+}
+
+fn fuzzNearestPaletteSimd(_: void, smith: *std.testing.Smith) !void {
+    const pal_len: usize = smith.valueRangeAtMost(u16, 1, max_colors);
+    var pal: Palette = .{ .len = pal_len };
+    var rgb_buf: [max_colors * 3]u8 = undefined;
+    smith.bytes(rgb_buf[0 .. pal_len * 3]);
+    for (0..pal_len) |i| {
+        pal.r[i] = rgb_buf[i * 3 + 0];
+        pal.g[i] = rgb_buf[i * 3 + 1];
+        pal.b[i] = rgb_buf[i * 3 + 2];
+    }
+    const r: i16 = smith.value(u8);
+    const g: i16 = smith.value(u8);
+    const b: i16 = smith.value(u8);
+    try std.testing.expectEqual(
+        oracleNearestPalette(&pal, r, g, b),
+        findNearestPaletteSimd(&pal, r, g, b),
+    );
+}
+
+test "fuzz termgfx sixel_quant SIMD nearest vs scalar oracle" {
+    try std.testing.fuzz({}, fuzzNearestPaletteSimd, .{});
+}
+
+test "property termgfx sixel_quant median-cut and Bayer dither invariants" {
+    const alloc = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x50454e47_73717561);
+    const rng = prng.random();
+
+    const hist = try alloc.alloc(HistEntry, hist_size);
+    defer alloc.free(hist);
+    const lut = try alloc.alloc(u16, hist_size);
+    defer alloc.free(lut);
+
+    var px_buf: [(24 * 4 + 12) * 16]u8 = undefined;
+    var idx_buf: [24 * 16]u8 = undefined;
+
+    for (0..48) |_| {
+        const w = rng.intRangeAtMost(usize, 1, 24);
+        const h = rng.intRangeAtMost(usize, 1, 16);
+        const pad = rng.intRangeAtMost(usize, 0, 12);
+        const pitch = w * 4 + pad;
+        const pixels = px_buf[0 .. pitch * h];
+        rng.bytes(pixels);
+
+        @memset(hist, .{});
+        @memset(lut, lut_empty);
+        buildHistogram(pixels, pitch, w, h, hist);
+        const pal = try buildPaletteMedianCut(alloc, hist, lut);
+
+        try std.testing.expect(pal.len >= 1 and pal.len <= max_colors);
+        for (0..pal.len) |i| {
+            try std.testing.expect(pal.r[i] >= 0 and pal.r[i] <= 255);
+            try std.testing.expect(pal.g[i] >= 0 and pal.g[i] <= 255);
+            try std.testing.expect(pal.b[i] >= 0 and pal.b[i] <= 255);
+        }
+
+        const indexed = idx_buf[0 .. w * h];
+        ditherBayerSimdRows(pixels, pitch, w, 0, h, &pal, lut, indexed);
+        for (indexed) |ci| {
+            try std.testing.expect(@as(usize, ci) < pal.len);
+        }
+
+        for (0..8) |_| {
+            const qr: i16 = rng.int(u8);
+            const qg: i16 = rng.int(u8);
+            const qb: i16 = rng.int(u8);
+            try std.testing.expectEqual(
+                oracleNearestPalette(&pal, qr, qg, qb),
+                findNearestPaletteSimd(&pal, qr, qg, qb),
+            );
+        }
+    }
+}

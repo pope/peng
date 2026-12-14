@@ -1361,3 +1361,169 @@ test "SIMD isRgbaOpaque, packRgbaToRgb24, and Sub/Paeth filters match scalar" {
         }
     }
 }
+
+fn oracleIsRgbaOpaque(
+    pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+) bool {
+    const w: usize = @intCast(dims.w);
+    const h: usize = @intCast(dims.h);
+    for (0..h) |y| {
+        const row = pixels[y * pitch .. y * pitch + w * 4];
+        for (0..w) |x| {
+            if (row[x * 4 + 3] != 255) return false;
+        }
+    }
+    return true;
+}
+
+fn verifyRgbaHelpers(
+    pixels: []const u8,
+    pitch: usize,
+    dims: PositiveDimsU32,
+) !void {
+    try std.testing.expectEqual(
+        oracleIsRgbaOpaque(pixels, pitch, dims),
+        isRgbaOpaque(pixels, pitch, dims),
+    );
+
+    const w: usize = @intCast(dims.w);
+    const h: usize = @intCast(dims.h);
+    var rgb_buf: [24 * 8 * 3]u8 = undefined;
+    const packed_rgb = packRgbaToRgb24(&rgb_buf, pixels, pitch, dims);
+    try std.testing.expectEqual(w * h * 3, packed_rgb.len);
+
+    var off: usize = 0;
+    for (0..h) |y| {
+        const row = pixels[y * pitch .. y * pitch + w * 4];
+        for (0..w) |x| {
+            try std.testing.expectEqual(row[x * 4 + 0], packed_rgb[off + 0]);
+            try std.testing.expectEqual(row[x * 4 + 1], packed_rgb[off + 1]);
+            try std.testing.expectEqual(row[x * 4 + 2], packed_rgb[off + 2]);
+            off += 3;
+        }
+    }
+}
+
+fn fuzzFastPngRgbaHelpers(_: void, smith: *std.testing.Smith) !void {
+    const w: u32 = smith.valueRangeAtMost(u8, 1, 24);
+    const h: u32 = smith.valueRangeAtMost(u8, 1, 8);
+    const pad: usize = smith.valueRangeAtMost(u8, 0, 16);
+    const pitch: usize = @as(usize, w) * 4 + pad;
+    const total = pitch * @as(usize, h);
+
+    var px_buf: [(24 * 4 + 16) * 8]u8 = undefined;
+    const pixels = px_buf[0..total];
+    smith.bytes(pixels);
+
+    // Explicitly exercise opaque & near-opaque images across SIMD tails.
+    if (smith.value(bool)) {
+        for (0..h) |y| {
+            for (0..w) |x| {
+                pixels[y * pitch + x * 4 + 3] = 255;
+            }
+        }
+        if (smith.value(bool)) {
+            const bx = smith.index(w);
+            const by = smith.index(h);
+            pixels[by * pitch + bx * 4 + 3] = smith.value(u8);
+        }
+    }
+
+    try verifyRgbaHelpers(pixels, pitch, .{ .w = w, .h = h });
+}
+
+test "fuzz termgfx fast_png SIMD RGBA helpers vs scalar oracle" {
+    try std.testing.fuzz({}, fuzzFastPngRgbaHelpers, .{});
+}
+
+fn verifyPngChunks(
+    png: []const u8,
+    dims: PositiveDimsU32,
+    opaque_rgb24: bool,
+) !void {
+    const sig = "\x89PNG\r\n\x1a\n";
+    try std.testing.expect(png.len >= sig.len + 12);
+    try std.testing.expectEqualSlices(u8, sig, png[0..8]);
+
+    var pos: usize = 8;
+    var saw_ihdr = false;
+    var saw_idat = false;
+    var saw_iend = false;
+
+    while (pos < png.len) {
+        try std.testing.expect(!saw_iend);
+        try std.testing.expect(pos + 12 <= png.len);
+        const chunk_len = std.mem.readInt(u32, png[pos..][0..4], .big);
+        const chunk_type = png[pos + 4 .. pos + 8];
+        const data_start = pos + 8;
+        const data_end = data_start + @as(usize, chunk_len);
+        try std.testing.expect(data_end + 4 <= png.len);
+
+        const stored_crc = std.mem.readInt(u32, png[data_end..][0..4], .big);
+        var crc = std.hash.Crc32.init();
+        crc.update(png[pos + 4 .. data_end]);
+        try std.testing.expectEqual(crc.final(), stored_crc);
+
+        if (std.mem.eql(u8, chunk_type, "IHDR")) {
+            try std.testing.expect(!saw_ihdr and pos == 8);
+            try std.testing.expectEqual(@as(u32, 13), chunk_len);
+            const ihdr_w = std.mem.readInt(u32, png[data_start..][0..4], .big);
+            const ihdr_h = std.mem.readInt(
+                u32,
+                png[data_start + 4 ..][0..4],
+                .big,
+            );
+            try std.testing.expectEqual(dims.w, ihdr_w);
+            try std.testing.expectEqual(dims.h, ihdr_h);
+            const exp_color: u8 = if (opaque_rgb24) 2 else 6;
+            try std.testing.expectEqualSlices(
+                u8,
+                &.{ 8, exp_color, 0, 0, 0 },
+                png[data_start + 8 .. data_start + 13],
+            );
+            saw_ihdr = true;
+        } else if (std.mem.eql(u8, chunk_type, "IDAT")) {
+            try std.testing.expect(saw_ihdr and !saw_iend);
+            saw_idat = true;
+        } else if (std.mem.eql(u8, chunk_type, "IEND")) {
+            try std.testing.expect(saw_ihdr and saw_idat);
+            try std.testing.expectEqual(@as(u32, 0), chunk_len);
+            try std.testing.expectEqual(png.len, data_end + 4);
+            saw_iend = true;
+        }
+        pos = data_end + 4;
+    }
+
+    try std.testing.expect(saw_ihdr and saw_idat and saw_iend);
+}
+
+test "property termgfx fast_png PNG framing and CRC invariants" {
+    const alloc = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x50454e47_706e6731);
+    const rng = prng.random();
+
+    var px_buf: [(19 * 4 + 12) * 13]u8 = undefined;
+    for (0..32) |_| {
+        const w = rng.intRangeAtMost(u32, 1, 19);
+        const h = rng.intRangeAtMost(u32, 1, 13);
+        const pad = rng.intRangeAtMost(usize, 0, 12);
+        const pitch = @as(usize, w) * 4 + pad;
+        const pixels = px_buf[0 .. pitch * @as(usize, h)];
+        rng.bytes(pixels);
+
+        const dims: PositiveDimsU32 = .{ .w = w, .h = h };
+        const opaque_rgb24 = rng.boolean();
+        const png = try encodeFastPngWithBackendAlloc(
+            alloc,
+            pixels,
+            pitch,
+            dims,
+            opaque_rgb24,
+            null,
+        );
+        defer alloc.free(png);
+        try verifyPngChunks(png, dims, opaque_rgb24);
+    }
+}

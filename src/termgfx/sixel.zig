@@ -1482,6 +1482,44 @@ test "writeSixelPreviewFromKeys encodes pre-quantized 15-bit RGB555 keys" {
     try std.testing.expectEqualStrings(out, aw_gpu.written());
 }
 
+test "property termgfx sixel DCS framing and leak safety" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    var prng = std.Random.DefaultPrng.init(0x50454e47_7369786c);
+    const rng = prng.random();
+
+    var px_buf: [(20 * 4 + 12) * 18]u8 = undefined;
+    for (0..32) |iter| {
+        const w = rng.intRangeAtMost(u32, 1, 20);
+        const h = rng.intRangeAtMost(u32, 1, 18);
+        const pad = rng.intRangeAtMost(usize, 0, 12);
+        const pitch = @as(usize, w) * 4 + pad;
+        const pixels = px_buf[0 .. pitch * @as(usize, h)];
+
+        if (iter == 0) {
+            @memset(pixels, 0);
+        } else if (iter == 1) {
+            @memset(pixels, 255);
+        } else {
+            rng.bytes(pixels);
+        }
+
+        var aw: std.Io.Writer.Allocating = .init(alloc);
+        defer aw.deinit();
+        try writeSixelPreview(
+            alloc,
+            io,
+            &aw.writer,
+            pixels,
+            pitch,
+            .{ .w = w, .h = h },
+        );
+        const out = aw.written();
+        try std.testing.expect(std.mem.startsWith(u8, out, "\x1bP"));
+        try std.testing.expect(std.mem.endsWith(u8, out, "\x1b\\"));
+    }
+}
+
 test {
     _ = sixel_quant;
 }
