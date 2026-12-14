@@ -760,6 +760,10 @@ pub fn build(b: *std.Build) void {
             .module = probe_module,
             .filter = "fuzz probe.parseImageDimensions and probeRawBuffer",
         },
+        .{
+            .module = triage_module,
+            .filter = "fuzz triage SIMD filter vs scalar oracle",
+        },
     };
 
     const fuzz_step = b.step(

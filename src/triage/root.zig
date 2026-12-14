@@ -1920,3 +1920,209 @@ test "triage - writeSelectionsJson and writeSelectionsTsv external filter" {
     defer allocator.free(expected_prefix);
     try std.testing.expectEqualStrings(expected_prefix, fb_tsv.written());
 }
+
+fn oracleFindNext(
+    classes: []const Classification,
+    start: usize,
+    end: usize,
+    mode: ViewMode,
+) ?usize {
+    if (start >= end or start >= classes.len) return null;
+    const limit = @min(end, classes.len);
+    for (start..limit) |i| {
+        if (mode.matches(classes[i])) return i;
+    }
+    return null;
+}
+
+fn oracleFindPrev(
+    classes: []const Classification,
+    min_idx: usize,
+    max_idx: usize,
+    mode: ViewMode,
+) ?usize {
+    if (min_idx > max_idx or max_idx >= classes.len) return null;
+    var cur = max_idx;
+    while (true) {
+        if (mode.matches(classes[cur])) return cur;
+        if (cur == min_idx) break;
+        cur -= 1;
+    }
+    return null;
+}
+
+fn oracleCountVisible(
+    classes: []const Classification,
+    count_limit: usize,
+    mode: ViewMode,
+) usize {
+    const limit = @min(count_limit, classes.len);
+    var total: usize = 0;
+    for (classes[0..limit]) |c| {
+        if (mode.matches(c)) total += 1;
+    }
+    return total;
+}
+
+fn verifySimdMatchesOracle(
+    classes: []const Classification,
+    mode: ViewMode,
+    start: usize,
+    end: usize,
+    cur: usize,
+) !void {
+    try std.testing.expectEqual(
+        oracleFindNext(classes, start, end, mode),
+        findNextVisibleInRange(classes, start, end, mode),
+    );
+    try std.testing.expectEqual(
+        oracleFindPrev(classes, start, end, mode),
+        findPrevVisibleInRange(classes, start, end, mode),
+    );
+    try std.testing.expectEqual(
+        oracleCountVisible(classes, end, mode),
+        countVisibleInRangeSimd(classes, end, mode),
+    );
+
+    const total_vis = oracleCountVisible(classes, classes.len, mode);
+    const expected_pos: ?usize = if (cur < classes.len and
+        mode.matches(classes[cur]))
+        oracleCountVisible(classes, cur + 1, mode)
+    else
+        null;
+    try std.testing.expectEqual(
+        expected_pos,
+        visiblePosition(classes, cur, mode),
+    );
+
+    const closest = findClosestVisible(classes, cur, total_vis, mode);
+    if (total_vis == 0) {
+        try std.testing.expect(closest == null);
+        try std.testing.expect(
+            peekNextVisible(classes, cur, 0, mode) == null,
+        );
+        try std.testing.expect(
+            peekPrevVisible(classes, cur, 0, mode) == null,
+        );
+        try std.testing.expect(
+            VisibleNeighbors.compute(classes, cur, 0, mode) == null,
+        );
+    } else {
+        const idx = closest.?;
+        try std.testing.expect(mode.matches(classes[idx]));
+        if (cur < classes.len and mode.matches(classes[cur])) {
+            try std.testing.expectEqual(cur, idx);
+        }
+
+        const next1 = peekNextVisible(classes, idx, total_vis, mode).?;
+        const prev1 = peekPrevVisible(classes, idx, total_vis, mode).?;
+        try std.testing.expect(mode.matches(classes[next1]));
+        try std.testing.expect(mode.matches(classes[prev1]));
+        try std.testing.expectEqual(
+            idx,
+            peekPrevVisible(classes, next1, total_vis, mode).?,
+        );
+        try std.testing.expectEqual(
+            idx,
+            peekNextVisible(classes, prev1, total_vis, mode).?,
+        );
+
+        const nb = VisibleNeighbors.compute(
+            classes,
+            idx,
+            total_vis,
+            mode,
+        ).?;
+        try std.testing.expectEqual(idx, nb.current);
+        try std.testing.expectEqual(next1, nb.next_1);
+        try std.testing.expectEqual(prev1, nb.prev_1);
+        try std.testing.expectEqual(
+            peekNextVisible(classes, next1, total_vis, mode).?,
+            nb.next_2,
+        );
+        try std.testing.expectEqual(
+            peekPrevVisible(classes, prev1, total_vis, mode).?,
+            nb.prev_2,
+        );
+    }
+}
+
+fn byteToClassification(b: u8) Classification {
+    return switch (b % 3) {
+        0 => .unflagged,
+        1 => .pick,
+        else => .reject,
+    };
+}
+
+fn fuzzTriageSimdOracle(_: void, smith: *std.testing.Smith) !void {
+    var raw_buf: [160]u8 = undefined;
+    const len = smith.slice(&raw_buf);
+    var classes: [160]Classification = undefined;
+    for (raw_buf[0..len], classes[0..len]) |b, *c| {
+        c.* = byteToClassification(b);
+    }
+    const mode = smith.value(ViewMode);
+    const start: usize = smith.valueRangeAtMost(u16, 0, 170);
+    const end: usize = smith.valueRangeAtMost(u16, 0, 170);
+    const cur: usize = smith.valueRangeAtMost(u16, 0, 170);
+    try verifySimdMatchesOracle(classes[0..len], mode, start, end, cur);
+}
+
+test "fuzz triage SIMD filter vs scalar oracle" {
+    try std.testing.fuzz({}, fuzzTriageSimdOracle, .{});
+}
+
+test "property triage SIMD filter and circular navigation" {
+    var prng = std.Random.DefaultPrng.init(0x50454e47_74726961);
+    const rng = prng.random();
+    const modes = [_]ViewMode{ .default, .unflagged, .picks, .rejects, .all };
+    const edge_lens = [_]usize{ 0, 1, 31, 32, 33, 63, 64, 65, 95, 96, 97 };
+
+    var classes_buf: [160]Classification = undefined;
+    for (0..256) |iter| {
+        const len: usize = if (iter < edge_lens.len)
+            edge_lens[iter]
+        else
+            rng.intRangeAtMost(usize, 0, classes_buf.len);
+
+        const bias = rng.uintLessThan(u8, 4);
+        for (classes_buf[0..len]) |*c| {
+            c.* = if (bias == 0)
+                byteToClassification(rng.int(u8))
+            else if (rng.uintLessThan(u8, 12) == 0)
+                byteToClassification(rng.int(u8))
+            else
+                byteToClassification(bias - 1);
+        }
+        const classes = classes_buf[0..len];
+        const start = rng.intRangeAtMost(usize, 0, len + 4);
+        const end = rng.intRangeAtMost(usize, 0, len + 4);
+        const cur = rng.intRangeAtMost(usize, 0, len + 4);
+
+        for (modes) |mode| {
+            try verifySimdMatchesOracle(classes, mode, start, end, cur);
+
+            // Full circular walk visits every visible item exactly once.
+            const total_vis = oracleCountVisible(classes, len, mode);
+            if (total_vis > 0) {
+                const first = findClosestVisible(classes, 0, total_vis, mode).?;
+                var walk = first;
+                for (0..total_vis) |step| {
+                    const next = peekNextVisible(
+                        classes,
+                        walk,
+                        total_vis,
+                        mode,
+                    ).?;
+                    if (step + 1 < total_vis) {
+                        try std.testing.expect(next > walk);
+                    } else {
+                        try std.testing.expectEqual(first, next);
+                    }
+                    walk = next;
+                }
+            }
+        }
+    }
+}
