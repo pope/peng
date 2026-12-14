@@ -328,3 +328,125 @@ pub fn decompressCbzMediaEntry(
         .compressed_size = compressed_size,
     };
 }
+
+fn checkPairTotalOrder(a: []const u8, b: []const u8) !void {
+    const ab = naturalPathLessThanIgnoreCase(a, b);
+    const ba = naturalPathLessThanIgnoreCase(b, a);
+    if (std.mem.eql(u8, a, b)) {
+        try std.testing.expect(!ab and !ba);
+    } else {
+        try std.testing.expect(ab != ba);
+    }
+}
+
+fn checkTripleTotalOrder(a: []const u8, b: []const u8, c: []const u8) !void {
+    try std.testing.expect(!naturalPathLessThanIgnoreCase(a, a));
+    try std.testing.expect(!naturalPathLessThanIgnoreCase(b, b));
+    try std.testing.expect(!naturalPathLessThanIgnoreCase(c, c));
+
+    try checkPairTotalOrder(a, b);
+    try checkPairTotalOrder(b, c);
+    try checkPairTotalOrder(a, c);
+
+    // Transitivity across all 6 permutations of (a, b, c).
+    const items = [_][]const u8{ a, b, c };
+    for (0..3) |i| {
+        for (0..3) |j| {
+            for (0..3) |k| {
+                if (naturalPathLessThanIgnoreCase(items[i], items[j]) and
+                    naturalPathLessThanIgnoreCase(items[j], items[k]))
+                {
+                    try std.testing.expect(
+                        naturalPathLessThanIgnoreCase(items[i], items[k]),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn fillBiasedPath(smith: *std.testing.Smith, buf: []u8, biased: bool) []u8 {
+    const len = smith.slice(buf);
+    const out = buf[0..len];
+    if (biased) {
+        const chars = "001239aAbBcC/.-:";
+        for (out) |*ch| {
+            ch.* = chars[ch.* % chars.len];
+        }
+    }
+    return out;
+}
+
+fn fuzzCbzNaturalOrderAndSplit(_: void, smith: *std.testing.Smith) !void {
+    const biased = smith.value(bool);
+    var ba: [32]u8 = undefined;
+    var bb: [32]u8 = undefined;
+    var bc: [32]u8 = undefined;
+    const a = fillBiasedPath(smith, &ba, biased);
+    const b = fillBiasedPath(smith, &bb, biased);
+    const c = fillBiasedPath(smith, &bc, biased);
+
+    try checkTripleTotalOrder(a, b, c);
+
+    if (parseArchiveEntryPath(a)) |parts| {
+        try std.testing.expectEqual(
+            a.len,
+            parts.archive_path.len + 2 + parts.entry_name.len,
+        );
+        try std.testing.expect(
+            std.mem.find(u8, parts.archive_path, "::") == null,
+        );
+    }
+}
+
+test "fuzz vfs cbz natural path total order and archive split" {
+    try std.testing.fuzz({}, fuzzCbzNaturalOrderAndSplit, .{});
+}
+
+fn sortLess(_: void, a: []const u8, b: []const u8) bool {
+    return naturalPathLessThanIgnoreCase(a, b);
+}
+
+test "property vfs cbz natural sort order and archive path round-trip" {
+    var prng = std.Random.DefaultPrng.init(0x50454e47_63627a31);
+    const rng = prng.random();
+    const chars = "001239aAbBcC/.-_";
+
+    var storage: [16][24]u8 = undefined;
+    var slices: [16][]const u8 = undefined;
+
+    for (0..64) |_| {
+        for (0..slices.len) |i| {
+            const len = rng.intRangeAtMost(usize, 0, storage[i].len);
+            for (storage[i][0..len]) |*ch| {
+                ch.* = chars[rng.uintLessThan(usize, chars.len)];
+            }
+            slices[i] = storage[i][0..len];
+        }
+
+        std.mem.sort([]const u8, &slices, {}, sortLess);
+        for (0..slices.len) |i| {
+            for (i + 1..slices.len) |j| {
+                try std.testing.expect(
+                    !naturalPathLessThanIgnoreCase(slices[j], slices[i]),
+                );
+                if (!std.mem.eql(u8, slices[i], slices[j])) {
+                    try std.testing.expect(
+                        naturalPathLessThanIgnoreCase(slices[i], slices[j]),
+                    );
+                }
+            }
+        }
+
+        // Archive path round-trip (neither side contains "::" in `chars`).
+        var joined: [64]u8 = undefined;
+        const full = try std.mem.print(
+            &joined,
+            "{s}::{s}",
+            .{ slices[0], slices[1] },
+        );
+        const parsed = parseArchiveEntryPath(full).?;
+        try std.testing.expectEqualStrings(slices[0], parsed.archive_path);
+        try std.testing.expectEqualStrings(slices[1], parsed.entry_name);
+    }
+}

@@ -1932,3 +1932,88 @@ test "ipc - Parser supports preview --size, --format, and --output" {
         cmd_num.preview.path,
     );
 }
+
+fn fuzzIpcParsers(_: void, smith: *std.testing.Smith) !void {
+    var buf: [256]u8 = undefined;
+    const len = smith.slice(&buf);
+    const input = buf[0..len];
+
+    if (IpcCommand.parse(input)) |cmd| {
+        _ = cmd.toIntent();
+        _ = cmd.isAllowedWhenHidden();
+    } else |_| {}
+
+    if (parseResponse(std.testing.allocator, input)) |parsed| {
+        defer parsed.deinit();
+        if (parsed.value.getPreview()) |preview| {
+            try std.testing.expect(preview.dims.w >= 1 and
+                preview.dims.w <= 4096);
+            try std.testing.expect(preview.dims.h >= 1 and
+                preview.dims.h <= 4096);
+        }
+    } else |_| {}
+
+    _ = isErrorResponse(input);
+
+    // Tokenizer must strictly advance on every emitted token.
+    var rest: []const u8 = input;
+    while (true) {
+        const prev_len = rest.len;
+        if (nextPreviewToken(&rest) == null) break;
+        try std.testing.expect(rest.len < prev_len);
+    }
+}
+
+test "fuzz ipc command and response parsers" {
+    try std.testing.fuzz({}, fuzzIpcParsers, .{});
+}
+
+test "property ipc JSON response round-trip" {
+    const alloc = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x50454e47_69706331);
+    const rng = prng.random();
+    const alphabet =
+        "abcXYZ0123456789/_-. \"\\:\t";
+
+    var path_buf: [64]u8 = undefined;
+    for (0..128) |_| {
+        const path_len = rng.intRangeAtMost(usize, 1, path_buf.len);
+        for (path_buf[0..path_len]) |*ch| {
+            ch.* = alphabet[rng.uintLessThan(usize, alphabet.len)];
+        }
+        const path = path_buf[0..path_len];
+        const dims: PositiveDimsU32 = .{
+            .w = rng.intRangeAtMost(u32, 1, 16384),
+            .h = rng.intRangeAtMost(u32, 1, 16384),
+        };
+
+        var aw: std.Io.Writer.Allocating = .init(alloc);
+        defer aw.deinit();
+        try writePreviewLine(&aw.writer, path, dims);
+        const line = aw.written();
+        try std.testing.expect(!isErrorResponse(line));
+
+        const parsed = try parseResponse(alloc, line);
+        defer parsed.deinit();
+        try std.testing.expect(parsed.value.ok);
+        try std.testing.expectEqual(@as(?u32, dims.w), parsed.value.w);
+        try std.testing.expectEqual(@as(?u32, dims.h), parsed.value.h);
+        const payload = parsed.value.getPreview().?;
+        try std.testing.expectEqualStrings(path, payload.path);
+        try std.testing.expectEqual(
+            PositiveDimsU32{ .w = @min(dims.w, 4096), .h = @min(dims.h, 4096) },
+            payload.dims,
+        );
+
+        var err_aw: std.Io.Writer.Allocating = .init(alloc);
+        defer err_aw.deinit();
+        try writeErrorLine(&err_aw.writer, path);
+        const err_line = err_aw.written();
+        try std.testing.expect(isErrorResponse(err_line));
+
+        const err_parsed = try parseResponse(alloc, err_line);
+        defer err_parsed.deinit();
+        try std.testing.expect(!err_parsed.value.ok);
+        try std.testing.expectEqualStrings(path, err_parsed.value.@"error".?);
+    }
+}

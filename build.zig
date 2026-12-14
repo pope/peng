@@ -785,6 +785,14 @@ pub fn build(b: *std.Build) void {
             .module = state_module,
             .filter = "fuzz state viewport zoomAtPoint and clampPan",
         },
+        .{
+            .module = ipc_module,
+            .filter = "fuzz ipc command and response parsers",
+        },
+        .{
+            .module = vfs_module,
+            .filter = "fuzz vfs cbz natural path total order and archive split",
+        },
     };
 
     const fuzz_step = b.step(
