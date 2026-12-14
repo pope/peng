@@ -1188,3 +1188,142 @@ test "PanMetrics.fromViewport scales with viewport size, DPI, and overflow" {
         m_bad.glide_speed_px_per_sec,
     );
 }
+
+fn verifyViewportZoomAndClamp(
+    auth: PhysicalDims,
+    view: PhysicalDims,
+    z1_raw: f32,
+    z2_raw: f32,
+    pan_x0: f32,
+    pan_y0: f32,
+    focus: PhysicalPoint,
+    center: PhysicalPoint,
+) !void {
+    const z1 = ZoomFactor.init(z1_raw);
+    const z2 = ZoomFactor.init(z2_raw);
+
+    var vp = ViewportParams{
+        .mode = .manual,
+        .zoom_factor = z1,
+        .pan_x = pan_x0,
+        .pan_y = pan_y0,
+    };
+
+    // Anchor invariance: image point under `focus` stays fixed across zoom.
+    const img_x_before = (focus.x - center.x - vp.pan_x) / z1.get();
+    const img_y_before = (focus.y - center.y - vp.pan_y) / z1.get();
+    vp.zoomAtPoint(z2, focus, center);
+    const img_x_after = (focus.x - center.x - vp.pan_x) / z2.get();
+    const img_y_after = (focus.y - center.y - vp.pan_y) / z2.get();
+
+    const anchor_tol: f32 = 1e-2 + 1e-3 * @max(
+        @abs(img_x_before),
+        @abs(img_y_before),
+    );
+    try std.testing.expectApproxEqAbs(img_x_before, img_x_after, anchor_tol);
+    try std.testing.expectApproxEqAbs(img_y_before, img_y_after, anchor_tol);
+
+    // Zoom round-trip back to z1 restores original pan.
+    vp.zoomAtPoint(z1, focus, center);
+    const pan_tol: f32 = 1e-2 + 1e-3 * @max(
+        @abs(focus.x - center.x),
+        @max(@abs(focus.y - center.y), @max(@abs(pan_x0), @abs(pan_y0))),
+    );
+    try std.testing.expectApproxEqAbs(pan_x0, vp.pan_x, pan_tol);
+    try std.testing.expectApproxEqAbs(pan_y0, vp.pan_y, pan_tol);
+
+    // clampPan idempotence, finiteness, and non-overflow centering.
+    vp.clampPan(auth, view);
+    try std.testing.expect(std.math.isFinite(vp.pan_x));
+    try std.testing.expect(std.math.isFinite(vp.pan_y));
+    if (!vp.isOverflowing(auth, view)) {
+        try std.testing.expectEqual(@as(f32, 0.0), vp.pan_x);
+        try std.testing.expectEqual(@as(f32, 0.0), vp.pan_y);
+    }
+    const clamped_x = vp.pan_x;
+    const clamped_y = vp.pan_y;
+    vp.clampPan(auth, view);
+    try std.testing.expectEqual(clamped_x, vp.pan_x);
+    try std.testing.expectEqual(clamped_y, vp.pan_y);
+
+    // Rotation group closure: 4x CW and CW+CCW are identities.
+    const start_rot = vp.rotation_angle;
+    for (0..4) |_| vp.rotateCw();
+    try std.testing.expectEqual(start_rot, vp.rotation_angle);
+    vp.rotateCw();
+    vp.rotateCcw();
+    try std.testing.expectEqual(start_rot, vp.rotation_angle);
+}
+
+fn fuzzViewportZoomClamp(_: void, smith: *std.testing.Smith) !void {
+    const auth = PhysicalDims{
+        .w = @floatFromInt(smith.valueRangeAtMost(u16, 16, 8192)),
+        .h = @floatFromInt(smith.valueRangeAtMost(u16, 16, 8192)),
+    };
+    const view = PhysicalDims{
+        .w = @floatFromInt(smith.valueRangeAtMost(u16, 16, 4096)),
+        .h = @floatFromInt(smith.valueRangeAtMost(u16, 16, 4096)),
+    };
+    const z1: f32 =
+        @as(f32, @floatFromInt(smith.valueRangeAtMost(u16, 10, 2000))) / 100.0;
+    const z2: f32 =
+        @as(f32, @floatFromInt(smith.valueRangeAtMost(u16, 10, 2000))) / 100.0;
+    const pan_x: f32 = @floatFromInt(smith.valueRangeAtMost(i16, -4000, 4000));
+    const pan_y: f32 = @floatFromInt(smith.valueRangeAtMost(i16, -4000, 4000));
+    const focus = PhysicalPoint{
+        .x = @floatFromInt(smith.valueRangeAtMost(i16, -2000, 4000)),
+        .y = @floatFromInt(smith.valueRangeAtMost(i16, -2000, 4000)),
+    };
+    const center = PhysicalPoint{ .x = view.w * 0.5, .y = view.h * 0.5 };
+
+    try verifyViewportZoomAndClamp(
+        auth,
+        view,
+        z1,
+        z2,
+        pan_x,
+        pan_y,
+        focus,
+        center,
+    );
+}
+
+test "fuzz state viewport zoomAtPoint and clampPan" {
+    try std.testing.fuzz({}, fuzzViewportZoomClamp, .{});
+}
+
+test "property state viewport zoom anchor, clamp idempotence, and rotation" {
+    var prng = std.Random.DefaultPrng.init(0x50454e47_76707274);
+    const rng = prng.random();
+
+    for (0..256) |_| {
+        const auth = PhysicalDims{
+            .w = @floatFromInt(rng.intRangeAtMost(u16, 16, 8192)),
+            .h = @floatFromInt(rng.intRangeAtMost(u16, 16, 8192)),
+        };
+        const view = PhysicalDims{
+            .w = @floatFromInt(rng.intRangeAtMost(u16, 16, 4096)),
+            .h = @floatFromInt(rng.intRangeAtMost(u16, 16, 4096)),
+        };
+        const z1 = 0.1 + rng.float(f32) * 19.9;
+        const z2 = 0.1 + rng.float(f32) * 19.9;
+        const pan_x: f32 = @floatFromInt(rng.intRangeAtMost(i16, -4000, 4000));
+        const pan_y: f32 = @floatFromInt(rng.intRangeAtMost(i16, -4000, 4000));
+        const focus = PhysicalPoint{
+            .x = @floatFromInt(rng.intRangeAtMost(i16, -2000, 4000)),
+            .y = @floatFromInt(rng.intRangeAtMost(i16, -2000, 4000)),
+        };
+        const center = PhysicalPoint{ .x = view.w * 0.5, .y = view.h * 0.5 };
+
+        try verifyViewportZoomAndClamp(
+            auth,
+            view,
+            z1,
+            z2,
+            pan_x,
+            pan_y,
+            focus,
+            center,
+        );
+    }
+}

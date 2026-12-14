@@ -777,6 +777,14 @@ pub fn build(b: *std.Build) void {
             .filter = "fuzz termgfx fast_png SIMD RGBA helpers " ++
                 "vs scalar oracle",
         },
+        .{
+            .module = state_module,
+            .filter = "fuzz state view_transform invariants",
+        },
+        .{
+            .module = state_module,
+            .filter = "fuzz state viewport zoomAtPoint and clampPan",
+        },
     };
 
     const fuzz_step = b.step(

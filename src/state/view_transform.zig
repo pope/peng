@@ -757,3 +757,142 @@ test "computeDrawDims - DPI scale and thumbnail-only shrink override" {
     try std.testing.expectApproxEqAbs(@as(f32, 1000.0), promoted.w, 0.001);
     try std.testing.expectApproxEqAbs(@as(f32, 750.0), promoted.h, 0.001);
 }
+
+fn verifyViewTransformInvariants(
+    raw: PhysicalDims,
+    view: PhysicalDims,
+    rot_step: u2,
+    preset: ZoomPreset,
+    dct_snapped: bool,
+) !void {
+    const angle: f32 = @as(f32, @floatFromInt(rot_step)) * 90.0;
+    const swapped = (rot_step & 1) == 1;
+    const rot_w = if (swapped) raw.h else raw.w;
+    const rot_h = if (swapped) raw.w else raw.h;
+
+    const vd = computeViewDims(raw, angle, view, preset);
+    try std.testing.expect(std.math.isFinite(vd.base_scale));
+    try std.testing.expect(vd.base_scale > 0.0);
+    try std.testing.expect(vd.draw_dims.asPositive() != null);
+
+    // Aspect ratio and base_scale consistency.
+    try std.testing.expectApproxEqRel(
+        rot_w / rot_h,
+        vd.draw_dims.w / vd.draw_dims.h,
+        1e-4,
+    );
+    try std.testing.expectApproxEqRel(
+        rot_w * vd.base_scale,
+        vd.draw_dims.w,
+        1e-4,
+    );
+    try std.testing.expectApproxEqRel(
+        rot_h * vd.base_scale,
+        vd.draw_dims.h,
+        1e-4,
+    );
+
+    const eps: f32 = 1e-2;
+    switch (preset) {
+        .none => {
+            try std.testing.expectApproxEqAbs(rot_w, vd.draw_dims.w, eps);
+            try std.testing.expectApproxEqAbs(rot_h, vd.draw_dims.h, eps);
+            try std.testing.expectApproxEqRel(
+                @as(f32, 1.0),
+                vd.base_scale,
+                1e-5,
+            );
+        },
+        .shrink => {
+            try std.testing.expect(vd.draw_dims.w <= view.w + eps);
+            try std.testing.expect(vd.draw_dims.h <= view.h + eps);
+            try std.testing.expect(vd.base_scale <= 1.0 + 1e-5);
+        },
+        .full => {
+            try std.testing.expect(vd.draw_dims.w <= view.w + eps);
+            try std.testing.expect(vd.draw_dims.h <= view.h + eps);
+            const hits_w = @abs(vd.draw_dims.w - view.w) <= eps;
+            const hits_h = @abs(vd.draw_dims.h - view.h) <= eps;
+            try std.testing.expect(hits_w or hits_h);
+        },
+        .crop => {
+            try std.testing.expect(vd.draw_dims.w >= view.w - eps);
+            try std.testing.expect(vd.draw_dims.h >= view.h - eps);
+            const hits_w = @abs(vd.draw_dims.w - view.w) <= eps;
+            const hits_h = @abs(vd.draw_dims.h - view.h) <= eps;
+            try std.testing.expect(hits_w or hits_h);
+        },
+        .fit_width => {
+            try std.testing.expectApproxEqAbs(view.w, vd.draw_dims.w, eps);
+        },
+        .fit_height => {
+            try std.testing.expectApproxEqAbs(view.h, vd.draw_dims.h, eps);
+        },
+    }
+
+    // Thumbnail UV crop symmetry, bounds, and single-axis invariance.
+    const uv = computeThumbnailUvCrop(raw, view, dct_snapped);
+    try std.testing.expect(uv.u_min >= 0.0 and uv.u_min < uv.u_max);
+    try std.testing.expect(uv.u_max <= 1.0);
+    try std.testing.expect(uv.v_min >= 0.0 and uv.v_min < uv.v_max);
+    try std.testing.expect(uv.v_max <= 1.0);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), uv.u_min + uv.u_max, 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), uv.v_min + uv.v_max, 1e-5);
+    const full_u = uv.u_min == 0.0 and uv.u_max == 1.0;
+    const full_v = uv.v_min == 0.0 and uv.v_max == 1.0;
+    try std.testing.expect(full_u or full_v);
+}
+
+fn fuzzViewTransform(_: void, smith: *std.testing.Smith) !void {
+    const raw = PhysicalDims{
+        .w = @floatFromInt(smith.valueRangeAtMost(u16, 16, 8192)),
+        .h = @floatFromInt(smith.valueRangeAtMost(u16, 16, 8192)),
+    };
+    const view = PhysicalDims{
+        .w = @floatFromInt(smith.valueRangeAtMost(u16, 16, 4096)),
+        .h = @floatFromInt(smith.valueRangeAtMost(u16, 16, 4096)),
+    };
+    const rot_step = smith.value(u2);
+    const preset = smith.value(ZoomPreset);
+    const dct_snapped = smith.value(bool);
+    try verifyViewTransformInvariants(raw, view, rot_step, preset, dct_snapped);
+}
+
+test "fuzz state view_transform invariants" {
+    try std.testing.fuzz({}, fuzzViewTransform, .{});
+}
+
+test "property state view_transform across presets, rotations, and UV crops" {
+    var prng = std.Random.DefaultPrng.init(0x50454e47_76747261);
+    const rng = prng.random();
+    const presets = [_]ZoomPreset{
+        .none,
+        .shrink,
+        .full,
+        .crop,
+        .fit_width,
+        .fit_height,
+    };
+
+    for (0..128) |_| {
+        const raw = PhysicalDims{
+            .w = @floatFromInt(rng.intRangeAtMost(u16, 16, 8192)),
+            .h = @floatFromInt(rng.intRangeAtMost(u16, 16, 8192)),
+        };
+        const view = PhysicalDims{
+            .w = @floatFromInt(rng.intRangeAtMost(u16, 16, 4096)),
+            .h = @floatFromInt(rng.intRangeAtMost(u16, 16, 4096)),
+        };
+        const rot_step = rng.int(u2);
+        const dct_snapped = rng.boolean();
+        for (presets) |preset| {
+            try verifyViewTransformInvariants(
+                raw,
+                view,
+                rot_step,
+                preset,
+                dct_snapped,
+            );
+        }
+    }
+}
