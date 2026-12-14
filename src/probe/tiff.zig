@@ -2529,3 +2529,118 @@ test "Orientation.fromTiff and branchless math" {
         Orientation.fromTiff(99),
     );
 }
+
+const TiffFuzzPrefix = enum { raw, tiff_le, tiff_be, jpeg_exif };
+
+fn checkTiffProbeInvariants(input: []const u8) !void {
+    const probe = probeTiffSource(TiffSource.init(input), true);
+    if (probe.sensor_dims) |dims| {
+        try std.testing.expect(dims.asPositive() != null);
+    }
+    if (probe.preview) |loc| {
+        try std.testing.expect(loc.length > 0);
+    }
+    if (probe.medium) |loc| {
+        try std.testing.expect(loc.length > 0);
+    }
+    if (probe.thumbnail) |loc| {
+        try std.testing.expect(loc.length > 0);
+    }
+    if (parseExifDimensions(input)) |dims| {
+        try std.testing.expect(dims.asPositive() != null);
+    }
+    if (readJpegDimensions(input)) |dims| {
+        try std.testing.expect(dims.asPositive() != null);
+    }
+    _ = parseExifOrientation(input);
+    if (extractJpegThumbnailLocation(input)) |loc| {
+        try std.testing.expect(loc.length > 0);
+    }
+    const max_thumb: u32 = 65536;
+    if (extractValidJpegThumbnailLocation(
+        input,
+        "image/jpeg",
+        input.len,
+        max_thumb,
+    )) |loc| {
+        try std.testing.expect(loc.length > 0 and loc.length <= max_thumb);
+        try std.testing.expect(loc.file_offset +| loc.length <= input.len);
+    }
+}
+
+fn fuzzTiffProbing(_: void, smith: *std.testing.Smith) !void {
+    var buf: [1024]u8 = undefined;
+    const kind = smith.value(TiffFuzzPrefix);
+    const prefix: []const u8 = switch (kind) {
+        .raw => "",
+        .tiff_le => "II\x2A\x00",
+        .tiff_be => "MM\x00\x2A",
+        .jpeg_exif => "\xFF\xD8\xFF\xE1\x00\x00Exif\x00\x00",
+    };
+    @memcpy(buf[0..prefix.len], prefix);
+    const tail_len = smith.slice(buf[prefix.len..]);
+    if (kind == .jpeg_exif) {
+        std.mem.writeInt(
+            u16,
+            buf[4..6],
+            @intCast(tail_len + 8),
+            .big,
+        );
+    }
+    try checkTiffProbeInvariants(buf[0 .. prefix.len + tail_len]);
+}
+
+test "fuzz tiff and EXIF/JPEG header probing" {
+    try std.testing.fuzz({}, fuzzTiffProbing, .{});
+}
+
+test "property tiff synthetic ARW round-trip and mutation safety" {
+    const alloc = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x50454e47_74696666);
+    const rng = prng.random();
+    const mock_jpeg = "\xFF\xD8\xFF\xD9" ++ "0123456789abcdef";
+
+    for (0..128) |_| {
+        const w = rng.intRangeAtMost(u32, 1, 65535);
+        const h = rng.intRangeAtMost(u32, 1, 65535);
+        const orient_tag = rng.intRangeAtMost(u16, 1, 8);
+
+        const arw = try buildSyntheticSubIfdArwAlloc(
+            alloc,
+            w,
+            h,
+            orient_tag,
+            mock_jpeg,
+        );
+        defer alloc.free(arw);
+
+        const probe = probeTiffSource(TiffSource.init(arw), true);
+        try std.testing.expectEqual(
+            Orientation.fromTiff(orient_tag),
+            probe.orientation,
+        );
+        try std.testing.expectEqual(
+            @as(f32, @floatFromInt(w)),
+            probe.sensor_dims.?.w,
+        );
+        try std.testing.expectEqual(
+            @as(f32, @floatFromInt(h)),
+            probe.sensor_dims.?.h,
+        );
+        try std.testing.expectEqual(@as(u64, 100), probe.preview.?.file_offset);
+        try std.testing.expectEqual(
+            @as(u32, mock_jpeg.len),
+            probe.preview.?.length,
+        );
+
+        const trunc_len = rng.uintLessThan(usize, arw.len);
+        try checkTiffProbeInvariants(arw[0..trunc_len]);
+
+        const flips = rng.intRangeAtMost(usize, 1, 8);
+        for (0..flips) |_| {
+            const idx = rng.uintLessThan(usize, arw.len);
+            arw[idx] ^= rng.int(u8);
+        }
+        try checkTiffProbeInvariants(arw);
+    }
+}

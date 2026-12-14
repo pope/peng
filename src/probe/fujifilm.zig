@@ -290,3 +290,74 @@ test "Fujifilm RAF header and metadata dimension parsing" {
     try std.testing.expectEqual(@as(f32, 6240.0), fuji_dims.?.w);
     try std.testing.expectEqual(@as(f32, 4160.0), fuji_dims.?.h);
 }
+
+fn checkRafProbeInvariants(input: []const u8) !void {
+    if (parseHeaderDimensions(input)) |dims| {
+        try std.testing.expect(dims.asPositive() != null);
+    }
+    const probe = probeBuffer(input);
+    if (probe.sensor_dims) |dims| {
+        try std.testing.expect(dims.asPositive() != null);
+    }
+    if (probe.preview) |loc| {
+        try std.testing.expect(loc.length > 0);
+    }
+    if (probe.thumbnail) |loc| {
+        try std.testing.expect(loc.length > 0);
+    }
+}
+
+fn fuzzFujiRafProbing(_: void, smith: *std.testing.Smith) !void {
+    var buf: [512]u8 = undefined;
+    const prefix_magic = smith.value(bool);
+    const input: []const u8 = if (prefix_magic) blk: {
+        @memcpy(buf[0..8], "FUJIFILM");
+        const tail_len = smith.slice(buf[8..]);
+        break :blk buf[0 .. 8 + tail_len];
+    } else blk: {
+        const len = smith.slice(&buf);
+        break :blk buf[0..len];
+    };
+    try checkRafProbeInvariants(input);
+}
+
+test "fuzz fujifilm RAF probing" {
+    try std.testing.fuzz({}, fuzzFujiRafProbing, .{});
+}
+
+test "property fujifilm synthetic RAF round-trip and mutation safety" {
+    const alloc = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x50454e47_72616631);
+    const rng = prng.random();
+    const mock_jpeg = "\xFF\xD8\xFF\xD9" ++ "0123456789";
+
+    for (0..128) |_| {
+        const w = rng.intRangeAtMost(u16, 1, 65535);
+        const h = rng.intRangeAtMost(u16, 1, 65535);
+        const raf = try buildSyntheticFujiRafAlloc(alloc, w, h, mock_jpeg);
+        defer alloc.free(raf);
+
+        const dims = parseHeaderDimensions(raf).?;
+        try std.testing.expectEqual(@as(f32, @floatFromInt(w)), dims.w);
+        try std.testing.expectEqual(@as(f32, @floatFromInt(h)), dims.h);
+
+        const probe = probeBuffer(raf);
+        try std.testing.expectEqual(dims, probe.sensor_dims.?);
+        try std.testing.expectEqual(@as(u64, 200), probe.preview.?.file_offset);
+        try std.testing.expectEqual(
+            @as(u32, mock_jpeg.len),
+            probe.preview.?.length,
+        );
+
+        // Truncation and byte-mutation safety
+        const trunc_len = rng.uintLessThan(usize, raf.len);
+        try checkRafProbeInvariants(raf[0..trunc_len]);
+
+        const flips = rng.intRangeAtMost(usize, 1, 8);
+        for (0..flips) |_| {
+            const idx = rng.uintLessThan(usize, raf.len);
+            raf[idx] ^= rng.int(u8);
+        }
+        try checkRafProbeInvariants(raf);
+    }
+}

@@ -500,9 +500,9 @@ zig build test
 # Run an isolated module's unit tests (optionally filtered)
 zig build test-geom -Dtest-filter="FRect"
 
-# Run coverage-guided fuzzing on a module's std.testing.fuzz target
-# (-Dllvm=true is required on x86_64 Linux for coverage instrumentation)
-zig build test-geom -Dllvm=true -Dtest-filter="fuzz FRect cut" --fuzz=10K
+# Run coverage-guided fuzzing across all registered std.testing.fuzz targets
+# (optionally filter with -Dtest-filter="..."; omit =10K for the live web UI)
+zig build fuzz --fuzz=10K
 
 # Overwrite golden baseline screenshots with the current run's outputs
 zig build test-integration -- --update-baselines

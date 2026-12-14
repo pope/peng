@@ -1144,6 +1144,51 @@ test "ImageFormat, isValid, and synthetic RAW builders" {
     try std.testing.expectEqual(@as(f32, 6000), arw3_probe.sensor_dims.?.h);
 }
 
+const fuzz_mimes = [_][]const u8{
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+    "image/tiff",
+    "image/x-fuji-raf",
+    "image/x-sony-arw",
+    "image/avif",
+    "application/octet-stream",
+};
+
+fn fuzzProbeBuffers(_: void, smith: *std.testing.Smith) !void {
+    var buf: [512]u8 = undefined;
+    const len = smith.slice(&buf);
+    const input = buf[0..len];
+    const mime = fuzz_mimes[smith.index(fuzz_mimes.len)];
+
+    const detected = detectMimeType(input, "sample.bin");
+    try std.testing.expect(detected.len > 0);
+
+    if (parseImageDimensions(input, mime)) |dims| {
+        try std.testing.expect(dims.asPositive() != null);
+    }
+
+    const probe = probeRawBuffer(input, mime);
+    if (probe.sensor_dims) |dims| {
+        try std.testing.expect(dims.asPositive() != null);
+    }
+    if (probe.preview) |loc| {
+        try std.testing.expect(loc.length > 0);
+    }
+    if (probe.medium) |loc| {
+        try std.testing.expect(loc.length > 0);
+    }
+    if (probe.thumbnail) |loc| {
+        try std.testing.expect(loc.length > 0);
+    }
+}
+
+test "fuzz probe.parseImageDimensions and probeRawBuffer" {
+    try std.testing.fuzz({}, fuzzProbeBuffers, .{});
+}
+
 test {
     _ = fujifilm;
     _ = io_bytes;

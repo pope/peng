@@ -735,6 +735,70 @@ pub fn build(b: *std.Build) void {
         test_unit_step.dependOn(&run_mod_tests.step);
     }
 
+    const FuzzTargetSpec = struct {
+        module: *std.Build.Module,
+        filter: []const u8,
+    };
+    const fuzz_target_specs = [_]FuzzTargetSpec{
+        .{
+            .module = geom_module,
+            .filter = "fuzz PositiveDimsU32.parseWxH",
+        },
+        .{
+            .module = geom_module,
+            .filter = "fuzz FRect cut sequence invariants",
+        },
+        .{
+            .module = probe_module,
+            .filter = "fuzz fujifilm RAF probing",
+        },
+        .{
+            .module = probe_module,
+            .filter = "fuzz tiff and EXIF/JPEG header probing",
+        },
+        .{
+            .module = probe_module,
+            .filter = "fuzz probe.parseImageDimensions and probeRawBuffer",
+        },
+    };
+
+    const fuzz_step = b.step(
+        "fuzz",
+        "Run all std.testing.fuzz targets (pair with --fuzz[=10K])",
+    );
+    var matched_fuzz_specs: usize = 0;
+    for (fuzz_target_specs) |spec| {
+        if (test_filters.len > 0) {
+            var matched = false;
+            for (test_filters) |f| {
+                if (std.mem.find(u8, spec.filter, f) != null) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) continue;
+        }
+        matched_fuzz_specs += 1;
+        const fuzz_tests = addModuleTest(
+            b,
+            spec.module,
+            use_llvm orelse true,
+            &.{spec.filter},
+        );
+        const run_fuzz_tests = b.addRunArtifact(fuzz_tests);
+        if (win_test_path) |new_path| {
+            run_fuzz_tests.step.dependOn(b.getInstallStep());
+            run_fuzz_tests.setEnvironmentVariable("PATH", new_path);
+        }
+        fuzz_step.dependOn(&run_fuzz_tests.step);
+    }
+    if (matched_fuzz_specs == 0) {
+        const fail_step = b.addFail(
+            "no fuzz_target_specs matched -Dtest-filter",
+        );
+        fuzz_step.dependOn(&fail_step.step);
+    }
+
     const test_integration_step = b.step(
         "test-integration",
         "Run integration tests",
