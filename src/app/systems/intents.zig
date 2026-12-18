@@ -8,12 +8,12 @@ const probe = @import("probe");
 const sdl = @import("sdl");
 const state = @import("state");
 const std = @import("std");
+const test_gpu_mod = @import("../test_gpu.zig");
 const thumbcache = @import("thumbcache");
 const triage = @import("triage");
 const vfs = @import("vfs");
 
 const AppState = app_state.AppState;
-const CacheEntry = cache.CacheEntry;
 const Classification = triage.Classification;
 const EditParam = intents.EditParam;
 const FrameContext = context.FrameContext;
@@ -21,6 +21,7 @@ const MediaEntry = vfs.MediaEntry;
 const PairStreamTarget = vfs.PairStreamTarget;
 const RawMetadata = probe.RawMetadata;
 const sysUpdateAnimations = animation.sysUpdateAnimations;
+const TestGpu = test_gpu_mod.TestGpu;
 const ZoomPreset = intents.ZoomPreset;
 
 fn showCustomSnackbar(self: *AppState, msg: []const u8, now_ms: u64) void {
@@ -1326,25 +1327,25 @@ test "sysExecuteIntents - manual navigation crossfade and rapid navigation cut" 
     app_st.viewer.navigation.cadence = .idle;
     const id0 = app_st.viewer.navigation.getIdAt(0).?;
     const id1 = app_st.viewer.navigation.getIdAt(1).?;
-    const key0 = try app_st.cache.appendSlot(allocator, id0, .{
-        .resident = .{
-            .asset = .{
-                .loaded_gpu = .{
-                    .gpu_texture = undefined,
-                    .upload_id = .none,
-                    .w = 100,
-                    .h = 100,
-                    .size_bytes = 1000,
-                    .ingest = .{ .memory_size_bytes = 40_000 },
+    {
+        const surf0 =
+            sdl.Surface.create(100, 100, sdl.PixelFormat.rgba32) orelse
+            return error.SurfaceFailed;
+        errdefer surf0.destroy();
+        _ = try app_st.cache.appendSlot(allocator, id0, .{
+            .resident = .{
+                .asset = .{
+                    .loaded_cpu = .{
+                        .cpu = .{
+                            .surface = surf0,
+                            .w = 100,
+                            .h = 100,
+                            .size_bytes = 1000,
+                        },
+                    },
                 },
             },
-        },
-    });
-    defer {
-        if (app_st.cache.get(key0)) |e| {
-            e.resident.asset = .none;
-            e.inflight = .idle;
-        }
+        });
     }
     const ticket1 = app_st.cache.allocJob().?;
     _ = try app_st.cache.appendSlot(allocator, id1, .{
@@ -1749,16 +1750,18 @@ test "togglePairStream - requires loaded status before requesting target" {
         },
     }
 
-    // 2. Once .loaded_gpu, toggle_pair_stream sets inflight target.
+    // 2. Once loaded, toggle_pair_stream sets inflight target.
+    const surf0 = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     app_st.cache.setInFlight(key0, .idle);
     entry0.resident.asset = .{
-        .loaded_gpu = .{
-            .gpu_texture = undefined,
-            .upload_id = .none,
-            .w = 1616,
-            .h = 1080,
-            .size_bytes = 500_000,
-            .ingest = .{ .memory_size_bytes = 7_000_000 },
+        .loaded_cpu = .{
+            .cpu = .{
+                .surface = surf0,
+                .w = 1616,
+                .h = 1080,
+                .size_bytes = 500_000,
+            },
         },
     };
     try executeIntent(&app_st, .toggle_pair_stream, 1000);
@@ -2399,9 +2402,13 @@ test "togglePairStream - Cancels existing job epoch on stream switch" {
 }
 
 test "togglePairStream - clears staged promoting_gpu without blanking" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var app_st = try AppState.initHeadless(allocator, io);
+    app_st.gpu_state.attachDevice(test_gpu.dev);
     defer app_st.deinit();
 
     _ = try app_st.viewer.navigation.appendEntry(
@@ -2416,39 +2423,39 @@ test "togglePairStream - clears staged promoting_gpu without blanking" {
     app_st.viewer.navigation.current_index = 0;
     const id0 = app_st.viewer.navigation.getIdAt(0).?;
 
-    const pending_surf = sdl.Surface.create(
-        32,
-        32,
-        sdl.PixelFormat.rgba32,
-    ) orelse return error.SurfaceFailed;
-    const stub = CacheEntry.stubLoadedGpuForTest(
-        .{ .w = 16.0, .h = 16.0 },
-        .{ .w = 0.0, .h = 0.0 },
-    );
-    const active_gpu = switch (stub.resident.asset) {
-        .loaded_gpu => |g| g,
-        .none, .loaded_cpu, .promoting_gpu, .failed => unreachable,
-    };
-    const key = try app_st.cache.appendSlot(allocator, id0, .{
-        .resident = .{
-            .asset = .{
-                .promoting_gpu = .{
-                    .active = active_gpu,
-                    .staged = .{
-                        .cpu = .{
-                            .surface = pending_surf,
-                            .w = 32.0,
-                            .h = 32.0,
-                            .size_bytes = 4096,
+    const key = blk: {
+        const pending_surf = sdl.Surface.create(
+            32,
+            32,
+            sdl.PixelFormat.rgba32,
+        ) orelse return error.SurfaceFailed;
+        errdefer pending_surf.destroy();
+        const active_gpu = try test_gpu.createGpuComponent(
+            .{ .w = 16.0, .h = 16.0 },
+            16 * 16 * 4,
+        );
+        errdefer test_gpu.dev.releaseTexture(active_gpu.gpu_texture);
+        break :blk try app_st.cache.appendSlot(allocator, id0, .{
+            .resident = .{
+                .asset = .{
+                    .promoting_gpu = .{
+                        .active = active_gpu,
+                        .staged = .{
+                            .cpu = .{
+                                .surface = pending_surf,
+                                .w = 32.0,
+                                .h = 32.0,
+                                .size_bytes = 4096,
+                            },
                         },
                     },
                 },
             },
-        },
-        .metadata = .{
-            .raw_metadata = RawMetadata.init(6000, 4000),
-        },
-    });
+            .metadata = .{
+                .raw_metadata = RawMetadata.init(6000, 4000),
+            },
+        });
+    };
 
     togglePairStream(&app_st, 2000);
 

@@ -1028,16 +1028,64 @@ test "formatLoadingText - narrow viewport fallback" {
 }
 
 test "renderViewport - floating crossfade quads allow Viewport hit-testing" {
+    gpu_pkg.graphics.initSdlCore(true) catch return error.SkipZigTest;
+    defer gpu_pkg.graphics.quitSdlCore();
+
+    const dev = gpu_pkg.graphics.createGpuDevice(false) catch
+        return error.SkipZigTest;
+    defer dev.destroy();
+
+    const prev_tex = dev.createTexture(&.{ .width = 1, .height = 1 }) orelse
+        return error.TextureCreationFailed;
+    defer dev.releaseTexture(prev_tex);
+    const full_tex = dev.createTexture(&.{ .width = 1, .height = 1 }) orelse
+        return error.TextureCreationFailed;
+    defer dev.releaseTexture(full_tex);
+    const thumb_tex = dev.createTexture(&.{ .width = 1, .height = 1 }) orelse
+        return error.TextureCreationFailed;
+    defer dev.releaseTexture(thumb_tex);
+
     var interaction_inst: state.InteractionState = .{};
 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
     var data = MeasureTextUserData{};
-    const entry = CacheEntry.stubLoadedGpuForTest(
-        .{ .w = 800.0, .h = 600.0 },
-        .{ .w = 160.0, .h = 120.0 },
-    );
+    const prev_entry = CacheEntry{
+        .resident = .{
+            .asset = .{
+                .loaded_gpu = .{
+                    .gpu_texture = prev_tex,
+                    .upload_id = .none,
+                    .w = 800.0,
+                    .h = 600.0,
+                    .size_bytes = 1000,
+                },
+            },
+        },
+        .metadata = .{ .full_dims = .{ .w = 800.0, .h = 600.0 } },
+    };
+    const entry = CacheEntry{
+        .resident = .{
+            .asset = .{
+                .loaded_gpu = .{
+                    .gpu_texture = full_tex,
+                    .upload_id = .none,
+                    .w = 800.0,
+                    .h = 600.0,
+                    .size_bytes = 1000,
+                },
+            },
+            .thumbnail = .{
+                .loaded = .{
+                    .texture = thumb_tex,
+                    .upload_id = .none,
+                    .info = .{ .w = 160.0, .h = 120.0 },
+                },
+            },
+        },
+        .metadata = .{ .full_dims = .{ .w = 800.0, .h = 600.0 } },
+    };
     var pal_state = try PaletteState.init(std.testing.allocator);
     defer pal_state.deinit(std.testing.allocator);
     const model = UiViewModel{
@@ -1056,7 +1104,7 @@ test "renderViewport - floating crossfade quads allow Viewport hit-testing" {
         .anim_values = @splat(0.5),
         .transition = .{
             .image_dissolve = .{
-                .prev_entry = entry,
+                .prev_entry = prev_entry,
                 .prev_rotation = 0.0,
                 .prev_zoom = 1.0,
                 .prev_pan_x = 0.0,
@@ -1080,6 +1128,23 @@ test "renderViewport - floating crossfade quads allow Viewport hit-testing" {
         arena.allocator(),
         &data,
     );
+
+    var image_quads: usize = 0;
+    for (draw_list.commands.items) |cmd| {
+        switch (cmd.payload) {
+            .image => image_quads += 1,
+            .scissor_start,
+            .scissor_end,
+            .rectangle,
+            .border,
+            .close_icon,
+            .text,
+            .text_runs,
+            .atlas_preview,
+            => {},
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 2), image_quads);
 
     interaction_inst.setPointerStateForTest(.{ .x = 500.0, .y = 400.0 });
     try std.testing.expect(interaction_inst.isPointerOverViewport());
@@ -1197,35 +1262,68 @@ test "renderImageCanvas loading grace period across InFlightState variants" {
 }
 
 test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
+    gpu_pkg.graphics.initSdlCore(true) catch return error.SkipZigTest;
+    defer gpu_pkg.graphics.quitSdlCore();
+
+    const dev = gpu_pkg.graphics.createGpuDevice(false) catch
+        return error.SkipZigTest;
+    defer dev.destroy();
+
+    const prev_tex = dev.createTexture(&.{ .width = 1, .height = 1 }) orelse
+        return error.TextureCreationFailed;
+    defer dev.releaseTexture(prev_tex);
+    const thumb_tex = dev.createTexture(&.{ .width = 1, .height = 1 }) orelse
+        return error.TextureCreationFailed;
+    defer dev.releaseTexture(thumb_tex);
+    const full_tex = dev.createTexture(&.{ .width = 1, .height = 1 }) orelse
+        return error.TextureCreationFailed;
+    defer dev.releaseTexture(full_tex);
+
+    try std.testing.expect(!prev_tex.eql(thumb_tex));
+    try std.testing.expect(!thumb_tex.eql(full_tex));
+    try std.testing.expect(!prev_tex.eql(full_tex));
+
     var interaction_inst: state.InteractionState = .{};
 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
     var data = MeasureTextUserData{};
-    const prev_entry = CacheEntry.stubLoadedGpuForTest(
-        .{ .w = 400.0, .h = 300.0 },
-        .{ .w = 80.0, .h = 60.0 },
-    );
-    const entry = CacheEntry.stubLoadedGpuForTest(
-        .{ .w = 800.0, .h = 600.0 },
-        .{ .w = 160.0, .h = 120.0 },
-    );
-    const prev_gpu = prev_entry.resident.asset.activeGpu() orelse
-        return error.TestUnexpectedResult;
-    const prev_tex = prev_gpu.gpu_texture;
-    const thumb_tex = switch (entry.resident.thumbnail) {
-        .loaded => |t| t.texture,
-        .none,
-        .pending,
-        .staged_cpu,
-        .not_available,
-        .unloaded,
-        => return error.TestUnexpectedResult,
+    const prev_entry = CacheEntry{
+        .resident = .{
+            .asset = .{
+                .loaded_gpu = .{
+                    .gpu_texture = prev_tex,
+                    .upload_id = .none,
+                    .w = 400.0,
+                    .h = 300.0,
+                    .size_bytes = 1000,
+                },
+            },
+        },
+        .metadata = .{ .full_dims = .{ .w = 400.0, .h = 300.0 } },
     };
-    const full_gpu = entry.resident.asset.activeGpu() orelse
-        return error.TestUnexpectedResult;
-    const full_tex = full_gpu.gpu_texture;
+    const entry = CacheEntry{
+        .resident = .{
+            .asset = .{
+                .loaded_gpu = .{
+                    .gpu_texture = full_tex,
+                    .upload_id = .none,
+                    .w = 800.0,
+                    .h = 600.0,
+                    .size_bytes = 1000,
+                },
+            },
+            .thumbnail = .{
+                .loaded = .{
+                    .texture = thumb_tex,
+                    .upload_id = .none,
+                    .info = .{ .w = 160.0, .h = 120.0 },
+                },
+            },
+        },
+        .metadata = .{ .full_dims = .{ .w = 800.0, .h = 600.0 } },
+    };
 
     var pal_state = try PaletteState.init(std.testing.allocator);
     defer pal_state.deinit(std.testing.allocator);

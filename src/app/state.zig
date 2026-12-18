@@ -8,6 +8,7 @@ const ipc = @import("ipc");
 const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
+const test_gpu_mod = @import("test_gpu.zig");
 const thumbcache = @import("thumbcache");
 const vfs = @import("vfs");
 const workers_mod = @import("workers/root.zig");
@@ -37,6 +38,7 @@ const PreparedGpuUpload = gpu.PreparedGpuUpload;
 const ScrollCadence = state_pkg.ScrollCadence;
 const startTextInput = core.display.startTextInput;
 const stopTextInput = core.display.stopTextInput;
+const TestGpu = test_gpu_mod.TestGpu;
 const ThumbCacheConfig = thumbcache.ThumbCacheConfig;
 const ThumbCacheMode = thumbcache.ThumbCacheMode;
 const ThumbnailSource = state_pkg.ThumbnailSource;
@@ -2153,10 +2155,14 @@ test "AppState.openPath reuses warm directory playlist and resets viewport" {
 }
 
 test "AppState - promoting_gpu marks slide loading and hideWindow clears it" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
     var state = try AppState.initHeadless(allocator, io);
+    state.gpu_state.attachDevice(test_gpu.dev);
     defer state.deinit();
 
     const dir_alloc = state.viewer.navigation.directory_arena.allocator();
@@ -2167,38 +2173,39 @@ test "AppState - promoting_gpu marks slide loading and hideWindow clears it" {
     state.viewer.navigation.current_index = 0;
     const id0 = state.viewer.navigation.getIdAt(0).?;
 
-    const up_surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
-    const th_surf = sdl.Surface.create(8, 8, sdl.PixelFormat.rgba32) orelse {
-        up_surf.destroy();
-        return error.SurfaceFailed;
-    };
-    const stub = CacheEntry.stubLoadedGpuForTest(
+    const active_gpu = try test_gpu.createGpuComponent(
         .{ .w = 16.0, .h = 16.0 },
-        .{ .w = 0.0, .h = 0.0 },
+        16 * 16 * 4,
     );
-    const active_gpu = switch (stub.resident.asset) {
-        .loaded_gpu => |g| g,
-        .none, .loaded_cpu, .promoting_gpu, .failed => unreachable,
-    };
-    const key0 = try state.cache.appendSlot(allocator, id0, .{
-        .resident = .{
-            .asset = .{
-                .promoting_gpu = .{
-                    .active = active_gpu,
-                    .staged = .{
-                        .cpu = .{
-                            .surface = up_surf,
-                            .w = 16.0,
-                            .h = 16.0,
-                            .size_bytes = 1024,
+    const key0 = blk: {
+        errdefer test_gpu.dev.releaseTexture(active_gpu.gpu_texture);
+        const up_surf =
+            sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
+            return error.SurfaceFailed;
+        errdefer up_surf.destroy();
+        const th_surf = sdl.Surface.create(8, 8, sdl.PixelFormat.rgba32) orelse
+            return error.SurfaceFailed;
+        errdefer th_surf.destroy();
+
+        break :blk try state.cache.appendSlot(allocator, id0, .{
+            .resident = .{
+                .asset = .{
+                    .promoting_gpu = .{
+                        .active = active_gpu,
+                        .staged = .{
+                            .cpu = .{
+                                .surface = up_surf,
+                                .w = 16.0,
+                                .h = 16.0,
+                                .size_bytes = 1024,
+                            },
                         },
                     },
                 },
+                .thumbnail = .{ .staged_cpu = .{ .surface = th_surf } },
             },
-            .thumbnail = .{ .staged_cpu = .{ .surface = th_surf } },
-        },
-    });
+        });
+    };
 
     try std.testing.expect(state.isCurrentSlideLoading());
     try std.testing.expect(!state.isWaitLoadReady());
@@ -2216,7 +2223,7 @@ test "AppState - promoting_gpu marks slide loading and hideWindow clears it" {
     try std.testing.expect(!state.isCurrentSlideLoading());
     try std.testing.expect(state.isWaitLoadReady());
 
-    // Re-stage .promoting_gpu and verify hideWindow frees all staged surfaces
+    // Re-stage .promoting_gpu and verify hideWindow frees textures + surfaces
     const up_surf2 = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
         return error.SurfaceFailed;
     state.cache.get(key0).?.resident.asset = .{
@@ -2315,7 +2322,7 @@ test "AppState.isWaitLoadReady blocks during directory_navigator scan" {
     try std.testing.expect(state.isWaitLoadReady());
 }
 
-test "AppState.snapshotStats maps CPU, GPU, and promoting_gpu telemetry" {
+test "AppState.snapshotStats maps CPU telemetry and frame metrics" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
@@ -2327,101 +2334,32 @@ test "AppState.snapshotStats maps CPU, GPU, and promoting_gpu telemetry" {
     state.viewer.navigation.current_index = 0;
     const id0 = state.viewer.navigation.getIdAt(0).?;
 
-    const surf = sdl.Surface.create(10, 10, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const key0 = blk: {
+        const surf = sdl.Surface.create(10, 10, sdl.PixelFormat.rgba32) orelse
+            return error.SurfaceFailed;
+        errdefer surf.destroy();
 
-    const key0 = try state.cache.appendSlot(allocator, id0, .{
-        .resident = .{
-            .asset = .{
-                .loaded_cpu = .{
-                    .cpu = .{
-                        .surface = surf,
-                        .w = 10.0,
-                        .h = 10.0,
-                        .size_bytes = 400,
-                        .decode = .{
-                            .read_time_ms = 1.25,
-                            .decode_time_ms = 3.5,
-                            .conversion_time_ms = 0.5,
-                            .archive = .none,
+        break :blk try state.cache.appendSlot(allocator, id0, .{
+            .resident = .{
+                .asset = .{
+                    .loaded_cpu = .{
+                        .cpu = .{
+                            .surface = surf,
+                            .w = 10.0,
+                            .h = 10.0,
+                            .size_bytes = 400,
+                            .decode = .{
+                                .read_time_ms = 1.25,
+                                .decode_time_ms = 3.5,
+                                .conversion_time_ms = 0.5,
+                                .archive = .none,
+                            },
                         },
                     },
                 },
             },
-        },
-    });
-
-    const cpu_snap = state.snapshotStats();
-    try std.testing.expect(!cpu_snap.current_image_cache_hit);
-    try std.testing.expect(cpu_snap.active_image.decode != null);
-    try std.testing.expect(cpu_snap.active_image.ingest == null);
-    const dec = cpu_snap.active_image.decode.?;
-    try std.testing.expectEqual(@as(f64, 1.25), dec.read_time_ms);
-    try std.testing.expectEqual(@as(f64, 3.5), dec.decode_time_ms);
-    try std.testing.expectEqual(ArchiveTelemetry.none, dec.archive);
-
-    // GPU-loaded asset + cache hit toggle
-    const stub = CacheEntry.stubLoadedGpuForTest(
-        .{ .w = 10.0, .h = 10.0 },
-        .{ .w = 0.0, .h = 0.0 },
-    );
-    var gpu_comp = switch (stub.resident.asset) {
-        .loaded_gpu => |g| g,
-        .none, .loaded_cpu, .promoting_gpu, .failed => unreachable,
+        });
     };
-    gpu_comp.size_bytes = 400;
-    gpu_comp.decode = .{
-        .read_time_ms = 1.25,
-        .decode_time_ms = 3.5,
-        .conversion_time_ms = 0.5,
-        .archive = ArchiveTelemetry.init(4.2, 2048),
-    };
-    gpu_comp.ingest = .{
-        .upload_time_ms = 0.8,
-        .memory_size_bytes = 1024,
-        .mode = .direct,
-        .mipmaps = MipmapTelemetry.init(3, 1.1),
-    };
-    state.cache.setResidentAsset(key0, .{ .loaded_gpu = gpu_comp }, null);
-    state.cache.current_image_cache_hit = true;
-
-    const gpu_snap = state.snapshotStats();
-    try std.testing.expect(gpu_snap.current_image_cache_hit);
-    try std.testing.expect(gpu_snap.active_image.decode != null);
-    try std.testing.expect(gpu_snap.active_image.ingest != null);
-    const gpu_ing = gpu_snap.active_image.ingest.?;
-    try std.testing.expectEqual(@as(f64, 0.8), gpu_ing.upload_time_ms);
-    try std.testing.expectEqual(@as(usize, 1024), gpu_ing.memory_size_bytes);
-    try std.testing.expectEqual(UploadMode.direct, gpu_ing.mode);
-    switch (gpu_ing.mipmaps) {
-        .disabled => return error.TestExpectedGenerated,
-        .generated => |g| {
-            try std.testing.expectEqual(@as(u32, 3), g.num_levels);
-            try std.testing.expectEqual(@as(f64, 1.1), g.generate_time_ms);
-        },
-    }
-
-    // Promoting GPU asset with loaded thumbnail metadata
-    const staged_surf =
-        sdl.Surface.create(4, 4, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
-    state.cache.setResidentAsset(
-        key0,
-        .{
-            .promoting_gpu = .{
-                .active = gpu_comp,
-                .staged = .{
-                    .cpu = .{
-                        .surface = staged_surf,
-                        .w = 4.0,
-                        .h = 4.0,
-                        .size_bytes = 64,
-                    },
-                },
-            },
-        },
-        null,
-    );
     state.cache.get(key0).?.resident.thumbnail = .{
         .unloaded = .{
             .w = 4.0,
@@ -2461,37 +2399,35 @@ test "AppState.snapshotStats maps CPU, GPU, and promoting_gpu telemetry" {
     }, ts2);
     state.frame_metrics.present.recordPresent(ts3);
 
-    const promo_snap = state.snapshotStats();
-    try std.testing.expect(promo_snap.active_image.decode != null);
-    try std.testing.expect(promo_snap.active_image.ingest != null);
-    try std.testing.expectEqual(
-        @as(usize, 1024),
-        promo_snap.active_image.ingest.?.memory_size_bytes,
-    );
-    try std.testing.expect(promo_snap.active_image.has_thumb);
+    const cpu_snap = state.snapshotStats();
+    try std.testing.expect(!cpu_snap.current_image_cache_hit);
+    try std.testing.expect(cpu_snap.active_image.decode != null);
+    try std.testing.expect(cpu_snap.active_image.ingest == null);
+    const dec = cpu_snap.active_image.decode.?;
+    try std.testing.expectEqual(@as(f64, 1.25), dec.read_time_ms);
+    try std.testing.expectEqual(@as(f64, 3.5), dec.decode_time_ms);
+    try std.testing.expectEqual(ArchiveTelemetry.none, dec.archive);
+    try std.testing.expect(cpu_snap.active_image.has_thumb);
     try std.testing.expectEqual(
         @as(f64, 2.4),
-        promo_snap.active_image.thumb_upload_time_ms,
+        cpu_snap.active_image.thumb_upload_time_ms,
     );
     try std.testing.expectEqual(
         ThumbnailSource.freedesktop_cache,
-        promo_snap.active_image.thumb_source,
+        cpu_snap.active_image.thumb_source,
     );
-    try std.testing.expectEqual(@as(f64, 0.75), promo_snap.frame.ingest.max);
-    try std.testing.expectEqual(@as(f64, 1.5), promo_snap.frame.intents.max);
-    try std.testing.expectEqual(@as(f64, 3.0), promo_snap.frame.sync.max);
-    try std.testing.expectEqual(@as(f64, 1.75), promo_snap.frame.ui_layout.max);
-    try std.testing.expectEqual(
-        @as(f64, 3.0),
-        promo_snap.frame.gpu_encode.max,
-    );
+    try std.testing.expectEqual(@as(f64, 0.75), cpu_snap.frame.ingest.max);
+    try std.testing.expectEqual(@as(f64, 1.5), cpu_snap.frame.intents.max);
+    try std.testing.expectEqual(@as(f64, 3.0), cpu_snap.frame.sync.max);
+    try std.testing.expectEqual(@as(f64, 1.75), cpu_snap.frame.ui_layout.max);
+    try std.testing.expectEqual(@as(f64, 3.0), cpu_snap.frame.gpu_encode.max);
     try std.testing.expectEqual(
         @as(f64, 15.0),
-        promo_snap.frame.swapchain_wait.max,
+        cpu_snap.frame.swapchain_wait.max,
     );
-    try std.testing.expectEqual(@as(f64, 7.0), promo_snap.frame.total.mean);
-    try std.testing.expectEqual(@as(f64, 10.0), promo_snap.frame.total.max);
-    switch (promo_snap.frame.present) {
+    try std.testing.expectEqual(@as(f64, 7.0), cpu_snap.frame.total.mean);
+    try std.testing.expectEqual(@as(f64, 10.0), cpu_snap.frame.total.max);
+    switch (cpu_snap.frame.present) {
         .idle => return error.TestExpectedActivePresentCadence,
         .active => |fps| {
             try std.testing.expectApproxEqAbs(@as(f64, 15.625), fps, 0.01);
@@ -2508,6 +2444,107 @@ test "AppState.snapshotStats maps CPU, GPU, and promoting_gpu telemetry" {
             try std.testing.expectEqual(@as(?f64, null), idle.last_fps);
         },
     }
+}
+
+test "AppState.snapshotStats maps GPU and promoting_gpu telemetry" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
+    const allocator = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var state = try AppState.initHeadless(allocator, io);
+    state.gpu_state.attachDevice(test_gpu.dev);
+    defer state.deinit();
+
+    _ = try state.viewer.navigation.appendEntry(allocator, .{
+        .filesystem = .{ .path = "test.jpg" },
+    });
+    state.viewer.navigation.current_index = 0;
+    const id0 = state.viewer.navigation.getIdAt(0).?;
+
+    var gpu_comp = try test_gpu.createGpuComponent(
+        .{ .w = 10.0, .h = 10.0 },
+        1024,
+    );
+    gpu_comp.size_bytes = 400;
+    gpu_comp.decode = .{
+        .read_time_ms = 1.25,
+        .decode_time_ms = 3.5,
+        .conversion_time_ms = 0.5,
+        .archive = ArchiveTelemetry.init(4.2, 2048),
+    };
+    gpu_comp.ingest = .{
+        .upload_time_ms = 0.8,
+        .memory_size_bytes = 1024,
+        .mode = .direct,
+        .mipmaps = MipmapTelemetry.init(3, 1.1),
+    };
+    const key0 = blk: {
+        errdefer test_gpu.dev.releaseTexture(gpu_comp.gpu_texture);
+        break :blk try state.cache.appendSlot(allocator, id0, .{
+            .resident = .{ .asset = .{ .loaded_gpu = gpu_comp } },
+        });
+    };
+    state.cache.current_image_cache_hit = true;
+
+    const gpu_snap = state.snapshotStats();
+    try std.testing.expect(gpu_snap.current_image_cache_hit);
+    try std.testing.expect(gpu_snap.active_image.decode != null);
+    try std.testing.expect(gpu_snap.active_image.ingest != null);
+    const gpu_ing = gpu_snap.active_image.ingest.?;
+    try std.testing.expectEqual(@as(f64, 0.8), gpu_ing.upload_time_ms);
+    try std.testing.expectEqual(@as(usize, 1024), gpu_ing.memory_size_bytes);
+    try std.testing.expectEqual(UploadMode.direct, gpu_ing.mode);
+    switch (gpu_ing.mipmaps) {
+        .disabled => return error.TestExpectedGenerated,
+        .generated => |g| {
+            try std.testing.expectEqual(@as(u32, 3), g.num_levels);
+            try std.testing.expectEqual(@as(f64, 1.1), g.generate_time_ms);
+        },
+    }
+
+    // Promoting GPU asset retains active GPU telemetry and thumbnail metadata
+    const staged_surf =
+        sdl.Surface.create(4, 4, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
+    state.cache.get(key0).?.resident.asset = .{
+        .promoting_gpu = .{
+            .active = gpu_comp,
+            .staged = .{
+                .cpu = .{
+                    .surface = staged_surf,
+                    .w = 4.0,
+                    .h = 4.0,
+                    .size_bytes = 64,
+                },
+            },
+        },
+    };
+    state.cache.get(key0).?.resident.thumbnail = .{
+        .unloaded = .{
+            .w = 4.0,
+            .h = 4.0,
+            .upload_time_ms = 2.4,
+            .source = .freedesktop_cache,
+        },
+    };
+
+    const promo_snap = state.snapshotStats();
+    try std.testing.expect(promo_snap.active_image.decode != null);
+    try std.testing.expect(promo_snap.active_image.ingest != null);
+    try std.testing.expectEqual(
+        @as(usize, 1024),
+        promo_snap.active_image.ingest.?.memory_size_bytes,
+    );
+    try std.testing.expect(promo_snap.active_image.has_thumb);
+    try std.testing.expectEqual(
+        @as(f64, 2.4),
+        promo_snap.active_image.thumb_upload_time_ms,
+    );
+    try std.testing.expectEqual(
+        ThumbnailSource.freedesktop_cache,
+        promo_snap.active_image.thumb_source,
+    );
 }
 
 test "AppState.getWaitTimeoutMs gates present settle on stats_panel.visible" {

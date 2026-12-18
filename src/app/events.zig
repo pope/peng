@@ -6,6 +6,7 @@ const probe = @import("probe");
 const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
+const test_gpu_mod = @import("test_gpu.zig");
 const vfs = @import("vfs");
 const workers = @import("workers/root.zig");
 
@@ -18,6 +19,7 @@ const Orientation = probe.Orientation;
 const PhysicalDims = geom.PhysicalDims;
 const RawMetadata = probe.RawMetadata;
 const ScrollCadence = state_pkg.ScrollCadence;
+const TestGpu = test_gpu_mod.TestGpu;
 
 /// Drains all background thread events (e.g. image decodes, thumbnail
 /// extractions, directory scans, folder count updates, and IPC commands) from
@@ -1086,9 +1088,13 @@ test "drainWorkerEvents - palette_dir_loaded O(1) handoff and gating" {
 }
 
 test "drainWorkerEvents - pair promotion preserves VRAM and loaded status" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
+    state.gpu_state.attachDevice(test_gpu.dev);
     defer state.deinit();
 
     state.viewer.navigation.current_index = 0;
@@ -1102,13 +1108,12 @@ test "drainWorkerEvents - pair promotion preserves VRAM and loaded status" {
             .decoding = .{ .ticket = ticket0 },
         },
     });
-    const key1 = try state.cache.appendSlot(
+    const key1 = try test_gpu.appendLoadedSlot(
+        &state.cache,
         allocator,
         id1,
-        cache.CacheEntry.stubLoadedGpuForTest(
-            .{ .w = 1600, .h = 1200 },
-            .{ .w = 0, .h = 0 },
-        ),
+        .{ .w = 1600, .h = 1200 },
+        .{ .w = 0, .h = 0 },
     );
     const expected_vram: usize = 1600 * 1200 * 4;
     const entry1 = state.cache.get(key1).?;
@@ -1131,40 +1136,44 @@ test "drainWorkerEvents - pair promotion preserves VRAM and loaded status" {
     entry1.inflight = .{
         .decoding = .{ .ticket = ticket1_promo },
     };
-    const promoted_surf = sdl.Surface.create(
-        32,
-        24,
-        sdl.PixelFormat.rgba32,
-    ) orelse return error.SurfaceFailed;
+    {
+        const promoted_surf = sdl.Surface.create(
+            32,
+            24,
+            sdl.PixelFormat.rgba32,
+        ) orelse return error.SurfaceFailed;
+        errdefer promoted_surf.destroy();
 
-    try state.workers.event_queue.push(allocator, io, .{
-        .image_decoded = .init(key1, ticket1_promo.epoch, .{
-            .surface = promoted_surf,
-            .w = 32,
-            .h = 24,
-            .mime_type = "image/jpeg",
-            .size_bytes = 3072,
-            .orientation = .normal,
-            .decode = .{
-                .read_time_ms = 1.0,
-                .decode_time_ms = 2.0,
-                .conversion_time_ms = 0.0,
-            },
-        }),
-    });
+        try state.workers.event_queue.push(allocator, io, .{
+            .image_decoded = .init(key1, ticket1_promo.epoch, .{
+                .surface = promoted_surf,
+                .w = 32,
+                .h = 24,
+                .mime_type = "image/jpeg",
+                .size_bytes = 3072,
+                .orientation = .normal,
+                .decode = .{
+                    .read_time_ms = 1.0,
+                    .decode_time_ms = 2.0,
+                    .conversion_time_ms = 0.0,
+                },
+            }),
+        });
+    }
 
     try std.testing.expect(drainWorkerEvents(&state, 1000));
     try std.testing.expect(entry1.inflight.isIdle());
     switch (entry1.resident.asset) {
-        .promoting_gpu => |*promo| {
+        .promoting_gpu => |promo| {
             try std.testing.expectEqual(@as(f32, 32.0), promo.staged.cpu.w);
-            promo.staged.deinit();
-            entry1.resident.asset = .none;
         },
         .none, .loaded_cpu, .loaded_gpu, .failed => {
             return error.TestExpectedPromotingGpu;
         },
     }
+    try std.testing.expectEqual(expected_vram, state.cache.getTotalVramBytes());
+
+    state.cache.setResidentAsset(key1, .none, test_gpu.dev);
     try std.testing.expectEqual(@as(usize, 0), state.cache.getTotalVramBytes());
 
     // 3. Initial decode failure on slot 0 transitions to .failed
@@ -1802,10 +1811,14 @@ test "drainWorkerEvents - skips thumbnail upload when image_decoded is in same b
 }
 
 test "handleImageDecodedEvent - keeps loaded_gpu and stages promoting_gpu" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
     var state = try AppState.initHeadless(allocator, io);
+    state.gpu_state.attachDevice(test_gpu.dev);
     defer state.deinit();
 
     const dir_alloc = state.viewer.navigation.directory_arena.allocator();
@@ -1828,23 +1841,13 @@ test "handleImageDecodedEvent - keeps loaded_gpu and stages promoting_gpu" {
     });
 
     // Slide 1 (non-current) already has a loaded GPU texture
-    const key1 = try state.cache.appendSlot(
+    const key1 = try test_gpu.appendLoadedSlot(
+        &state.cache,
         allocator,
         id1,
-        cache.CacheEntry.stubLoadedGpuForTest(
-            .{ .w = 16.0, .h = 16.0 },
-            .{ .w = 0.0, .h = 0.0 },
-        ),
+        .{ .w = 16.0, .h = 16.0 },
+        .{ .w = 0.0, .h = 0.0 },
     );
-    defer {
-        if (state.cache.get(key1)) |e| {
-            switch (e.resident.asset) {
-                .promoting_gpu => |*promo| promo.staged.deinit(),
-                .none, .loaded_cpu, .loaded_gpu, .failed => {},
-            }
-            e.resident.asset = .none;
-        }
-    }
 
     // Promotion finishes decoding on CPU for slide 1
     const promo_surf = sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse
@@ -1962,11 +1965,14 @@ test "drainWorkerEvents - stages staged_cpu and cancels on image_decoded" {
 }
 
 test "drainWorkerEvents - neighbor thumb_decoded then decode_failed" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
+    state.gpu_state.attachDevice(test_gpu.dev);
     defer state.deinit();
-    state.gpu_state = .deferred;
 
     const dir_alloc = state.viewer.navigation.directory_arena.allocator();
     _ = try state.viewer.navigation.appendEntry(allocator, .{
@@ -1979,19 +1985,13 @@ test "drainWorkerEvents - neighbor thumb_decoded then decode_failed" {
 
     const id0 = state.viewer.navigation.getIdAt(0).?;
     const id1 = state.viewer.navigation.getIdAt(1).?;
-    const key0 = try state.cache.appendSlot(
+    _ = try test_gpu.appendLoadedSlot(
+        &state.cache,
         allocator,
         id0,
-        cache.CacheEntry.stubLoadedGpuForTest(
-            .{ .w = 16.0, .h = 16.0 },
-            .{ .w = 0.0, .h = 0.0 },
-        ),
+        .{ .w = 16.0, .h = 16.0 },
+        .{ .w = 0.0, .h = 0.0 },
     );
-    defer {
-        if (state.cache.get(key0)) |e| {
-            e.resident.asset = .none;
-        }
-    }
 
     const ticket1 = state.cache.allocJob().?;
     const key1 = try state.cache.appendSlot(allocator, id1, .{
@@ -2000,19 +2000,23 @@ test "drainWorkerEvents - neighbor thumb_decoded then decode_failed" {
         },
     });
 
-    const thumb_surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
-    try state.workers.event_queue.push(allocator, io, .{
-        .thumb_decoded = .init(key1, ticket1.epoch, .{
-            .surface = thumb_surf,
-            .w = 16.0,
-            .h = 16.0,
-            .source_dims = .{ .w = 64.0, .h = 64.0 },
-            .orientation = .normal,
-            .thumb_only = false,
-            .dct_snapped = false,
-        }),
-    });
+    {
+        const thumb_surf =
+            sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
+            return error.SurfaceFailed;
+        errdefer thumb_surf.destroy();
+        try state.workers.event_queue.push(allocator, io, .{
+            .thumb_decoded = .init(key1, ticket1.epoch, .{
+                .surface = thumb_surf,
+                .w = 16.0,
+                .h = 16.0,
+                .source_dims = .{ .w = 64.0, .h = 64.0 },
+                .orientation = .normal,
+                .thumb_only = false,
+                .dct_snapped = false,
+            }),
+        });
+    }
     try std.testing.expect(drainWorkerEvents(&state, 1000));
 
     const neighbors = state.viewer.navigation.getVisibleNeighbors().?;

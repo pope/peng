@@ -10,6 +10,7 @@ const probe_pkg = @import("probe");
 const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
+const test_gpu_mod = @import("../test_gpu.zig");
 const vfs_pkg = @import("vfs");
 const workers_mod = @import("../workers/root.zig");
 
@@ -27,6 +28,7 @@ const PendingUploadMetadata = app_state.PendingUploadMetadata;
 const PhysicalDims = geom.PhysicalDims;
 const StagedTransferJob = gpu.StagedTransferJob;
 const SurfaceOwnership = gpu.SurfaceOwnership;
+const TestGpu = test_gpu_mod.TestGpu;
 const ThumbnailState = cache_pkg.ThumbnailState;
 const uploadSurfaceToGpu = gpu.uploadSurfaceToGpu;
 
@@ -635,10 +637,14 @@ fn handleGpuUploadFailure(state: *AppState, target_key: ImageCacheKey) void {
 }
 
 test "prepareCacheTextures guards thumbnail eviction during active thumb_crossfade" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
     var state = try AppState.initHeadless(allocator, io);
+    state.gpu_state.attachDevice(test_gpu.dev);
     defer state.deinit();
 
     _ = try state.viewer.navigation.appendEntry(allocator, .{
@@ -648,13 +654,12 @@ test "prepareCacheTextures guards thumbnail eviction during active thumb_crossfa
     const id0 = state.viewer.navigation.getIdAt(0).?;
 
     // Simulate entry with loaded thumbnail and loaded GPU texture
-    _ = try state.cache.appendSlot(
+    _ = try test_gpu.appendLoadedSlot(
+        &state.cache,
         allocator,
         id0,
-        CacheEntry.stubLoadedGpuForTest(
-            .{ .w = 800, .h = 600 },
-            .{ .w = 160, .h = 120 },
-        ),
+        .{ .w = 800, .h = 600 },
+        .{ .w = 160, .h = 120 },
     );
 
     // Case 1: thumb_crossfade is active -> prepareCacheTextures MUST NOT evict thumbnail
@@ -742,9 +747,13 @@ test "prepareCacheTextures - uploads loaded_cpu without double free" {
 
 test "completeGpuUpload - enqueues thumb write before swapRemove" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
+    state.gpu_state.attachDevice(test_gpu.dev);
     defer state.deinit();
 
     var tmp = std.testing.tmpDir(.{});
@@ -789,15 +798,13 @@ test "completeGpuUpload - enqueues thumb write before swapRemove" {
     // Slot 0: distant GPU texture that will be evicted via swapRemove(0)
     const id0 = state.viewer.navigation.getIdAt(0).?;
     const id5 = state.viewer.navigation.getIdAt(5).?;
-    const stub0 = CacheEntry.stubLoadedGpuForTest(
+    _ = try test_gpu.appendLoadedSlot(
+        &state.cache,
+        allocator,
+        id0,
         .{ .w = 10.0, .h = 10.0 },
         .{ .w = 0.0, .h = 0.0 },
     );
-    const dummy_tex = switch (stub0.resident.asset) {
-        .loaded_gpu => |g| g.gpu_texture,
-        .none, .loaded_cpu, .promoting_gpu, .failed => unreachable,
-    };
-    _ = try state.cache.appendSlot(allocator, id0, stub0);
 
     // Slot 1 (tail of state.cache.slots): active index 5 being uploaded
     const key5 = try state.cache.appendSlot(allocator, id5, .{
@@ -826,14 +833,15 @@ test "completeGpuUpload - enqueues thumb write before swapRemove" {
     };
     const e5 = state.cache.get(key5).?;
     e5.metadata.orientation = .rotate_270;
-    e5.metadata.raw_metadata = @import("probe").RawMetadata.init(
+    e5.metadata.raw_metadata = probe_pkg.RawMetadata.init(
         6000.0,
         4000.0,
     );
     e5.updateFullDims(.{ .w = 6000.0, .h = 4000.0 });
 
+    const tex5 = try test_gpu.createTexture();
     const full_res = gpu.GpuUploadResult{
-        .gpu_texture = dummy_tex,
+        .gpu_texture = tex5,
         .w = 1616.0,
         .h = 1080.0,
         .ingest = .{
@@ -865,7 +873,7 @@ test "completeGpuUpload - enqueues thumb write before swapRemove" {
         meta5,
         tw5,
         full_res,
-        null,
+        test_gpu.dev,
         600,
         &surface_transferred,
     );
@@ -1195,34 +1203,31 @@ test "sysProcessAssetUploads - stamps and decays oversized staging buffer" {
     }
 }
 
-test "toggle_pair_stream on loaded_cpu survives GPU upload and failure" {
+test "toggle_pair_stream on loaded_cpu survives completeGpuUpload" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
-    // 1. Headless verification of takeStagedCpuAsset -> completeGpuUpload and
-    //    takeStagedCpuAsset -> handleGpuUploadFailure with .queued_decode
-    {
-        var state = try AppState.initHeadless(allocator, io);
-        defer state.deinit();
+    var state = try AppState.initHeadless(allocator, io);
+    state.gpu_state.attachDevice(test_gpu.dev);
+    defer state.deinit();
 
-        const dir_alloc = state.viewer.navigation.directory_arena.allocator();
-        const raw_p = try dir_alloc.dupe(u8, "shot0.arw");
-        const jpg_p = try dir_alloc.dupe(u8, "shot0.jpg");
-        _ = try state.viewer.navigation.appendEntry(allocator, .{
-            .pair = .{ .raw_path = raw_p, .jpeg_path = jpg_p },
-        });
-        const raw_p1 = try dir_alloc.dupe(u8, "shot1.arw");
-        const jpg_p1 = try dir_alloc.dupe(u8, "shot1.jpg");
-        _ = try state.viewer.navigation.appendEntry(allocator, .{
-            .pair = .{ .raw_path = raw_p1, .jpeg_path = jpg_p1 },
-        });
-        state.viewer.navigation.current_index = 0;
+    const dir_alloc = state.viewer.navigation.directory_arena.allocator();
+    const raw_p = try dir_alloc.dupe(u8, "shot0.arw");
+    const jpg_p = try dir_alloc.dupe(u8, "shot0.jpg");
+    _ = try state.viewer.navigation.appendEntry(allocator, .{
+        .pair = .{ .raw_path = raw_p, .jpeg_path = jpg_p },
+    });
+    state.viewer.navigation.current_index = 0;
 
-        const id0 = state.viewer.navigation.getIdAt(0).?;
-        const id1 = state.viewer.navigation.getIdAt(1).?;
+    const id0 = state.viewer.navigation.getIdAt(0).?;
+    const key0 = blk: {
         const surf0 = sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse
             return error.SurfaceFailed;
-        const key0 = state.cache.appendSlot(allocator, id0, .{
+        errdefer surf0.destroy();
+        break :blk try state.cache.appendSlot(allocator, id0, .{
             .metadata = .{
                 .raw_metadata = probe_pkg.RawMetadata.init(6000.0, 4000.0),
             },
@@ -1238,73 +1243,85 @@ test "toggle_pair_stream on loaded_cpu survives GPU upload and failure" {
                     },
                 },
             },
-        }) catch |err| {
-            surf0.destroy();
-            return err;
-        };
-
-        try state.pushIntent(.toggle_pair_stream);
-        try intents_sys.sysExecuteIntents(.{
-            .state = &state,
-            .frame_allocator = allocator,
-            .now_ms = 1000,
         });
+    };
 
-        const asset0 = takeStagedCpuAsset(state.cache.get(key0).?, 1005).?;
-        var transferred0 = false;
-        defer if (!transferred0) asset0.cpu.surface.destroy();
+    try state.pushIntent(.toggle_pair_stream);
+    try intents_sys.sysExecuteIntents(.{
+        .state = &state,
+        .frame_allocator = allocator,
+        .now_ms = 1000,
+    });
 
-        const stub = CacheEntry.stubLoadedGpuForTest(
-            .{ .w = 32.0, .h = 32.0 },
-            .{ .w = 0.0, .h = 0.0 },
-        );
-        const dummy_tex = switch (stub.resident.asset) {
-            .loaded_gpu => |g| g.gpu_texture,
-            .none, .loaded_cpu, .promoting_gpu, .failed => unreachable,
-        };
-        completeGpuUpload(
-            &state,
-            key0,
-            .{
-                .w = asset0.cpu.w,
-                .h = asset0.cpu.h,
-                .size_bytes = asset0.cpu.size_bytes,
-                .mime_type = asset0.cpu.mime_type,
-                .decode = asset0.cpu.decode,
-            },
-            null,
-            .{
-                .gpu_texture = dummy_tex,
-                .w = 32.0,
-                .h = 32.0,
-                .ingest = .{ .upload_time_ms = 0.1, .memory_size_bytes = 4096 },
-            },
-            null,
-            ImageCache.DEFAULT_MAX_VRAM_BYTES,
-            &transferred0,
-        );
+    const asset0 = takeStagedCpuAsset(state.cache.get(key0).?, 1005).?;
+    var transferred0 = false;
+    defer if (!transferred0) asset0.cpu.surface.destroy();
 
-        switch (state.cache.get(key0).?.inflight) {
-            .queued_decode => |q| {
-                try std.testing.expectEqual(@as(u64, 1000), q.start_time_ms);
-                try std.testing.expectEqual(
-                    vfs_pkg.PairStreamTarget.standalone_jpeg,
-                    q.target,
-                );
-            },
-            .idle, .decoding, .uploading => {
-                return error.TestExpectedQueuedDecode;
-            },
-        }
+    const tex0 = try test_gpu.createTexture();
+    completeGpuUpload(
+        &state,
+        key0,
+        .{
+            .w = asset0.cpu.w,
+            .h = asset0.cpu.h,
+            .size_bytes = asset0.cpu.size_bytes,
+            .mime_type = asset0.cpu.mime_type,
+            .decode = asset0.cpu.decode,
+        },
+        null,
+        .{
+            .gpu_texture = tex0,
+            .w = 32.0,
+            .h = 32.0,
+            .ingest = .{ .upload_time_ms = 0.1, .memory_size_bytes = 4096 },
+        },
+        test_gpu.dev,
+        ImageCache.DEFAULT_MAX_VRAM_BYTES,
+        &transferred0,
+    );
 
-        // Failure path on a .loaded_cpu + .queued_decode slot preserves queue
+    switch (state.cache.get(key0).?.inflight) {
+        .queued_decode => |q| {
+            try std.testing.expectEqual(@as(u64, 1000), q.start_time_ms);
+            try std.testing.expectEqual(
+                vfs_pkg.PairStreamTarget.standalone_jpeg,
+                q.target,
+            );
+        },
+        .idle, .decoding, .uploading => {
+            return error.TestExpectedQueuedDecode;
+        },
+    }
+}
+
+test "toggle_pair_stream on loaded_cpu survives upload failure" {
+    const allocator = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+
+    var state = try AppState.initHeadless(allocator, io);
+    defer state.deinit();
+
+    const dir_alloc = state.viewer.navigation.directory_arena.allocator();
+    const raw_p = try dir_alloc.dupe(u8, "shot0.arw");
+    const jpg_p = try dir_alloc.dupe(u8, "shot0.jpg");
+    _ = try state.viewer.navigation.appendEntry(allocator, .{
+        .pair = .{ .raw_path = raw_p, .jpeg_path = jpg_p },
+    });
+    const raw_p1 = try dir_alloc.dupe(u8, "shot1.arw");
+    const jpg_p1 = try dir_alloc.dupe(u8, "shot1.jpg");
+    _ = try state.viewer.navigation.appendEntry(allocator, .{
+        .pair = .{ .raw_path = raw_p1, .jpeg_path = jpg_p1 },
+    });
+
+    const id1 = state.viewer.navigation.getIdAt(1).?;
+    const key1 = blk: {
         const surf1 = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
             return error.SurfaceFailed;
-        const thumb1 = sdl.Surface.create(8, 8, sdl.PixelFormat.rgba32) orelse {
-            surf1.destroy();
+        errdefer surf1.destroy();
+        const thumb1 = sdl.Surface.create(8, 8, sdl.PixelFormat.rgba32) orelse
             return error.SurfaceFailed;
-        };
-        const key1 = state.cache.appendSlot(allocator, id1, .{
+        errdefer thumb1.destroy();
+        break :blk try state.cache.appendSlot(allocator, id1, .{
             .resident = .{
                 .thumbnail = .{
                     .staged_cpu = .{ .surface = thumb1 },
@@ -1326,71 +1343,67 @@ test "toggle_pair_stream on loaded_cpu survives GPU upload and failure" {
                     .target = .raw_preview,
                 },
             },
-        }) catch |err| {
-            surf1.destroy();
-            thumb1.destroy();
-            return err;
-        };
-        state.viewer.navigation.current_index = 1;
-        state.viewer.image_transition = .{
-            .pending_upload = .{ .prev_index = 0, .prev_rotation = 0.0 },
-        };
-        const asset1 = takeStagedCpuAsset(state.cache.get(key1).?, 2510).?;
-        defer asset1.cpu.surface.destroy();
-        handleGpuUploadFailure(&state, key1);
+        });
+    };
+    state.viewer.navigation.current_index = 1;
+    state.viewer.image_transition = .{
+        .pending_upload = .{ .prev_index = 0, .prev_rotation = 0.0 },
+    };
+    const asset1 = takeStagedCpuAsset(state.cache.get(key1).?, 2510).?;
+    defer asset1.cpu.surface.destroy();
+    handleGpuUploadFailure(&state, key1);
 
-        const entry1 = state.cache.get(key1).?;
-        switch (entry1.resident.asset) {
-            .none => {},
-            .loaded_cpu, .loaded_gpu, .promoting_gpu, .failed => {
-                return error.TestExpectedNoneAsset;
-            },
-        }
-        try std.testing.expect(entry1.resident.thumbnail.isStagedCpu());
-        switch (state.viewer.image_transition) {
-            .pending_upload => {},
-            .none, .dissolving => return error.TestExpectedActiveTransition,
-        }
-        switch (entry1.inflight) {
-            .queued_decode => |q| {
-                try std.testing.expectEqual(@as(u64, 2500), q.start_time_ms);
-                try std.testing.expectEqual(
-                    vfs_pkg.PairStreamTarget.raw_preview,
-                    q.target,
-                );
-            },
-            .idle, .decoding, .uploading => {
-                return error.TestExpectedQueuedDecode;
-            },
-        }
-        try std.testing.expect(state.isCurrentSlideLoading());
-        try std.testing.expect(!state.isWaitLoadReady());
-
-        // Failure while .uploading clears inflight and transitions to .failed
-        entry1.inflight = .{ .uploading = .{ .start_time_ms = 2600 } };
-        handleGpuUploadFailure(&state, key1);
-        try std.testing.expect(entry1.inflight.isIdle());
-        switch (entry1.resident.asset) {
-            .failed => {},
-            .none, .loaded_cpu, .loaded_gpu, .promoting_gpu => {
-                return error.TestExpectedFailedAsset;
-            },
-        }
-        switch (entry1.resident.thumbnail) {
-            .not_available => {},
-            .none, .pending, .staged_cpu, .unloaded, .loaded => {
-                return error.TestExpectedUnavailableThumb;
-            },
-        }
-        switch (state.viewer.image_transition) {
-            .none => {},
-            .pending_upload, .dissolving => {
-                return error.TestExpectedNoneTransition;
-            },
-        }
-        try std.testing.expect(!state.isCurrentSlideLoading());
-        try std.testing.expect(state.isWaitLoadReady());
+    const entry1 = state.cache.get(key1).?;
+    switch (entry1.resident.asset) {
+        .none => {},
+        .loaded_cpu, .loaded_gpu, .promoting_gpu, .failed => {
+            return error.TestExpectedNoneAsset;
+        },
     }
+    try std.testing.expect(entry1.resident.thumbnail.isStagedCpu());
+    switch (state.viewer.image_transition) {
+        .pending_upload => {},
+        .none, .dissolving => return error.TestExpectedActiveTransition,
+    }
+    switch (entry1.inflight) {
+        .queued_decode => |q| {
+            try std.testing.expectEqual(@as(u64, 2500), q.start_time_ms);
+            try std.testing.expectEqual(
+                vfs_pkg.PairStreamTarget.raw_preview,
+                q.target,
+            );
+        },
+        .idle, .decoding, .uploading => {
+            return error.TestExpectedQueuedDecode;
+        },
+    }
+    try std.testing.expect(state.isCurrentSlideLoading());
+    try std.testing.expect(!state.isWaitLoadReady());
+
+    // Failure while .uploading clears inflight and transitions to .failed
+    entry1.inflight = .{ .uploading = .{ .start_time_ms = 2600 } };
+    handleGpuUploadFailure(&state, key1);
+    try std.testing.expect(entry1.inflight.isIdle());
+    switch (entry1.resident.asset) {
+        .failed => {},
+        .none, .loaded_cpu, .loaded_gpu, .promoting_gpu => {
+            return error.TestExpectedFailedAsset;
+        },
+    }
+    switch (entry1.resident.thumbnail) {
+        .not_available => {},
+        .none, .pending, .staged_cpu, .unloaded, .loaded => {
+            return error.TestExpectedUnavailableThumb;
+        },
+    }
+    switch (state.viewer.image_transition) {
+        .none => {},
+        .pending_upload, .dissolving => {
+            return error.TestExpectedNoneTransition;
+        },
+    }
+    try std.testing.expect(!state.isCurrentSlideLoading());
+    try std.testing.expect(state.isWaitLoadReady());
 }
 
 test "toggle_pair_stream on loaded_cpu GPU upload end-to-end" {
@@ -1471,32 +1484,35 @@ test "toggle_pair_stream on loaded_cpu GPU upload end-to-end" {
     }
 }
 
-test "neighbor loaded_cpu with decoding ticket preserves ticket on upload" {
+test "neighbor loaded_cpu with decoding ticket survives completeGpuUpload" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
-    // 1. Headless verification of completeGpuUpload and handleGpuUploadFailure
-    {
-        var state = try AppState.initHeadless(allocator, io);
-        defer state.deinit();
+    var state = try AppState.initHeadless(allocator, io);
+    state.gpu_state.attachDevice(test_gpu.dev);
+    defer state.deinit();
 
-        const dir_alloc = state.viewer.navigation.directory_arena.allocator();
-        const p0 = try dir_alloc.dupe(u8, "n0.jpg");
-        const p1 = try dir_alloc.dupe(u8, "n1.jpg");
-        _ = try state.viewer.navigation.appendEntry(allocator, .{
-            .filesystem = .{ .path = p0 },
-        });
-        _ = try state.viewer.navigation.appendEntry(allocator, .{
-            .filesystem = .{ .path = p1 },
-        });
-        state.viewer.navigation.current_index = 1;
+    const dir_alloc = state.viewer.navigation.directory_arena.allocator();
+    const p0 = try dir_alloc.dupe(u8, "n0.jpg");
+    const p1 = try dir_alloc.dupe(u8, "n1.jpg");
+    _ = try state.viewer.navigation.appendEntry(allocator, .{
+        .filesystem = .{ .path = p0 },
+    });
+    _ = try state.viewer.navigation.appendEntry(allocator, .{
+        .filesystem = .{ .path = p1 },
+    });
+    state.viewer.navigation.current_index = 1;
 
-        const id0 = state.viewer.navigation.getIdAt(0).?;
-        const id1 = state.viewer.navigation.getIdAt(1).?;
-        const ticket0 = state.cache.allocJob().?;
+    const id0 = state.viewer.navigation.getIdAt(0).?;
+    const ticket0 = state.cache.allocJob().?;
+    const key0 = blk: {
         const surf0 = sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse
             return error.SurfaceFailed;
-        const key0 = state.cache.appendSlot(allocator, id0, .{
+        errdefer surf0.destroy();
+        break :blk try state.cache.appendSlot(allocator, id0, .{
             .resident = .{
                 .asset = .{
                     .loaded_cpu = .{
@@ -1516,15 +1532,100 @@ test "neighbor loaded_cpu with decoding ticket preserves ticket on upload" {
                     .ticket = ticket0,
                 },
             },
-        }) catch |err| {
-            surf0.destroy();
-            return err;
-        };
+        });
+    };
 
-        const ticket1 = state.cache.allocJob().?;
+    // Upload completion on slot 0 preserves .decoding and ticket0
+    const asset0 = takeStagedCpuAsset(state.cache.get(key0).?, 2000).?;
+    var transferred0 = false;
+    defer if (!transferred0) asset0.cpu.surface.destroy();
+
+    const tex0 = try test_gpu.createTexture();
+    completeGpuUpload(
+        &state,
+        key0,
+        .{
+            .w = asset0.cpu.w,
+            .h = asset0.cpu.h,
+            .size_bytes = asset0.cpu.size_bytes,
+            .mime_type = asset0.cpu.mime_type,
+            .decode = asset0.cpu.decode,
+        },
+        null,
+        .{
+            .gpu_texture = tex0,
+            .w = 32.0,
+            .h = 32.0,
+            .ingest = .{ .upload_time_ms = 0.1, .memory_size_bytes = 4096 },
+        },
+        test_gpu.dev,
+        ImageCache.DEFAULT_MAX_VRAM_BYTES,
+        &transferred0,
+    );
+
+    switch (state.cache.get(key0).?.inflight) {
+        .decoding => |dec| {
+            try std.testing.expectEqual(@as(u64, 555), dec.start_time_ms);
+            try std.testing.expectEqual(
+                vfs_pkg.PairStreamTarget.standalone_jpeg,
+                dec.target,
+            );
+            try std.testing.expectEqual(ticket0, dec.ticket);
+        },
+        .idle, .queued_decode, .uploading => {
+            return error.TestExpectedDecoding;
+        },
+    }
+
+    // Worker completion releases ticket0 -> job_alloc_mask == 0
+    {
+        const dec_surf0 =
+            sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
+            return error.SurfaceFailed;
+        errdefer dec_surf0.destroy();
+        try state.workers.event_queue.push(allocator, io, .{
+            .image_decoded = .init(key0, ticket0.epoch, .{
+                .surface = dec_surf0,
+                .w = 64.0,
+                .h = 64.0,
+                .size_bytes = 64 * 64 * 4,
+                .mime_type = "image/jpeg",
+                .orientation = .normal,
+                .raw_metadata = .none,
+                .decode = .{},
+            }),
+        });
+    }
+    try std.testing.expect(events_mod.drainWorkerEvents(&state, 1000));
+    try std.testing.expect(state.cache.get(key0).?.inflight.isIdle());
+    try std.testing.expectEqual(@as(u16, 0), state.cache.job_alloc_mask);
+}
+
+test "neighbor loaded_cpu with decoding ticket survives upload failure" {
+    const allocator = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+
+    var state = try AppState.initHeadless(allocator, io);
+    defer state.deinit();
+
+    const dir_alloc = state.viewer.navigation.directory_arena.allocator();
+    const p0 = try dir_alloc.dupe(u8, "n0.jpg");
+    const p1 = try dir_alloc.dupe(u8, "n1.jpg");
+    _ = try state.viewer.navigation.appendEntry(allocator, .{
+        .filesystem = .{ .path = p0 },
+    });
+    _ = try state.viewer.navigation.appendEntry(allocator, .{
+        .filesystem = .{ .path = p1 },
+    });
+    state.viewer.navigation.current_index = 1;
+
+    const id1 = state.viewer.navigation.getIdAt(1).?;
+    const ticket1 = state.cache.allocJob().?;
+    const key1 = blk: {
         const surf1 = sdl.Surface.create(24, 24, sdl.PixelFormat.rgba32) orelse
             return error.SurfaceFailed;
-        const key1 = state.cache.appendSlot(allocator, id1, .{
+        errdefer surf1.destroy();
+        break :blk try state.cache.appendSlot(allocator, id1, .{
             .resident = .{
                 .asset = .{
                     .loaded_cpu = .{
@@ -1544,107 +1645,43 @@ test "neighbor loaded_cpu with decoding ticket preserves ticket on upload" {
                     .ticket = ticket1,
                 },
             },
-        }) catch |err| {
-            surf1.destroy();
-            return err;
-        };
-
-        // Upload completion on slot 0 preserves .decoding and ticket0
-        const asset0 = takeStagedCpuAsset(state.cache.get(key0).?, 2000).?;
-        var transferred0 = false;
-        defer if (!transferred0) asset0.cpu.surface.destroy();
-
-        const stub = CacheEntry.stubLoadedGpuForTest(
-            .{ .w = 32.0, .h = 32.0 },
-            .{ .w = 0.0, .h = 0.0 },
-        );
-        const dummy_tex = switch (stub.resident.asset) {
-            .loaded_gpu => |g| g.gpu_texture,
-            .none, .loaded_cpu, .promoting_gpu, .failed => unreachable,
-        };
-        completeGpuUpload(
-            &state,
-            key0,
-            .{
-                .w = asset0.cpu.w,
-                .h = asset0.cpu.h,
-                .size_bytes = asset0.cpu.size_bytes,
-                .mime_type = asset0.cpu.mime_type,
-                .decode = asset0.cpu.decode,
-            },
-            null,
-            .{
-                .gpu_texture = dummy_tex,
-                .w = 32.0,
-                .h = 32.0,
-                .ingest = .{ .upload_time_ms = 0.1, .memory_size_bytes = 4096 },
-            },
-            null,
-            ImageCache.DEFAULT_MAX_VRAM_BYTES,
-            &transferred0,
-        );
-
-        switch (state.cache.get(key0).?.inflight) {
-            .decoding => |dec| {
-                try std.testing.expectEqual(@as(u64, 555), dec.start_time_ms);
-                try std.testing.expectEqual(
-                    vfs_pkg.PairStreamTarget.standalone_jpeg,
-                    dec.target,
-                );
-                try std.testing.expectEqual(ticket0, dec.ticket);
-            },
-            .idle, .queued_decode, .uploading => {
-                return error.TestExpectedDecoding;
-            },
-        }
-
-        // Upload failure on slot 1 preserves .decoding and ticket1
-        const asset1 = takeStagedCpuAsset(state.cache.get(key1).?, 2005).?;
-        defer asset1.cpu.surface.destroy();
-        handleGpuUploadFailure(&state, key1);
-
-        const entry1_after_fail = state.cache.get(key1).?;
-        switch (entry1_after_fail.resident.asset) {
-            .none => {},
-            .loaded_cpu, .loaded_gpu, .promoting_gpu, .failed => {
-                return error.TestExpectedNoneAsset;
-            },
-        }
-        switch (entry1_after_fail.inflight) {
-            .decoding => |dec| {
-                try std.testing.expectEqual(@as(u64, 777), dec.start_time_ms);
-                try std.testing.expectEqual(
-                    vfs_pkg.PairStreamTarget.raw_preview,
-                    dec.target,
-                );
-                try std.testing.expectEqual(ticket1, dec.ticket);
-            },
-            .idle, .queued_decode, .uploading => {
-                return error.TestExpectedDecoding;
-            },
-        }
-        try std.testing.expect(state.isCurrentSlideLoading());
-        try std.testing.expect(!state.isWaitLoadReady());
-
-        // Worker completions release both tickets -> job_alloc_mask == 0
-        const dec_surf0 =
-            sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
-            return error.SurfaceFailed;
-        try state.workers.event_queue.push(allocator, io, .{
-            .image_decoded = .init(key0, ticket0.epoch, .{
-                .surface = dec_surf0,
-                .w = 64.0,
-                .h = 64.0,
-                .size_bytes = 64 * 64 * 4,
-                .mime_type = "image/jpeg",
-                .orientation = .normal,
-                .raw_metadata = .none,
-                .decode = .{},
-            }),
         });
+    };
+
+    // Upload failure on slot 1 preserves .decoding and ticket1
+    const asset1 = takeStagedCpuAsset(state.cache.get(key1).?, 2005).?;
+    defer asset1.cpu.surface.destroy();
+    handleGpuUploadFailure(&state, key1);
+
+    const entry1_after_fail = state.cache.get(key1).?;
+    switch (entry1_after_fail.resident.asset) {
+        .none => {},
+        .loaded_cpu, .loaded_gpu, .promoting_gpu, .failed => {
+            return error.TestExpectedNoneAsset;
+        },
+    }
+    switch (entry1_after_fail.inflight) {
+        .decoding => |dec| {
+            try std.testing.expectEqual(@as(u64, 777), dec.start_time_ms);
+            try std.testing.expectEqual(
+                vfs_pkg.PairStreamTarget.raw_preview,
+                dec.target,
+            );
+            try std.testing.expectEqual(ticket1, dec.ticket);
+        },
+        .idle, .queued_decode, .uploading => {
+            return error.TestExpectedDecoding;
+        },
+    }
+    try std.testing.expect(state.isCurrentSlideLoading());
+    try std.testing.expect(!state.isWaitLoadReady());
+
+    // Worker completion releases ticket1 -> job_alloc_mask == 0
+    {
         const dec_surf1 =
             sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
             return error.SurfaceFailed;
+        errdefer dec_surf1.destroy();
         try state.workers.event_queue.push(allocator, io, .{
             .image_decoded = .init(key1, ticket1.epoch, .{
                 .surface = dec_surf1,
@@ -1657,11 +1694,10 @@ test "neighbor loaded_cpu with decoding ticket preserves ticket on upload" {
                 .decode = .{},
             }),
         });
-        try std.testing.expect(events_mod.drainWorkerEvents(&state, 1000));
-        try std.testing.expect(state.cache.get(key0).?.inflight.isIdle());
-        try std.testing.expect(state.cache.get(key1).?.inflight.isIdle());
-        try std.testing.expectEqual(@as(u16, 0), state.cache.job_alloc_mask);
     }
+    try std.testing.expect(events_mod.drainWorkerEvents(&state, 1000));
+    try std.testing.expect(state.cache.get(key1).?.inflight.isIdle());
+    try std.testing.expectEqual(@as(u16, 0), state.cache.job_alloc_mask);
 }
 
 test "neighbor loaded_cpu GPU upload preserves decoding ticket" {

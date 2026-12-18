@@ -6,6 +6,7 @@ const probe = @import("probe");
 const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
+const test_gpu_mod = @import("../test_gpu.zig");
 const vfs = @import("vfs");
 const workers_mod = @import("../workers/root.zig");
 
@@ -18,6 +19,7 @@ const MediaEntry = vfs.MediaEntry;
 const MediaId = vfs.MediaId;
 const PairStreamTarget = vfs.PairStreamTarget;
 const RawMetadata = probe.RawMetadata;
+const TestGpu = test_gpu_mod.TestGpu;
 
 fn checkPairPromotion(
     state: *AppState,
@@ -417,9 +419,13 @@ test "sysUpdateCache - populates prefetch window and evicts unwanted entries" {
 }
 
 test "sysUpdateCache - retains loaded entries outside prefetch window until budget exceeded" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
+    state.gpu_state.attachDevice(test_gpu.dev);
     defer state.deinit();
 
     // 10 images in list
@@ -439,39 +445,23 @@ test "sysUpdateCache - retains loaded entries outside prefetch window until budg
     const id6 = state.viewer.navigation.getIdAt(6).?;
     const id7 = state.viewer.navigation.getIdAt(7).?;
 
-    const surf = sdl.Surface.create(10, 10, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
-    // Add slot 0 (current) as loaded_cpu so neighbors can populate
-    _ = try state.cache.appendSlot(allocator, id0, .{
-        .resident = .{
-            .asset = .{
-                .loaded_cpu = .{
-                    .cpu = .{
-                        .surface = surf,
-                        .w = 100,
-                        .h = 100,
-                        .size_bytes = 1000,
-                    },
-                },
-            },
-        },
-    });
+    // Add slot 0 (current) as loaded_gpu so neighbors can populate
+    _ = try test_gpu.appendLoadedSlotWithVram(
+        &state.cache,
+        allocator,
+        id0,
+        .{ .w = 100, .h = 100 },
+        400,
+    );
 
     // Add slot 6 (outside desired 0, 1, 2, 9, 8 window) as loaded_gpu
-    _ = try state.cache.appendSlot(allocator, id6, .{
-        .resident = .{
-            .asset = .{
-                .loaded_gpu = .{
-                    .gpu_texture = undefined,
-                    .upload_id = .none,
-                    .w = 100,
-                    .h = 100,
-                    .size_bytes = 1000,
-                    .ingest = .{ .memory_size_bytes = 500 * 1024 * 1024 },
-                },
-            },
-        },
-    });
+    _ = try test_gpu.appendLoadedSlotWithVram(
+        &state.cache,
+        allocator,
+        id6,
+        .{ .w = 100, .h = 100 },
+        500 * 1024 * 1024,
+    );
 
     // Also add slot 7 as failed (outside window)
     _ = try state.cache.appendSlot(
@@ -753,9 +743,13 @@ test "sysUpdateCache - zoom promotion on downscaled RAW preview" {
 }
 
 test "sysUpdateCache - caps prefetch radius when window exceeds VRAM budget" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
+    state.gpu_state.attachDevice(test_gpu.dev);
     defer state.deinit();
 
     const dir_alloc = state.viewer.navigation.directory_arena.allocator();
@@ -775,20 +769,13 @@ test "sysUpdateCache - caps prefetch radius when window exceeds VRAM budget" {
     // (total 1500 MiB > 1 GiB)
     for (0..5) |idx| {
         const id = state.viewer.navigation.getIdAt(idx).?;
-        _ = try state.cache.appendSlot(allocator, id, .{
-            .resident = .{
-                .asset = .{
-                    .loaded_gpu = .{
-                        .gpu_texture = undefined,
-                        .upload_id = .none,
-                        .w = 8000,
-                        .h = 6000,
-                        .size_bytes = 10_000_000,
-                        .ingest = .{ .memory_size_bytes = 300 * 1024 * 1024 },
-                    },
-                },
-            },
-        });
+        _ = try test_gpu.appendLoadedSlotWithVram(
+            &state.cache,
+            allocator,
+            id,
+            .{ .w = 8000, .h = 6000 },
+            300 * 1024 * 1024,
+        );
     }
 
     const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
@@ -832,9 +819,13 @@ test "sysUpdateCache - caps prefetch radius when window exceeds VRAM budget" {
 }
 
 test "sysUpdateCache - respects ViewMode visibility filtering" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
+    state.gpu_state.attachDevice(test_gpu.dev);
     defer state.deinit();
 
     // 6 images: only indices 0 and 4 are marked .pick; others are .unflagged
@@ -869,34 +860,20 @@ test "sysUpdateCache - respects ViewMode visibility filtering" {
 
     // Pre-populate active slot 0 as loaded_gpu so neighbor prefetching runs,
     // plus hidden raw neighbor 1 and visible pick neighbor 4 (200 bytes each).
-    _ = try state.cache.appendSlot(allocator, id0, .{
-        .resident = .{
-            .asset = .{
-                .loaded_gpu = .{
-                    .gpu_texture = undefined,
-                    .upload_id = .none,
-                    .w = 100,
-                    .h = 100,
-                    .size_bytes = 100,
-                    .ingest = .{ .memory_size_bytes = 200 },
-                },
-            },
-        },
-    });
-    _ = try state.cache.appendSlot(allocator, id1, .{
-        .resident = .{
-            .asset = .{
-                .loaded_gpu = .{
-                    .gpu_texture = undefined,
-                    .upload_id = .none,
-                    .w = 100,
-                    .h = 100,
-                    .size_bytes = 100,
-                    .ingest = .{ .memory_size_bytes = 200 },
-                },
-            },
-        },
-    });
+    _ = try test_gpu.appendLoadedSlotWithVram(
+        &state.cache,
+        allocator,
+        id0,
+        .{ .w = 100, .h = 100 },
+        200,
+    );
+    _ = try test_gpu.appendLoadedSlotWithVram(
+        &state.cache,
+        allocator,
+        id1,
+        .{ .w = 100, .h = 100 },
+        200,
+    );
     const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
     try sysUpdateCache(ctx);
 
@@ -907,20 +884,19 @@ test "sysUpdateCache - respects ViewMode visibility filtering" {
     // Mark visible neighbor 4 as loaded_gpu and enforce a 400-byte VRAM budget:
     // hidden raw neighbor 1 must be evicted BEFORE visible neighbor 4 (even
     // though index 4 has raw cyclic distance 2 > index 1's raw distance 1)!
-    state.cache.setResidentAsset(state.cache.activeKey(id4), .{
-        .loaded_gpu = .{
-            .gpu_texture = undefined,
-            .upload_id = .none,
-            .w = 100,
-            .h = 100,
-            .size_bytes = 100,
-            .ingest = .{ .memory_size_bytes = 200 },
-        },
-    }, null);
+    const comp4 = try test_gpu.createGpuComponent(
+        .{ .w = 100, .h = 100 },
+        200,
+    );
+    state.cache.setResidentAsset(
+        state.cache.activeKey(id4),
+        .{ .loaded_gpu = comp4 },
+        test_gpu.dev,
+    );
     state.cache.setInFlight(state.cache.activeKey(id4), .idle);
     const vis = state.viewer.navigation.getVisibleNeighbors();
     state.cache.enforceVramBudget(
-        null,
+        test_gpu.dev,
         &state.viewer.navigation,
         vis,
         null,
@@ -938,7 +914,7 @@ test "sysUpdateCache - respects ViewMode visibility filtering" {
     );
 }
 
-test "checkPairPromotion - does not spawn while slot is decoding or promoting" {
+test "checkPairPromotion - does not spawn while slot is decoding" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
@@ -966,8 +942,7 @@ test "checkPairPromotion - does not spawn while slot is decoding or promoting" {
     });
     const entry0 = state.cache.get(key0).?;
 
-    // 1. While !isIdle(), checkPairPromotion must not spawn a duplicate
-    // promotion worker.
+    // While !isIdle(), checkPairPromotion must not spawn a duplicate worker.
     checkPairPromotion(&state, key0, 1000);
     switch (entry0.inflight) {
         .decoding => |dec| try std.testing.expectEqual(
@@ -982,51 +957,16 @@ test "checkPairPromotion - does not spawn while slot is decoding or promoting" {
         @as(usize, 0),
         state.workers.active_decode_threads.load(.acquire),
     );
-
-    // 2. While already `.promoting_gpu` (even with `.idle` inflight, RAW
-    // metadata, downscaled preview, and zoom > 1.0), checkPairPromotion must
-    // still not spawn a duplicate promotion worker.
-    state.cache.releaseJob(ticket0.job_id);
-    entry0.inflight = .idle;
-    entry0.metadata.raw_metadata = RawMetadata.init(6000.0, 4000.0);
-    entry0.metadata.full_dims = .{ .w = 6000.0, .h = 4000.0 };
-    state.viewer.viewport.mode = .manual;
-    state.viewer.viewport.zoom_factor = .init(2.0);
-    const staged_surf =
-        sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
-    entry0.resident.asset = .{
-        .promoting_gpu = .{
-            .active = .{
-                .gpu_texture = undefined,
-                .upload_id = .none,
-                .w = 100.0,
-                .h = 100.0,
-                .size_bytes = 100,
-                .ingest = .{ .memory_size_bytes = 200 },
-            },
-            .staged = .{
-                .cpu = .{
-                    .surface = staged_surf,
-                    .w = 64.0,
-                    .h = 64.0,
-                    .size_bytes = 64 * 64 * 4,
-                },
-            },
-        },
-    };
-    checkPairPromotion(&state, key0, 1000);
-    try std.testing.expect(entry0.inflight.isIdle());
-    try std.testing.expectEqual(
-        @as(usize, 0),
-        state.workers.active_decode_threads.load(.acquire),
-    );
 }
 
-test "checkPairPromotion - preserves resident GPU during promotion" {
+test "checkPairPromotion - does not spawn while slot is promoting_gpu" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
+    state.gpu_state.attachDevice(test_gpu.dev);
     defer state.deinit();
 
     const dir_alloc = state.viewer.navigation.directory_arena.allocator();
@@ -1040,13 +980,76 @@ test "checkPairPromotion - preserves resident GPU during promotion" {
     state.viewer.navigation.current_index = 0;
     const id0 = state.viewer.navigation.getIdAt(0).?;
 
-    const key0 = try state.cache.appendSlot(
+    const key0 = blk: {
+        const active_gpu = try test_gpu.createGpuComponent(
+            .{ .w = 100.0, .h = 100.0 },
+            200,
+        );
+        errdefer test_gpu.dev.releaseTexture(active_gpu.gpu_texture);
+        const staged_surf =
+            sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
+            return error.SurfaceFailed;
+        errdefer staged_surf.destroy();
+        break :blk try state.cache.appendSlot(allocator, id0, .{
+            .metadata = .{
+                .raw_metadata = RawMetadata.init(6000.0, 4000.0),
+                .full_dims = .{ .w = 6000.0, .h = 4000.0 },
+            },
+            .resident = .{
+                .asset = .{
+                    .promoting_gpu = .{
+                        .active = active_gpu,
+                        .staged = .{
+                            .cpu = .{
+                                .surface = staged_surf,
+                                .w = 64.0,
+                                .h = 64.0,
+                                .size_bytes = 64 * 64 * 4,
+                            },
+                        },
+                    },
+                },
+            },
+        });
+    };
+
+    state.viewer.viewport.mode = .manual;
+    state.viewer.viewport.zoom_factor = .init(2.0);
+    checkPairPromotion(&state, key0, 1000);
+    try std.testing.expect(state.cache.get(key0).?.inflight.isIdle());
+    try std.testing.expectEqual(
+        @as(usize, 0),
+        state.workers.active_decode_threads.load(.acquire),
+    );
+}
+
+test "checkPairPromotion - preserves resident GPU during promotion" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
+    const allocator = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var state = try AppState.initHeadless(allocator, io);
+    state.gpu_state.attachDevice(test_gpu.dev);
+    defer state.deinit();
+
+    const dir_alloc = state.viewer.navigation.directory_arena.allocator();
+    const img_path = "testfiles/golden-screenshots/init.png";
+    const raw_p = try dir_alloc.dupe(u8, img_path);
+    const jpg_p = try dir_alloc.dupe(u8, img_path);
+    _ = try state.viewer.navigation.appendEntry(
+        allocator,
+        .{ .pair = .{ .raw_path = raw_p, .jpeg_path = jpg_p } },
+    );
+    state.viewer.navigation.current_index = 0;
+    const id0 = state.viewer.navigation.getIdAt(0).?;
+
+    const key0 = try test_gpu.appendLoadedSlot(
+        &state.cache,
         allocator,
         id0,
-        cache.CacheEntry.stubLoadedGpuForTest(
-            .{ .w = 1616.0, .h = 1080.0 },
-            .{ .w = 0.0, .h = 0.0 },
-        ),
+        .{ .w = 1616.0, .h = 1080.0 },
+        .{ .w = 0.0, .h = 0.0 },
     );
     if (state.cache.get(key0)) |entry| {
         entry.metadata.full_dims = .{ .w = 1616.0, .h = 1080.0 };
@@ -1184,19 +1187,30 @@ test "checkPairPromotion - Fit mode waits until cadence settles past 250ms" {
     state.viewer.navigation.current_index = 0;
     const id0 = state.viewer.navigation.getIdAt(0).?;
 
-    const key0 = try state.cache.appendSlot(
-        allocator,
-        id0,
-        cache.CacheEntry.stubLoadedGpuForTest(
-            .{ .w = 400.0, .h = 267.0 },
-            .{ .w = 0.0, .h = 0.0 },
-        ),
-    );
-    if (state.cache.get(key0)) |entry| {
-        entry.metadata.full_dims = .{ .w = 400.0, .h = 267.0 };
-        entry.metadata.raw_metadata =
-            RawMetadata.init(6000.0, 4000.0);
-    }
+    const key0 = blk: {
+        const surf0 =
+            sdl.Surface.create(400, 267, sdl.PixelFormat.rgba32) orelse
+            return error.SurfaceFailed;
+        errdefer surf0.destroy();
+        break :blk try state.cache.appendSlot(allocator, id0, .{
+            .resident = .{
+                .asset = .{
+                    .loaded_cpu = .{
+                        .cpu = .{
+                            .surface = surf0,
+                            .w = 400.0,
+                            .h = 267.0,
+                            .size_bytes = 400 * 267 * 4,
+                        },
+                    },
+                },
+            },
+            .metadata = .{
+                .full_dims = .{ .w = 400.0, .h = 267.0 },
+                .raw_metadata = RawMetadata.init(6000.0, 4000.0),
+            },
+        });
+    };
     state.viewer.viewport.mode = .fit;
 
     // At elapsed == 250ms, Fit-mode promotion is still throttled
@@ -1404,11 +1418,14 @@ test "sysUpdateCache clears current_image_cache_hit on OOM" {
 }
 
 test "sysUpdateCache - debug_show_thumb reloads unloaded thumb asynchronously" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
+    state.gpu_state.attachDevice(test_gpu.dev);
     defer state.deinit();
-    state.gpu_state = .deferred;
 
     const fixture_path = "testfiles/images/000_0_1024x682.jpg";
     var real_jpg = try std.Io.Dir.openFile(
@@ -1468,11 +1485,14 @@ test "sysUpdateCache - debug_show_thumb reloads unloaded thumb asynchronously" {
     );
     state.viewer.navigation.current_index = 0;
 
-    var raw_stub = cache.CacheEntry.stubLoadedGpuForTest(
+    const key_raw = try test_gpu.appendLoadedSlot(
+        &state.cache,
+        allocator,
+        id_raw,
         .{ .w = 6000.0, .h = 4000.0 },
         .{ .w = 0.0, .h = 0.0 },
     );
-    raw_stub.resident.thumbnail = .{
+    state.cache.get(key_raw).?.resident.thumbnail = .{
         .unloaded = .{
             .w = 1024.0,
             .h = 682.0,
@@ -1480,19 +1500,13 @@ test "sysUpdateCache - debug_show_thumb reloads unloaded thumb asynchronously" {
             .dct_snapped = false,
         },
     };
-    const key_raw = try state.cache.appendSlot(allocator, id_raw, raw_stub);
-    const key_png = try state.cache.appendSlot(
+    const key_png = try test_gpu.appendLoadedSlot(
+        &state.cache,
         allocator,
         id_png,
-        cache.CacheEntry.stubLoadedGpuForTest(
-            .{ .w = 800.0, .h = 600.0 },
-            .{ .w = 0.0, .h = 0.0 },
-        ),
+        .{ .w = 800.0, .h = 600.0 },
+        .{ .w = 0.0, .h = 0.0 },
     );
-    defer {
-        if (state.cache.get(key_raw)) |e| e.resident.asset = .none;
-        if (state.cache.get(key_png)) |e| e.resident.asset = .none;
-    }
 
     // 1. Enabling debug_show_thumb on RAW with .unloaded thumb spawns worker
     // and stages CPU thumbnail while keeping full asset .loaded_gpu and .idle

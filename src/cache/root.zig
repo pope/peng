@@ -1,3 +1,4 @@
+const builtin = @import("builtin");
 const geom = @import("geom");
 const probe = @import("probe");
 const sdl = @import("sdl");
@@ -12,7 +13,6 @@ const MediaId = vfs.MediaId;
 const Orientation = probe.Orientation;
 const PairStreamTarget = vfs.PairStreamTarget;
 const PhysicalDims = geom.PhysicalDims;
-const PositiveDimsU32 = geom.PositiveDimsU32;
 const RawMetadata = probe.RawMetadata;
 const TextureUploadId = state_pkg.TextureUploadId;
 const ThumbnailInfo = state_pkg.ThumbnailInfo;
@@ -416,53 +416,6 @@ pub const CacheEntry = struct {
     metadata: CacheMetadata = .{},
     resident: CacheResident = .{},
     inflight: InFlightState = .idle,
-
-    /// Constructs a synthetic GPU-resident `CacheEntry` for unit testing
-    /// layout and viewport logic without initializing a real GPU device.
-    pub fn stubLoadedGpuForTest(
-        full_dims: PhysicalDims,
-        thumb_dims: PhysicalDims,
-    ) CacheEntry {
-        const dummy_tex: sdl.gpu.Texture = .{ .ptr = @ptrFromInt(0x1000) };
-        const pos: PositiveDimsU32 = full_dims.toPositiveU32() orelse
-            .{ .w = 1, .h = 1 };
-        const thumb: ThumbnailState = if (thumb_dims.w > 0.0 and
-            thumb_dims.h > 0.0)
-            .{
-                .loaded = .{
-                    .texture = dummy_tex,
-                    .upload_id = .none,
-                    .info = .{
-                        .w = thumb_dims.w,
-                        .h = thumb_dims.h,
-                        .dct_snapped = false,
-                    },
-                },
-            }
-        else
-            .none;
-        return .{
-            .resident = .{
-                .asset = .{
-                    .loaded_gpu = .{
-                        .gpu_texture = dummy_tex,
-                        .upload_id = .none,
-                        .w = full_dims.w,
-                        .h = full_dims.h,
-                        .size_bytes = 1000,
-                        .ingest = .{
-                            .memory_size_bytes = @as(usize, pos.w) *
-                                @as(usize, pos.h) * 4,
-                        },
-                    },
-                },
-                .thumbnail = thumb,
-            },
-            .metadata = .{
-                .full_dims = full_dims,
-            },
-        };
-    }
 
     /// Returns the pixel width of the currently loaded surface or texture,
     /// or null if not loaded.
@@ -1325,10 +1278,134 @@ pub fn convertAndScaleSurface(
     };
 }
 
-test "enforceVramBudget - eviction, circular distance, neighbor protection" {
+const TestGpu = struct {
+    dev: sdl.gpu.Device,
+
+    fn isHeadlessDriverSpec(driver_list: []const u8) bool {
+        if (driver_list.len == 0) return false;
+        var it = std.mem.splitScalar(u8, driver_list, ',');
+        while (it.next()) |driver| {
+            if (!std.mem.eql(u8, driver, "offscreen") and
+                !std.mem.eql(u8, driver, "dummy"))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    fn init() !TestGpu {
+        const overrode_driver = if (builtin.os.tag != .macos and
+            builtin.os.tag != .windows)
+        blk: {
+            if (sdl.hint.get("SDL_VIDEO_DRIVER")) |cur| {
+                if (isHeadlessDriverSpec(cur)) break :blk false;
+            }
+            break :blk sdl.hint.setWithPriority(
+                "SDL_VIDEO_DRIVER",
+                "offscreen",
+                .override,
+            );
+        } else false;
+        errdefer if (overrode_driver) {
+            _ = sdl.hint.reset("SDL_VIDEO_DRIVER");
+        };
+
+        if (!sdl.init(sdl.init_flags.video | sdl.init_flags.events)) {
+            return error.SkipZigTest;
+        }
+        errdefer sdl.quit();
+
+        const dev = sdl.gpu.Device.create(
+            sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
+            false,
+        ) orelse return error.SkipZigTest;
+        return .{ .dev = dev };
+    }
+
+    fn deinit(self: TestGpu) void {
+        self.dev.destroy();
+        sdl.quit();
+    }
+
+    fn createTexture(self: TestGpu) !sdl.gpu.Texture {
+        return self.dev.createTexture(&.{
+            .width = 1,
+            .height = 1,
+        }) orelse error.TextureCreationFailed;
+    }
+
+    fn createLoadedEntry(
+        self: TestGpu,
+        full_dims: PhysicalDims,
+        thumb_dims: PhysicalDims,
+        memory_size_bytes: usize,
+    ) !CacheEntry {
+        const primary_tex = try self.createTexture();
+        errdefer self.dev.releaseTexture(primary_tex);
+
+        const thumb: ThumbnailState = if (thumb_dims.w > 0.0 and
+            thumb_dims.h > 0.0)
+            .{
+                .loaded = .{
+                    .texture = try self.createTexture(),
+                    .upload_id = .none,
+                    .info = .{
+                        .w = thumb_dims.w,
+                        .h = thumb_dims.h,
+                        .dct_snapped = false,
+                    },
+                },
+            }
+        else
+            .none;
+
+        return .{
+            .resident = .{
+                .asset = .{
+                    .loaded_gpu = .{
+                        .gpu_texture = primary_tex,
+                        .upload_id = .none,
+                        .w = full_dims.w,
+                        .h = full_dims.h,
+                        .size_bytes = memory_size_bytes,
+                        .ingest = .{ .memory_size_bytes = memory_size_bytes },
+                    },
+                },
+                .thumbnail = thumb,
+            },
+            .metadata = .{
+                .full_dims = full_dims,
+            },
+        };
+    }
+
+    fn appendLoadedSlot(
+        self: TestGpu,
+        cache: *ImageCache,
+        allocator: std.mem.Allocator,
+        id: MediaId,
+        full_dims: PhysicalDims,
+        thumb_dims: PhysicalDims,
+        memory_size_bytes: usize,
+    ) !ImageCacheKey {
+        var entry = try self.createLoadedEntry(
+            full_dims,
+            thumb_dims,
+            memory_size_bytes,
+        );
+        errdefer entry.deinit(self.dev);
+        return cache.appendSlot(allocator, id, entry);
+    }
+};
+
+test "ImageCache.enforceVramBudget evicts distant slots first" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
     const allocator = std.testing.allocator;
     var cache = ImageCache{};
-    defer cache.deinit(allocator, null);
+    defer cache.deinit(allocator, test_gpu.dev);
 
     const MockNav = struct {
         pub fn posOfId(_: @This(), id: MediaId) ?usize {
@@ -1341,60 +1418,28 @@ test "enforceVramBudget - eviction, circular distance, neighbor protection" {
     };
     const mock_nav = MockNav{};
 
-    const makeGpuEntry = struct {
-        fn create(size: usize) CacheEntry {
-            return .{
-                .resident = .{
-                    .asset = .{
-                        .loaded_gpu = .{
-                            .gpu_texture = undefined,
-                            .upload_id = .none,
-                            .w = 100,
-                            .h = 100,
-                            .size_bytes = size,
-                            .ingest = .{ .memory_size_bytes = size },
-                        },
-                    },
-                },
-            };
-        }
-    }.create;
-
     const n10 = VisibleNeighbors.fromRawIndex(0, 10);
+    const dims: PhysicalDims = .{ .w = 100.0, .h = 100.0 };
+    const zero_dims: PhysicalDims = .{ .w = 0.0, .h = 0.0 };
 
     // total_items = 10, current = 0
     // Slots: 0 (dist 0), 1 (dist 1), 2 (dist 2), 5 (dist 5), 9 (dist 1 wrap)
-    _ = try cache.appendSlot(
-        allocator,
-        mock_nav.getIdAt(0).?,
-        makeGpuEntry(100),
-    );
-    _ = try cache.appendSlot(
-        allocator,
-        mock_nav.getIdAt(1).?,
-        makeGpuEntry(100),
-    );
-    _ = try cache.appendSlot(
-        allocator,
-        mock_nav.getIdAt(2).?,
-        makeGpuEntry(100),
-    );
-    _ = try cache.appendSlot(
-        allocator,
-        mock_nav.getIdAt(5).?,
-        makeGpuEntry(100),
-    );
-    _ = try cache.appendSlot(
-        allocator,
-        mock_nav.getIdAt(9).?,
-        makeGpuEntry(100),
-    );
+    for ([_]usize{ 0, 1, 2, 5, 9 }) |idx| {
+        _ = try test_gpu.appendLoadedSlot(
+            &cache,
+            allocator,
+            mock_nav.getIdAt(idx).?,
+            dims,
+            zero_dims,
+            100,
+        );
+    }
     // Total VRAM = 500 bytes
 
     try std.testing.expectEqual(@as(usize, 500), cache.getTotalVramBytes());
 
     // 1. Evict down to 400: slot 5 (dist 5) is distant (dist > 2)
-    cache.enforceVramBudget(null, mock_nav, n10, null, 10, 400);
+    cache.enforceVramBudget(test_gpu.dev, mock_nav, n10, null, 10, 400);
     try std.testing.expectEqual(@as(usize, 400), cache.getTotalVramBytes());
     try std.testing.expect(
         cache.getIndex(cache.activeKey(mock_nav.getIdAt(5).?)) == null,
@@ -1414,7 +1459,7 @@ test "enforceVramBudget - eviction, circular distance, neighbor protection" {
 
     // 2. Evict down to 300: Remaining are 0, 1, 2, 9 (dists: 0, 1, 2, 1).
     // Neighbor protection should evict dist 2 (slot 2) before dist 1.
-    cache.enforceVramBudget(null, mock_nav, n10, null, 10, 300);
+    cache.enforceVramBudget(test_gpu.dev, mock_nav, n10, null, 10, 300);
     try std.testing.expectEqual(@as(usize, 300), cache.getTotalVramBytes());
     try std.testing.expect(
         cache.getIndex(cache.activeKey(mock_nav.getIdAt(2).?)) == null,
@@ -1424,7 +1469,7 @@ test "enforceVramBudget - eviction, circular distance, neighbor protection" {
     );
 
     // 3. Evict down to 50: Current slot 0 (100 bytes) should NEVER be evicted
-    cache.enforceVramBudget(null, mock_nav, n10, null, 10, 50);
+    cache.enforceVramBudget(test_gpu.dev, mock_nav, n10, null, 10, 50);
     try std.testing.expectEqual(@as(usize, 100), cache.getTotalVramBytes());
     try std.testing.expect(
         cache.getIndex(cache.activeKey(mock_nav.getIdAt(0).?)) != null,
@@ -1438,13 +1483,16 @@ test "enforceVramBudget - eviction, circular distance, neighbor protection" {
 
     // 4. Test robustness against linear_dist > total_items
     const n5 = VisibleNeighbors.fromRawIndex(0, 5);
-    _ = try cache.appendSlot(
+    _ = try test_gpu.appendLoadedSlot(
+        &cache,
         allocator,
         mock_nav.getIdAt(99).?,
-        makeGpuEntry(100),
+        dims,
+        zero_dims,
+        100,
     );
     try std.testing.expectEqual(@as(usize, 200), cache.getTotalVramBytes());
-    cache.enforceVramBudget(null, mock_nav, n5, null, 5, 100);
+    cache.enforceVramBudget(test_gpu.dev, mock_nav, n5, null, 5, 100);
     try std.testing.expectEqual(@as(usize, 100), cache.getTotalVramBytes());
     try std.testing.expect(
         cache.getIndex(cache.activeKey(mock_nav.getIdAt(99).?)) == null,
@@ -1455,18 +1503,24 @@ test "enforceVramBudget - eviction, circular distance, neighbor protection" {
 
     // 5. Slideshow protected_prev_index guard: both current (slot 0) and
     // protected prev (slot 3) must be retained
-    _ = try cache.appendSlot(
+    _ = try test_gpu.appendLoadedSlot(
+        &cache,
         allocator,
         mock_nav.getIdAt(3).?,
-        makeGpuEntry(100),
+        dims,
+        zero_dims,
+        100,
     );
-    _ = try cache.appendSlot(
+    _ = try test_gpu.appendLoadedSlot(
+        &cache,
         allocator,
         mock_nav.getIdAt(4).?,
-        makeGpuEntry(100),
+        dims,
+        zero_dims,
+        100,
     );
     try std.testing.expectEqual(@as(usize, 300), cache.getTotalVramBytes());
-    cache.enforceVramBudget(null, mock_nav, n10, 3, 10, 50);
+    cache.enforceVramBudget(test_gpu.dev, mock_nav, n10, 3, 10, 50);
     try std.testing.expectEqual(@as(usize, 200), cache.getTotalVramBytes());
     try std.testing.expect(
         cache.getIndex(cache.activeKey(mock_nav.getIdAt(0).?)) != null,
@@ -1480,9 +1534,12 @@ test "enforceVramBudget - eviction, circular distance, neighbor protection" {
 }
 
 test "hasUnreadyPrefetchSlots" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
     const allocator = std.testing.allocator;
     var cache = ImageCache{};
-    defer cache.deinit(allocator, null);
+    defer cache.deinit(allocator, test_gpu.dev);
 
     const MockNav = struct {
         pub fn posOfId(_: @This(), id: MediaId) ?usize {
@@ -1501,27 +1558,15 @@ test "hasUnreadyPrefetchSlots" {
     // Empty cache -> unready
     try std.testing.expect(cache.hasUnreadyPrefetchSlots(mock_nav, n5, true));
 
-    const makeGpuEntry = CacheEntry{
-        .resident = .{
-            .asset = .{
-                .loaded_gpu = .{
-                    .gpu_texture = undefined,
-                    .upload_id = .none,
-                    .w = 100,
-                    .h = 100,
-                    .size_bytes = 100,
-                    .ingest = .{ .memory_size_bytes = 100 },
-                },
-            },
-        },
-    };
-
     // Add 0, 1, 2, 3, 4 as loaded_gpu
     for (0..5) |idx| {
-        _ = try cache.appendSlot(
+        _ = try test_gpu.appendLoadedSlot(
+            &cache,
             allocator,
             mock_nav.getIdAt(idx).?,
-            makeGpuEntry,
+            .{ .w = 100.0, .h = 100.0 },
+            .{ .w = 0.0, .h = 0.0 },
+            100,
         );
     }
     try std.testing.expect(!cache.hasUnreadyPrefetchSlots(mock_nav, n5, true));
@@ -1537,10 +1582,10 @@ test "hasUnreadyPrefetchSlots" {
     try std.testing.expect(cache.hasUnreadyPrefetchSlots(mock_nav, n5, true));
 
     // One slot is loaded_cpu: unready if has_gpu=true, ready if has_gpu=false
-    const surf = sdl.Surface.create(1, 1, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
     cache.setInFlight(cache.activeKey(mock_nav.getIdAt(2).?), .idle);
     try std.testing.expectEqual(@as(u16, 0), cache.job_alloc_mask);
+    const surf = sdl.Surface.create(1, 1, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     cache.setResidentAsset(cache.activeKey(mock_nav.getIdAt(2).?), .{
         .loaded_cpu = .{
             .cpu = .{
@@ -1550,16 +1595,14 @@ test "hasUnreadyPrefetchSlots" {
                 .size_bytes = 100,
             },
         },
-    }, null);
+    }, test_gpu.dev);
     try std.testing.expect(cache.hasUnreadyPrefetchSlots(mock_nav, n5, true));
     try std.testing.expect(!cache.hasUnreadyPrefetchSlots(mock_nav, n5, false));
 
-    // Reset status to .failed to prevent calling SDL_DestroySurface on
-    // undefined mock surface during defer deinit
     cache.setResidentAsset(
         cache.activeKey(mock_nav.getIdAt(2).?),
         .failed,
-        null,
+        test_gpu.dev,
     );
 }
 
@@ -1888,11 +1931,7 @@ test "CacheEntry - getAuthoritativeDims priority resolution" {
 
     // 1. Thumbnail dimensions
     entry.resident.thumbnail = .{
-        .loaded = .{
-            .texture = undefined,
-            .upload_id = .none,
-            .info = .{ .w = 160.0, .h = 120.0 },
-        },
+        .unloaded = .{ .w = 160.0, .h = 120.0 },
     };
     try std.testing.expectEqual(
         PhysicalDims{ .w = 160.0, .h = 120.0 },
@@ -1900,10 +1939,13 @@ test "CacheEntry - getAuthoritativeDims priority resolution" {
     );
 
     // 2. Resident asset takes priority over thumbnail
+    const surf = sdl.Surface.create(1, 1, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
+    defer surf.destroy();
     entry.resident.asset = .{
         .loaded_cpu = .{
             .cpu = .{
-                .surface = undefined,
+                .surface = surf,
                 .w = 1920.0,
                 .h = 1080.0,
                 .size_bytes = 1000,
@@ -1930,22 +1972,15 @@ test "CacheEntry - getAuthoritativeDims priority resolution" {
     );
 }
 
-test "CacheResident - deinit cleans up both thumbnail and primary textures" {
-    // 1. Populated thumbnail and loaded_gpu asset
-    var resident = CacheEntry.stubLoadedGpuForTest(
-        .{ .w = 1920.0, .h = 1080.0 },
-        .{ .w = 160.0, .h = 120.0 },
-    ).resident;
-    // Safe deinit on null gpu device resets both layers to .none
-    resident.deinit(null);
-    try std.testing.expectEqual(ThumbnailState.none, resident.thumbnail);
-    try std.testing.expectEqual(ResidentAsset.none, resident.asset);
-
-    // 2. Populated loaded_cpu asset destroys underlying surface on deinit
+test "CacheResident - deinit destroys loaded_cpu and staged_cpu surfaces" {
     const surf = sdl.Surface.create(1, 1, sdl.PixelFormat.rgba32) orelse
         return error.SurfaceFailed;
+    const thumb_surf = sdl.Surface.create(1, 1, sdl.PixelFormat.rgba32) orelse {
+        surf.destroy();
+        return error.SurfaceFailed;
+    };
     var cpu_resident = CacheResident{
-        .thumbnail = .none,
+        .thumbnail = .{ .staged_cpu = .{ .surface = thumb_surf } },
         .asset = .{
             .loaded_cpu = .{
                 .cpu = .{
@@ -1962,10 +1997,27 @@ test "CacheResident - deinit cleans up both thumbnail and primary textures" {
     try std.testing.expectEqual(ResidentAsset.none, cpu_resident.asset);
 }
 
+test "CacheResident - deinit releases both thumbnail and primary GPU textures" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
+    var resident = (try test_gpu.createLoadedEntry(
+        .{ .w = 1920.0, .h = 1080.0 },
+        .{ .w = 160.0, .h = 120.0 },
+        1920 * 1080 * 4,
+    )).resident;
+    resident.deinit(test_gpu.dev);
+    try std.testing.expectEqual(ThumbnailState.none, resident.thumbnail);
+    try std.testing.expectEqual(ResidentAsset.none, resident.asset);
+}
+
 test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
     const allocator = std.testing.allocator;
     var cache = ImageCache{};
-    defer cache.deinit(allocator, null);
+    defer cache.deinit(allocator, test_gpu.dev);
 
     const MockNav = struct {
         pub fn posOfId(_: @This(), id: MediaId) ?usize {
@@ -1980,20 +2032,23 @@ test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
     const n1 = VisibleNeighbors.fromRawIndex(0, 1);
 
     const id0 = MediaId.fromU32(1);
-    const stub = CacheEntry.stubLoadedGpuForTest(
+    const key0 = try test_gpu.appendLoadedSlot(
+        &cache,
+        allocator,
+        id0,
         .{ .w = 100.0, .h = 100.0 },
         .{ .w = 0.0, .h = 0.0 },
+        100 * 100 * 4,
     );
-    const active_gpu = stub.resident.asset.activeGpu() orelse
+    const active_gpu = cache.get(key0).?.resident.asset.activeGpu() orelse
         return error.TestUnexpectedResult;
-    const key0 = try cache.appendSlot(allocator, id0, stub);
     try std.testing.expect(!cache.hasPendingCpuUploads(true));
     try std.testing.expect(!cache.hasUnreadyPrefetchSlots(mock_nav, n1, true));
 
     // Staged .promoting_gpu marks cache as having pending GPU uploads
     const upload_surf = sdl.Surface.create(8, 8, sdl.PixelFormat.rgba32) orelse
         return error.SurfaceFailed;
-    cache.setResidentAsset(key0, .{
+    cache.get(key0).?.resident.asset = .{
         .promoting_gpu = .{
             .active = active_gpu,
             .staged = .{
@@ -2005,13 +2060,23 @@ test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
                 },
             },
         },
-    }, null);
+    };
     try std.testing.expect(cache.hasPendingCpuUploads(true));
     try std.testing.expect(!cache.hasPendingCpuUploads(false));
     try std.testing.expect(cache.hasUnreadyPrefetchSlots(mock_nav, n1, true));
 
-    // Staged .staged_cpu thumbnail also marks cache as having pending uploads
-    cache.setResidentAsset(key0, .{ .loaded_gpu = active_gpu }, null);
+    // Replacing .promoting_gpu with a fresh .loaded_gpu releases both the old
+    // texture and staged CPU surface; staging a thumbnail re-marks pending.
+    const next_tex = try test_gpu.createTexture();
+    const next_gpu = GpuTextureComponent{
+        .gpu_texture = next_tex,
+        .upload_id = .none,
+        .w = 100.0,
+        .h = 100.0,
+        .size_bytes = 100 * 100 * 4,
+        .ingest = .{ .memory_size_bytes = 100 * 100 * 4 },
+    };
+    cache.setResidentAsset(key0, .{ .loaded_gpu = next_gpu }, test_gpu.dev);
     const thumb_surf = sdl.Surface.create(4, 4, sdl.PixelFormat.rgba32) orelse
         return error.SurfaceFailed;
     cache.get(key0).?.resident.thumbnail = .{
@@ -2023,12 +2088,12 @@ test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
     try std.testing.expect(cache.hasPendingCpuUploads(true));
     try std.testing.expect(cache.hasUnreadyPrefetchSlots(mock_nav, n1, true));
 
-    // Re-staging .promoting_gpu and clearing cache destroys staged surfaces
+    // Re-staging .promoting_gpu and clearing cache releases texture + surfaces
     const promo_surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
         return error.SurfaceFailed;
-    cache.setResidentAsset(key0, .{
+    cache.get(key0).?.resident.asset = .{
         .promoting_gpu = .{
-            .active = active_gpu,
+            .active = next_gpu,
             .staged = .{
                 .cpu = .{
                     .surface = promo_surf,
@@ -2038,19 +2103,23 @@ test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
                 },
             },
         },
-    }, null);
-    cache.clear(null);
+    };
+    cache.clear(test_gpu.dev);
     try std.testing.expect(!cache.hasPendingCpuUploads(true));
 
     // Failed slot with stranded staged_cpu must not report pending/unready
-    const fail_thumb = sdl.Surface.create(4, 4, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
-    _ = try cache.appendSlot(allocator, id0, .{
-        .resident = .{
-            .asset = .failed,
-            .thumbnail = .{ .staged_cpu = .{ .surface = fail_thumb } },
-        },
-    });
+    {
+        const fail_thumb =
+            sdl.Surface.create(4, 4, sdl.PixelFormat.rgba32) orelse
+            return error.SurfaceFailed;
+        errdefer fail_thumb.destroy();
+        _ = try cache.appendSlot(allocator, id0, .{
+            .resident = .{
+                .asset = .failed,
+                .thumbnail = .{ .staged_cpu = .{ .surface = fail_thumb } },
+            },
+        });
+    }
     try std.testing.expect(!cache.hasPendingCpuUploads(true));
     try std.testing.expect(!cache.hasUnreadyPrefetchSlots(mock_nav, n1, true));
 }
@@ -2158,7 +2227,7 @@ test "CacheEntry.computeThumbnailUvRect handles pre-oriented cached thumbs" {
     try std.testing.expectEqual(@as(f32, 1.0), uv_no_full.v_max);
 }
 
-test "ResidentAsset accessors across all variants" {
+test "ResidentAsset accessors for none, failed, and loaded_cpu" {
     const none_asset: ResidentAsset = .none;
     try std.testing.expectEqual(
         ResidentAsset.DisplayView.none,
@@ -2208,18 +2277,25 @@ test "ResidentAsset accessors across all variants" {
         @as(?DecodeTelemetry, cpu_decode),
         cpu_asset.decodeTelemetry(),
     );
+}
+
+test "ResidentAsset accessors for loaded_gpu and promoting_gpu" {
+    const test_gpu = try TestGpu.init();
+    defer test_gpu.deinit();
+
+    const tex = try test_gpu.createTexture();
+    defer test_gpu.dev.releaseTexture(tex);
+
+    const surf = sdl.Surface.create(2, 2, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
+    defer surf.destroy();
 
     const gpu_decode: DecodeTelemetry = .{
         .read_time_ms = 3.0,
         .decode_time_ms = 4.0,
     };
-    const stub_gpu = CacheEntry.stubLoadedGpuForTest(
-        .{ .w = 100.0, .h = 50.0 },
-        .{ .w = 0.0, .h = 0.0 },
-    ).resident.asset.activeGpu() orelse return error.TestUnexpectedResult;
-    const stub_tex = stub_gpu.gpu_texture;
     const gpu_comp = GpuTextureComponent{
-        .gpu_texture = stub_tex,
+        .gpu_texture = tex,
         .upload_id = .none,
         .w = 100.0,
         .h = 50.0,
@@ -2229,15 +2305,12 @@ test "ResidentAsset accessors across all variants" {
     };
     const gpu_asset: ResidentAsset = .{ .loaded_gpu = gpu_comp };
     switch (gpu_asset.displayView()) {
-        .gpu => |g| try std.testing.expectEqual(
-            stub_tex.ptr,
-            g.gpu_texture.ptr,
-        ),
+        .gpu => |g| try std.testing.expectEqual(tex.ptr, g.gpu_texture.ptr),
         .none, .cpu, .failed => return error.TestUnexpectedResult,
     }
     const active_from_gpu = gpu_asset.activeGpu() orelse
         return error.TestUnexpectedResult;
-    try std.testing.expectEqual(stub_tex.ptr, active_from_gpu.gpu_texture.ptr);
+    try std.testing.expectEqual(tex.ptr, active_from_gpu.gpu_texture.ptr);
     try std.testing.expectEqual(@as(?u64, 5678), gpu_asset.diskSizeBytes());
     try std.testing.expectEqual(
         @as(?DecodeTelemetry, gpu_decode),
@@ -2264,10 +2337,7 @@ test "ResidentAsset accessors across all variants" {
     }
     const active_from_promo = promo_asset.activeGpu() orelse
         return error.TestUnexpectedResult;
-    try std.testing.expectEqual(
-        stub_tex.ptr,
-        active_from_promo.gpu_texture.ptr,
-    );
+    try std.testing.expectEqual(tex.ptr, active_from_promo.gpu_texture.ptr);
     try std.testing.expectEqual(@as(?u64, 5678), promo_asset.diskSizeBytes());
     try std.testing.expectEqual(
         @as(?DecodeTelemetry, gpu_decode),
@@ -2276,12 +2346,16 @@ test "ResidentAsset accessors across all variants" {
 }
 
 test "CacheEntry.isThumbnailOnlyLoading distinguishes placeholder vs full" {
+    const surf = sdl.Surface.create(1, 1, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
+    defer surf.destroy();
+
     const full_entry = CacheEntry{
         .resident = .{
             .asset = .{
                 .loaded_cpu = .{
                     .cpu = .{
-                        .surface = .{ .ptr = undefined },
+                        .surface = surf,
                         .w = 1200,
                         .h = 900,
                         .size_bytes = 1000,

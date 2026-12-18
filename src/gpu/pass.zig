@@ -1525,61 +1525,50 @@ test "shouldCycleFrameBuffer cycles reused buffers on first frame write" {
 }
 
 test "findBlurSplit pairs initialized resources with blurred_surface index" {
-    const dummy_tex: sdl.gpu.Texture = .{ .ptr = @ptrFromInt(0x1000) };
+    graphics.initSdlCore(true) catch return error.SkipZigTest;
+    defer graphics.quitSdlCore();
+
+    const dev = graphics.createGpuDevice(false) catch return error.SkipZigTest;
+    defer dev.destroy();
+
+    const tex = dev.createTexture(&.{ .width = 1, .height = 1 }) orelse
+        return error.TextureCreationFailed;
+    defer dev.releaseTexture(tex);
+
     const batches = [_]BatchItem{
         .{
             .vertex_start = 0,
             .vertex_count = 6,
-            .texture = dummy_tex,
+            .texture = tex,
             .material = .ui_element,
             .scissor = null,
         },
         .{
             .vertex_start = 6,
             .vertex_count = 6,
-            .texture = dummy_tex,
+            .texture = tex,
             .material = .blurred_surface,
             .scissor = null,
         },
         .{
             .vertex_start = 12,
             .vertex_count = 6,
-            .texture = dummy_tex,
+            .texture = tex,
             .material = .ui_element,
             .scissor = null,
         },
     };
 
-    var blur_uninit: BlurResources = .uninitialized;
+    var blur_res: BlurResources = .uninitialized;
+    defer blur_res.deinit(dev);
     var blur_failed: BlurResources = .failed;
-    var blur_pipes: BlurResources = .{
-        .pipelines_ready = .{
-            .down = .{ .ptr = @ptrFromInt(0x2001) },
-            .up = .{ .ptr = @ptrFromInt(0x2002) },
-        },
-    };
-    try std.testing.expect(findBlurSplit(&batches, &blur_uninit) == null);
+
+    try std.testing.expect(findBlurSplit(&batches, &blur_res) == null);
     try std.testing.expect(findBlurSplit(&batches, &blur_failed) == null);
-    try std.testing.expect(findBlurSplit(&batches, &blur_pipes) == null);
 
-    const init_res = BlurResources.Initialized{
-        .pipelines = .{
-            .down = .{ .ptr = @ptrFromInt(0x2001) },
-            .up = .{ .ptr = @ptrFromInt(0x2002) },
-        },
-        .textures = .{
-            .scene = .{ .ptr = @ptrFromInt(0x2003) },
-            .blur_down = .{ .ptr = @ptrFromInt(0x2004) },
-            .blur = .{ .ptr = @ptrFromInt(0x2005) },
-            .target_dims = .{ .w = 800, .h = 600 },
-            .target_format = .rgba8_unorm,
-            .half_dims = .{ .w = 400, .h = 300 },
-            .down_dims = .{ .w = 200, .h = 150 },
-        },
-    };
-    var blur_res: BlurResources = .{ .initialized = init_res };
-
-    const split = findBlurSplit(&batches, &blur_res).?;
+    blur_res.ensure(dev, .{ .w = 800, .h = 600 }, .rgba8_unorm);
+    const split = findBlurSplit(&batches, &blur_res) orelse
+        return error.TestExpectedBlurSplit;
     try std.testing.expectEqual(@as(usize, 1), split.split_idx);
     try std.testing.expectEqual(
         @as(u32, 800),
@@ -1588,6 +1577,10 @@ test "findBlurSplit pairs initialized resources with blurred_surface index" {
 
     // No blurred_surface in batch slice returns null even when initialized
     try std.testing.expect(findBlurSplit(batches[0..1], &blur_res) == null);
+
+    // Pipelines-ready (textures released) must return null
+    try std.testing.expect(blur_res.releaseTextures(dev));
+    try std.testing.expect(findBlurSplit(&batches, &blur_res) == null);
 }
 
 test "buildPassTimings subtracts swapchain wait saturating safely" {
@@ -1621,29 +1614,25 @@ test "buildPassTimings subtracts swapchain wait saturating safely" {
 }
 
 test "findBlurSplit includes leading overlay_shadow in Pass 4b" {
-    const dummy_tex = sdl.gpu.Texture{ .ptr = @ptrFromInt(0x1000) };
-    const init_res = BlurResources.Initialized{
-        .pipelines = .{
-            .down = .{ .ptr = @ptrFromInt(0x2001) },
-            .up = .{ .ptr = @ptrFromInt(0x2002) },
-        },
-        .textures = .{
-            .scene = .{ .ptr = @ptrFromInt(0x2003) },
-            .blur_down = .{ .ptr = @ptrFromInt(0x2004) },
-            .blur = .{ .ptr = @ptrFromInt(0x2005) },
-            .target_dims = .{ .w = 800, .h = 600 },
-            .target_format = .rgba8_unorm,
-            .half_dims = .{ .w = 400, .h = 300 },
-            .down_dims = .{ .w = 200, .h = 150 },
-        },
-    };
-    var blur_res: BlurResources = .{ .initialized = init_res };
+    graphics.initSdlCore(true) catch return error.SkipZigTest;
+    defer graphics.quitSdlCore();
+
+    const dev = graphics.createGpuDevice(false) catch return error.SkipZigTest;
+    defer dev.destroy();
+
+    const tex = dev.createTexture(&.{ .width = 1, .height = 1 }) orelse
+        return error.TextureCreationFailed;
+    defer dev.releaseTexture(tex);
+
+    var blur_res: BlurResources = .uninitialized;
+    defer blur_res.deinit(dev);
+    blur_res.ensure(dev, .{ .w = 800, .h = 600 }, .rgba8_unorm);
 
     const shadow_only = [_]BatchItem{
         .{
             .vertex_start = 0,
             .vertex_count = 1,
-            .texture = dummy_tex,
+            .texture = tex,
             .material = .overlay_shadow,
             .scissor = null,
         },
@@ -1657,26 +1646,27 @@ test "findBlurSplit includes leading overlay_shadow in Pass 4b" {
         .{
             .vertex_start = 0,
             .vertex_count = 6,
-            .texture = dummy_tex,
+            .texture = tex,
             .material = .image_viewer,
             .scissor = null,
         },
         .{
             .vertex_start = 0,
             .vertex_count = 1,
-            .texture = dummy_tex,
+            .texture = tex,
             .material = .overlay_shadow,
             .scissor = null,
         },
         .{
             .vertex_start = 1,
             .vertex_count = 1,
-            .texture = dummy_tex,
+            .texture = tex,
             .material = .blurred_surface,
             .scissor = null,
         },
     };
-    const split = findBlurSplit(&shadow_then_blur, &blur_res).?;
+    const split = findBlurSplit(&shadow_then_blur, &blur_res) orelse
+        return error.TestExpectedBlurSplit;
     try std.testing.expectEqual(@as(usize, 1), split.split_idx);
 }
 

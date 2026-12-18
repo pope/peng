@@ -1783,82 +1783,157 @@ pub fn initGpuResources(
 }
 
 test "BlurResources tagged union lifecycle and failure latching" {
+    initSdlCore(true) catch return error.SkipZigTest;
+    defer quitSdlCore();
+
+    const dev = createGpuDevice(false) catch return error.SkipZigTest;
+    defer dev.destroy();
+
     var blur: BlurResources = .uninitialized;
-    try std.testing.expect(blur == .uninitialized);
+    defer blur.deinit(dev);
+
+    switch (blur) {
+        .uninitialized => {},
+        .pipelines_ready, .initialized, .failed => {
+            return error.TestExpectedUninitialized;
+        },
+    }
     try std.testing.expect(blur.getBlurTexture() == null);
 
-    // Window dimensions of zero must short-circuit without attempting GPU
-    // calls or mutating state
-    const dummy_dev: sdl.gpu.Device = .{ .ptr = @ptrFromInt(0x1000) };
-    blur.ensure(dummy_dev, .{ .w = 0, .h = 0 }, .rgba8_unorm);
-    try std.testing.expect(blur == .uninitialized);
+    // Zero dimensions short-circuit without allocating pipelines or textures.
+    blur.ensure(dev, .{ .w = 0, .h = 0 }, .rgba8_unorm);
+    switch (blur) {
+        .uninitialized => {},
+        .pipelines_ready, .initialized, .failed => {
+            return error.TestExpectedUninitialized;
+        },
+    }
 
-    // Initialized state composes session-lifetime Pipelines and window-sized
-    // Textures
-    blur = .{
-        .initialized = .{
-            .pipelines = .{
-                .down = .{ .ptr = @ptrFromInt(0x2001) },
-                .up = .{ .ptr = @ptrFromInt(0x2002) },
-            },
-            .textures = .{
-                .scene = .{ .ptr = @ptrFromInt(0x2003) },
-                .blur_down = .{ .ptr = @ptrFromInt(0x2004) },
-                .blur = .{ .ptr = @ptrFromInt(0x2005) },
-                .target_dims = .{ .w = 800, .h = 600 },
-                .target_format = .rgba8_unorm,
-                .half_dims = .{ .w = 400, .h = 300 },
-                .down_dims = .{ .w = 200, .h = 150 },
-            },
+    // First valid ensure compiles pipelines and allocates offscreen textures.
+    blur.ensure(dev, .{ .w = 800, .h = 600 }, .rgba8_unorm);
+    const initial_init = switch (blur) {
+        .initialized => |init_res| init_res,
+        .uninitialized, .pipelines_ready, .failed => {
+            return error.TestExpectedInitialized;
         },
     };
-    try std.testing.expect(blur == .initialized);
     try std.testing.expect(
-        blur.initialized.textures.matches(
-            .{ .w = 800, .h = 600 },
-            .rgba8_unorm,
-        ),
+        initial_init.textures.matches(.{ .w = 800, .h = 600 }, .rgba8_unorm),
     );
     try std.testing.expect(
-        !blur.initialized.textures.matches(
-            .{ .w = 1024, .h = 768 },
-            .rgba8_unorm,
-        ),
+        !initial_init.textures.matches(.{ .w = 1024, .h = 768 }, .rgba8_unorm),
     );
     try std.testing.expectEqual(
-        @as(?sdl.gpu.Texture, .{ .ptr = @ptrFromInt(0x2005) }),
-        blur.getBlurTexture(),
+        PositiveDimsU32{ .w = 400, .h = 300 },
+        initial_init.textures.half_dims,
+    );
+    try std.testing.expectEqual(
+        PositiveDimsU32{ .w = 200, .h = 150 },
+        initial_init.textures.down_dims,
+    );
+    const initial_blur_tex = blur.getBlurTexture() orelse
+        return error.TestExpectedBlurTexture;
+    try std.testing.expectEqual(
+        initial_init.textures.blur.ptr,
+        initial_blur_tex.ptr,
     );
 
-    // Calling ensure with matching dimensions on initialized resources is a
-    // no-op
-    blur.ensure(dummy_dev, .{ .w = 800, .h = 600 }, .rgba8_unorm);
-    try std.testing.expect(blur == .initialized);
+    // Calling ensure with matching dimensions and format is a no-op.
+    blur.ensure(dev, .{ .w = 800, .h = 600 }, .rgba8_unorm);
+    const same_blur_tex = blur.getBlurTexture() orelse
+        return error.TestExpectedBlurTexture;
+    try std.testing.expectEqual(initial_blur_tex.ptr, same_blur_tex.ptr);
 
-    // Pipelines-ready state preserves warm pipelines while textures are absent
-    blur = .{
-        .pipelines_ready = .{
-            .down = .{ .ptr = @ptrFromInt(0x2001) },
-            .up = .{ .ptr = @ptrFromInt(0x2002) },
+    // Resizing reallocates textures while retaining compiled pipelines.
+    blur.ensure(dev, .{ .w = 1024, .h = 768 }, .rgba8_unorm);
+    const resized_init = switch (blur) {
+        .initialized => |init_res| init_res,
+        .uninitialized, .pipelines_ready, .failed => {
+            return error.TestExpectedInitialized;
         },
     };
-    try std.testing.expect(blur == .pipelines_ready);
-    try std.testing.expect(blur.getBlurTexture() == null);
-    try std.testing.expect(!blur.releaseTextures(dummy_dev));
+    try std.testing.expectEqual(
+        initial_init.pipelines.down.ptr,
+        resized_init.pipelines.down.ptr,
+    );
+    try std.testing.expectEqual(
+        initial_init.pipelines.up.ptr,
+        resized_init.pipelines.up.ptr,
+    );
+    try std.testing.expect(
+        resized_init.textures.matches(.{ .w = 1024, .h = 768 }, .rgba8_unorm),
+    );
+    try std.testing.expectEqual(
+        PositiveDimsU32{ .w = 512, .h = 384 },
+        resized_init.textures.half_dims,
+    );
+    try std.testing.expectEqual(
+        PositiveDimsU32{ .w = 256, .h = 192 },
+        resized_init.textures.down_dims,
+    );
 
-    // Transition to failed latches failure and denies texture access
+    // releaseTextures transitions .initialized -> .pipelines_ready and keeps
+    // warm pipelines alive; a second releaseTextures returns false.
+    try std.testing.expect(blur.releaseTextures(dev));
+    const warm_pipes = switch (blur) {
+        .pipelines_ready => |pipes| pipes,
+        .uninitialized, .initialized, .failed => {
+            return error.TestExpectedPipelinesReady;
+        },
+    };
+    try std.testing.expectEqual(
+        initial_init.pipelines.down.ptr,
+        warm_pipes.down.ptr,
+    );
+    try std.testing.expectEqual(
+        initial_init.pipelines.up.ptr,
+        warm_pipes.up.ptr,
+    );
+    try std.testing.expect(blur.getBlurTexture() == null);
+    try std.testing.expect(!blur.releaseTextures(dev));
+
+    // Re-ensuring from .pipelines_ready reuses the warm pipelines.
+    blur.ensure(dev, .{ .w = 640, .h = 480 }, .rgba8_unorm);
+    const reinit = switch (blur) {
+        .initialized => |init_res| init_res,
+        .uninitialized, .pipelines_ready, .failed => {
+            return error.TestExpectedInitialized;
+        },
+    };
+    try std.testing.expectEqual(warm_pipes.down.ptr, reinit.pipelines.down.ptr);
+    try std.testing.expectEqual(warm_pipes.up.ptr, reinit.pipelines.up.ptr);
+    try std.testing.expect(
+        reinit.textures.matches(.{ .w = 640, .h = 480 }, .rgba8_unorm),
+    );
+
+    // Explicit deinit releases textures and pipelines back to .uninitialized.
+    blur.deinit(dev);
+    switch (blur) {
+        .uninitialized => {},
+        .pipelines_ready, .initialized, .failed => {
+            return error.TestExpectedUninitialized;
+        },
+    }
+
+    // Transition to .failed latches failure and denies texture allocation.
     blur = .failed;
-    try std.testing.expect(blur == .failed);
     try std.testing.expect(blur.getBlurTexture() == null);
+    blur.ensure(dev, .{ .w = 800, .h = 600 }, .rgba8_unorm);
+    switch (blur) {
+        .failed => {},
+        .uninitialized, .pipelines_ready, .initialized => {
+            return error.TestExpectedFailed;
+        },
+    }
 
-    // Calls to ensure while failed must remain failed without mutating state
-    blur.ensure(dummy_dev, .{ .w = 800, .h = 600 }, .rgba8_unorm);
-    try std.testing.expect(blur == .failed);
-
-    // Deinit on failed resets state back to uninitialized without
-    // dereferencing dev
-    blur.deinit(dummy_dev);
-    try std.testing.expect(blur == .uninitialized);
+    // Deinit on .failed resets back to .uninitialized cleanly.
+    blur.deinit(dev);
+    switch (blur) {
+        .uninitialized => {},
+        .pipelines_ready, .initialized, .failed => {
+            return error.TestExpectedUninitialized;
+        },
+    }
 }
 
 test "StaticInitPayload packs fullscreen quad and 4-byte aligned white pixel" {
