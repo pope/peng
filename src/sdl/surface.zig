@@ -1,3 +1,4 @@
+const builtin = @import("builtin");
 const c_pkg = @import("c.zig");
 const resample = @import("resample.zig");
 const sdl_options = @import("sdl_options");
@@ -41,12 +42,140 @@ pub const DecodedSurface = struct {
     source_h: u32,
 };
 
+const linux_thp_threshold_bytes: usize = 4 * 1024 * 1024;
+const linux_huge_page_bytes: usize = 2 * 1024 * 1024;
+
 fn cleanupAlignedSurfacePixels(
     _: ?*anyopaque,
     value: ?*anyopaque,
 ) callconv(.c) void {
     if (value) |ptr| c.SDL_aligned_free(ptr);
 }
+
+fn cleanupMmapSurfacePixels(
+    userdata: ?*anyopaque,
+    value: ?*anyopaque,
+) callconv(.c) void {
+    if (comptime builtin.os.tag != .linux) return;
+    const ptr: [*]align(std.heap.page_size_min) u8 = @ptrCast(
+        @alignCast(value orelse return),
+    );
+    const len: usize = @intFromPtr(userdata orelse return);
+    std.posix.munmap(ptr[0..len]);
+}
+
+fn allocLinuxHugepageBuffer(
+    total_bytes: usize,
+) ?[]align(std.heap.page_size_min) u8 {
+    if (comptime builtin.os.tag != .linux) return null;
+    const page_size = std.heap.pageSize();
+    if (page_size == 0 or page_size > linux_huge_page_bytes) return null;
+
+    const padded = std.math.add(usize, total_bytes, page_size - 1) catch
+        return null;
+    const aligned_len = padded & ~(page_size - 1);
+    const over_len = std.math.add(
+        usize,
+        aligned_len,
+        linux_huge_page_bytes,
+    ) catch return null;
+
+    const raw = std.posix.mmap(
+        null,
+        over_len,
+        .{ .READ = true, .WRITE = true },
+        .{ .TYPE = .PRIVATE, .ANONYMOUS = true },
+        -1,
+        0,
+    ) catch return null;
+
+    const base_addr = @intFromPtr(raw.ptr);
+    const aligned_addr = std.mem.alignForward(
+        usize,
+        base_addr,
+        linux_huge_page_bytes,
+    );
+    const prefix = aligned_addr - base_addr;
+    if (prefix > 0) {
+        std.posix.munmap(raw[0..prefix]);
+    }
+    const suffix_start = prefix + aligned_len;
+    if (suffix_start < over_len) {
+        const suffix_ptr: [*]align(std.heap.page_size_min) u8 = @ptrCast(
+            @alignCast(raw.ptr + suffix_start),
+        );
+        std.posix.munmap(suffix_ptr[0 .. over_len - suffix_start]);
+    }
+
+    const aligned_ptr: [*]align(std.heap.page_size_min) u8 = @ptrCast(
+        @alignCast(raw.ptr + prefix),
+    );
+    std.posix.madvise(
+        aligned_ptr,
+        aligned_len,
+        std.posix.MADV.HUGEPAGE,
+    ) catch |err| {
+        std.log.debug("madvise(MADV_HUGEPAGE) skipped: {}", .{err});
+    };
+    return aligned_ptr[0..aligned_len];
+}
+
+const OwnedPixelBuffer = union(enum) {
+    aligned: *anyopaque,
+    mmap: []align(std.heap.page_size_min) u8,
+
+    fn alloc(total_bytes: usize) ?OwnedPixelBuffer {
+        if (comptime builtin.os.tag == .linux) {
+            if (total_bytes >= linux_thp_threshold_bytes) {
+                if (allocLinuxHugepageBuffer(total_bytes)) |slice| {
+                    return .{ .mmap = slice };
+                }
+            }
+        }
+        const alignment: usize = @max(
+            @as(usize, 16),
+            c.SDL_GetSIMDAlignment(),
+        );
+        const buf = c.SDL_aligned_alloc(alignment, total_bytes) orelse
+            return null;
+        return .{ .aligned = buf };
+    }
+
+    fn ptr(self: OwnedPixelBuffer) *anyopaque {
+        return switch (self) {
+            .aligned => |p| p,
+            .mmap => |s| @ptrCast(s.ptr),
+        };
+    }
+
+    fn free(self: OwnedPixelBuffer) void {
+        switch (self) {
+            .aligned => |p| c.SDL_aligned_free(p),
+            .mmap => |s| if (comptime builtin.os.tag == .linux) {
+                std.posix.munmap(s);
+            },
+        }
+    }
+
+    fn attachCleanup(self: OwnedPixelBuffer, props: c.SDL_PropertiesID) bool {
+        return switch (self) {
+            .aligned => |p| c.SDL_SetPointerPropertyWithCleanup(
+                props,
+                "peng.owned_pixels",
+                p,
+                cleanupAlignedSurfacePixels,
+                null,
+            ),
+            .mmap => |s| c.SDL_SetPointerPropertyWithCleanup(
+                props,
+                "peng.owned_pixels",
+                @ptrCast(s.ptr),
+                cleanupMmapSurfacePixels,
+                @ptrFromInt(s.len),
+            ),
+        };
+    }
+};
 
 /// Safe typed wrapper handle around an underlying `SDL_Surface` CPU pixel buffer.
 pub const Surface = struct {
@@ -84,39 +213,28 @@ pub const Surface = struct {
             return null;
         const total_bytes = std.math.cast(usize, total_u64) orelse return null;
 
-        const alignment: usize = @max(
-            @as(usize, 16),
-            c.SDL_GetSIMDAlignment(),
-        );
-        const buf = c.SDL_aligned_alloc(alignment, total_bytes) orelse
-            return null;
+        const backing = OwnedPixelBuffer.alloc(total_bytes) orelse return null;
 
         const raw = c.SDL_CreateSurfaceFrom(
             width,
             height,
             format_id,
-            buf,
+            backing.ptr(),
             pitch_i32,
         ) orelse {
-            c.SDL_aligned_free(buf);
+            backing.free();
             return null;
         };
 
         const props = c.SDL_GetSurfaceProperties(raw);
         if (props == 0) {
             c.SDL_DestroySurface(raw);
-            c.SDL_aligned_free(buf);
+            backing.free();
             return null;
         }
-        if (!c.SDL_SetPointerPropertyWithCleanup(
-            props,
-            "peng.owned_pixels",
-            buf,
-            cleanupAlignedSurfacePixels,
-            null,
-        )) {
-            // SDL3 invokes `cleanupAlignedSurfacePixels` on failure, freeing
-            // `buf` automatically; only destroy the surface wrapper here.
+        if (!backing.attachCleanup(props)) {
+            // SDL3 invokes the cleanup callback on failure, freeing `backing`
+            // automatically; only destroy the surface wrapper here.
             c.SDL_DestroySurface(raw);
             return null;
         }
@@ -460,18 +578,34 @@ pub const Surface = struct {
         return dst;
     }
 
-    /// Decodes an image from an in-memory byte slice, returning `null` on failure.
-    pub fn loadConstMemOpt(bytes: []const u8) ?Surface {
-        const io = c.SDL_IOFromConstMem(bytes.ptr, bytes.len) orelse return null;
+    fn loadConstMemViaSdlImage(bytes: []const u8) ?Surface {
+        const io = c.SDL_IOFromConstMem(bytes.ptr, bytes.len) orelse
+            return null;
         const raw = c.IMG_Load_IO(io, true);
         return if (raw) |r| .{ .ptr = r } else null;
     }
 
-    /// Decodes an image from an in-memory byte slice, using libturbojpeg DCT
-    /// downscaling into `RGB24` when a JPEG exceeds `max_dim` on either axis
-    /// (picking the largest DCT factor `<= max_dim` to avoid an expensive
-    /// full-resolution decode + `SDL_ScaleSurface` pass). Always returns the
-    /// original unscaled source dimensions alongside the decoded surface.
+    /// Decodes an image from an in-memory byte slice, routing standard JPEGs
+    /// through libturbojpeg's fast DCT and fast chroma upsampling into an
+    /// uninitialized `RGB24` surface (tuned for thumbnails/placeholders,
+    /// avoiding `SDL_CreateSurface`'s full-buffer zero-fill) and falling back
+    /// to `SDL_image` for non-JPEG or CMYK inputs. Use
+    /// `loadConstMemCappedWithDimsOpt` when accurate IDCT and fancy chroma
+    /// upsampling are required.
+    pub fn loadConstMemOpt(bytes: []const u8) ?Surface {
+        if (has_turbojpeg) {
+            if (loadJpegTurbo(bytes, .full_fast_rgb24)) |dec| {
+                return dec.surface;
+            }
+        }
+        return loadConstMemViaSdlImage(bytes);
+    }
+
+    /// Decodes an image from an in-memory byte slice, using libturbojpeg's
+    /// accurate SIMD IDCT into an uninitialized `RGB24` surface (with
+    /// power-of-two SIMD DCT downscaling when a JPEG exceeds `max_dim` on
+    /// either axis). Always returns the original unscaled source dimensions
+    /// alongside the decoded surface.
     pub fn loadConstMemCappedWithDimsOpt(
         bytes: []const u8,
         max_dim: u32,
@@ -481,7 +615,7 @@ pub const Surface = struct {
                 return dec;
             }
         }
-        const surf = loadConstMemOpt(bytes) orelse return null;
+        const surf = loadConstMemViaSdlImage(bytes) orelse return null;
         return .{
             .surface = surf,
             .source_w = @intCast(@max(0, surf.w())),
@@ -490,11 +624,11 @@ pub const Surface = struct {
     }
 
     /// Decodes an image from an in-memory byte slice, using libturbojpeg fast
-    /// DCT decoding (with native DCT downscaling when the source exceeds
-    /// `(max_w, max_h)`) for JPEG inputs when available, and returning the
-    /// original unscaled source dimensions alongside the decoded surface.
-    /// Falls back to `loadConstMemOpt` for non-JPEG inputs, fatal TurboJPEG
-    /// errors, or builds without TurboJPEG.
+    /// SIMD DCT decoding (with power-of-two DCT downscaling when the source
+    /// exceeds `(max_w, max_h)`) for JPEG inputs when available, and returning
+    /// the original unscaled source dimensions alongside the decoded surface.
+    /// Falls back to `SDL_image` for non-JPEG inputs, CMYK JPEGs, fatal
+    /// TurboJPEG errors, or builds without TurboJPEG.
     pub fn loadConstMemScaledWithDimsOpt(
         bytes: []const u8,
         max_w: u32,
@@ -508,7 +642,7 @@ pub const Surface = struct {
                 return dec;
             }
         }
-        const surf = loadConstMemOpt(bytes) orelse return null;
+        const surf = loadConstMemViaSdlImage(bytes) orelse return null;
         return .{
             .surface = surf,
             .source_w = @intCast(@max(0, surf.w())),
@@ -517,9 +651,9 @@ pub const Surface = struct {
     }
 
     /// Decodes an image from an in-memory byte slice, using libturbojpeg fast
-    /// DCT decoding (with native DCT downscaling when the source exceeds
-    /// `(max_w, max_h)`) for JPEG inputs when available. Falls back to
-    /// `loadConstMemOpt` for non-JPEG inputs, fatal TurboJPEG errors, or
+    /// SIMD DCT decoding (with power-of-two DCT downscaling when the source
+    /// exceeds `(max_w, max_h)`) for JPEG inputs when available. Falls back to
+    /// `SDL_image` for non-JPEG inputs, CMYK JPEGs, fatal TurboJPEG errors, or
     /// builds without TurboJPEG.
     pub fn loadConstMemScaledOpt(
         bytes: []const u8,
@@ -1271,9 +1405,22 @@ fn resampleUvToRgba32(
 }
 
 const TurboJpegMode = union(enum) {
+    full_fast_rgb24,
     capped_rgb24: u32,
     scaled_rgba32: struct { max_w: u32, max_h: u32 },
 };
+
+// libjpeg-turbo only provides SIMD IDCT kernels for power-of-two denominators
+// (8/8, 4/8, 2/8) plus trivial DC-only 1/8 on x86_64 and ARM64 NEON; fractional
+// scales (7/8, 6/8, 5/8, 3/8) fall back to scalar C that is slower than 8/8.
+fn isSimdJpegScaleFactor(num: c_int, denom: c_int) bool {
+    if (num <= 0 or denom <= 0 or num > denom) return false;
+    const n: u64 = @intCast(num);
+    const d: u64 = @intCast(denom);
+    if (d % n != 0) return false;
+    const ratio = d / n;
+    return ratio == 1 or ratio == 2 or ratio == 4 or ratio == 8;
+}
 
 fn loadJpegTurbo(
     bytes: []const u8,
@@ -1308,6 +1455,7 @@ fn loadJpegTurbo(
         return null;
     }
     if (src_w_c <= 0 or src_h_c <= 0) return null;
+    if (colorspace == c.TJCS_CMYK or colorspace == c.TJCS_YCCK) return null;
 
     const src_w: u64 = @intCast(src_w_c);
     const src_h: u64 = @intCast(src_h_c);
@@ -1322,42 +1470,37 @@ fn loadJpegTurbo(
         &.{};
 
     switch (mode) {
+        .full_fast_rgb24 => {},
         .capped_rgb24 => |max_dim| {
             const cap: u64 = max_dim;
-            // Only engage DCT downscaling when the JPEG exceeds `max_dim`.
-            if (src_w <= cap and src_h <= cap) return null;
-
-            var best_fit_w: u64 = 0;
-            var best_fit_h: u64 = 0;
-            var smallest_w: u64 = src_w;
-            var smallest_h: u64 = src_h;
-            for (factors) |sf| {
-                if (sf.num <= 0 or sf.denom <= 0 or sf.num > sf.denom) {
-                    continue;
+            if (src_w > cap or src_h > cap) {
+                var best_fit_w: u64 = 0;
+                var best_fit_h: u64 = 0;
+                var smallest_w: u64 = src_w;
+                var smallest_h: u64 = src_h;
+                for (factors) |sf| {
+                    if (!isSimdJpegScaleFactor(sf.num, sf.denom)) continue;
+                    const num_u: u64 = @intCast(sf.num);
+                    const den_u: u64 = @intCast(sf.denom);
+                    const sw = @divCeil(src_w * num_u, den_u);
+                    const sh = @divCeil(src_h * num_u, den_u);
+                    if (sw <= cap and sh <= cap and
+                        (sw > best_fit_w or
+                            (sw == best_fit_w and sh > best_fit_h)))
+                    {
+                        best_fit_w = sw;
+                        best_fit_h = sh;
+                    }
+                    if (sw < smallest_w or
+                        (sw == smallest_w and sh < smallest_h))
+                    {
+                        smallest_w = sw;
+                        smallest_h = sh;
+                    }
                 }
-                const sw = @divCeil(src_w * @as(u64, @intCast(sf.num)), @as(
-                    u64,
-                    @intCast(sf.denom),
-                ));
-                const sh = @divCeil(src_h * @as(u64, @intCast(sf.num)), @as(
-                    u64,
-                    @intCast(sf.denom),
-                ));
-                if (sw <= cap and sh <= cap and
-                    (sw > best_fit_w or (sw == best_fit_w and sh > best_fit_h)))
-                {
-                    best_fit_w = sw;
-                    best_fit_h = sh;
-                }
-                if (sw < smallest_w or
-                    (sw == smallest_w and sh < smallest_h))
-                {
-                    smallest_w = sw;
-                    smallest_h = sh;
-                }
+                chosen_w = if (best_fit_w > 0) best_fit_w else smallest_w;
+                chosen_h = if (best_fit_h > 0) best_fit_h else smallest_h;
             }
-            chosen_w = if (best_fit_w > 0) best_fit_w else smallest_w;
-            chosen_h = if (best_fit_h > 0) best_fit_h else smallest_h;
         },
         .scaled_rgba32 => |bounds| {
             const max_w_u: u64 = bounds.max_w;
@@ -1376,17 +1519,11 @@ fn loadJpegTurbo(
                 target_h = @max(1, @as(u64, @intFromFloat(sh_f)));
             }
             for (factors) |sf| {
-                if (sf.num <= 0 or sf.denom <= 0 or sf.num > sf.denom) {
-                    continue;
-                }
-                const sw = @divCeil(src_w * @as(u64, @intCast(sf.num)), @as(
-                    u64,
-                    @intCast(sf.denom),
-                ));
-                const sh = @divCeil(src_h * @as(u64, @intCast(sf.num)), @as(
-                    u64,
-                    @intCast(sf.denom),
-                ));
+                if (!isSimdJpegScaleFactor(sf.num, sf.denom)) continue;
+                const num_u: u64 = @intCast(sf.num);
+                const den_u: u64 = @intCast(sf.denom);
+                const sw = @divCeil(src_w * num_u, den_u);
+                const sh = @divCeil(src_h * num_u, den_u);
                 if (sw >= target_w and sh >= target_h and
                     (sw < chosen_w or (sw == chosen_w and sh < chosen_h)))
                 {
@@ -1400,12 +1537,17 @@ fn loadJpegTurbo(
     const out_w = std.math.cast(i32, chosen_w) orelse return null;
     const out_h = std.math.cast(i32, chosen_h) orelse return null;
     const sdl_fmt: u32 = switch (mode) {
-        .capped_rgb24 => PixelFormat.rgb24,
+        .full_fast_rgb24, .capped_rgb24 => PixelFormat.rgb24,
         .scaled_rgba32 => PixelFormat.rgba32,
     };
     const tj_fmt: c_int = switch (mode) {
-        .capped_rgb24 => c.TJPF_RGB,
+        .full_fast_rgb24, .capped_rgb24 => c.TJPF_RGB,
         .scaled_rgba32 => c.TJPF_RGBA,
+    };
+    const tj_flags: c_int = switch (mode) {
+        .capped_rgb24 => c.TJFLAG_ACCURATEDCT,
+        .full_fast_rgb24, .scaled_rgba32 => c.TJFLAG_FASTDCT |
+            c.TJFLAG_FASTUPSAMPLE,
     };
     const dst = Surface.createUninitialized(out_w, out_h, sdl_fmt) orelse
         return null;
@@ -1418,7 +1560,7 @@ fn loadJpegTurbo(
         dst.pitch(),
         out_h,
         tj_fmt,
-        c.TJFLAG_FASTDCT | c.TJFLAG_FASTUPSAMPLE,
+        tj_flags,
     );
     if (rc != 0 and c.tjGetErrorCode(handle) != c.TJERR_WARNING) {
         dst.destroy();
@@ -1507,9 +1649,31 @@ test "Surface.loadConstMemScaledOpt falls back on PNG and corrupt JPEG" {
     );
 }
 
-test "Surface.loadConstMemCappedWithDimsOpt caps JPEG <= max_dim in RGB24" {
+test "isSimdJpegScaleFactor admits only power-of-two DCT ratios" {
+    try std.testing.expect(isSimdJpegScaleFactor(1, 1));
+    try std.testing.expect(isSimdJpegScaleFactor(8, 8));
+    try std.testing.expect(isSimdJpegScaleFactor(1, 2));
+    try std.testing.expect(isSimdJpegScaleFactor(4, 8));
+    try std.testing.expect(isSimdJpegScaleFactor(1, 4));
+    try std.testing.expect(isSimdJpegScaleFactor(2, 8));
+    try std.testing.expect(isSimdJpegScaleFactor(1, 8));
+
+    try std.testing.expect(!isSimdJpegScaleFactor(7, 8));
+    try std.testing.expect(!isSimdJpegScaleFactor(3, 4));
+    try std.testing.expect(!isSimdJpegScaleFactor(6, 8));
+    try std.testing.expect(!isSimdJpegScaleFactor(5, 8));
+    try std.testing.expect(!isSimdJpegScaleFactor(3, 8));
+    try std.testing.expect(!isSimdJpegScaleFactor(2, 1));
+    try std.testing.expect(!isSimdJpegScaleFactor(9, 8));
+    try std.testing.expect(!isSimdJpegScaleFactor(0, 8));
+    try std.testing.expect(!isSimdJpegScaleFactor(-1, 8));
+    try std.testing.expect(!isSimdJpegScaleFactor(1, 0));
+    try std.testing.expect(!isSimdJpegScaleFactor(1, 16));
+}
+
+test "Surface.loadConstMemCappedWithDimsOpt uses SIMD DCT factors and 1:1" {
     const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
+    const io = std.testing.io;
     const bytes = try std.Io.Dir.cwd().readFileAlloc(
         io,
         "testfiles/images/000_0_1024x682.jpg",
@@ -1518,16 +1682,67 @@ test "Surface.loadConstMemCappedWithDimsOpt caps JPEG <= max_dim in RGB24" {
     );
     defer allocator.free(bytes);
 
-    const dec = Surface.loadConstMemCappedWithDimsOpt(bytes, 512) orelse
+    // Cap at 800 skips scalar 6/8 (768x512) and selects SIMD 4/8 (512x341).
+    const capped = Surface.loadConstMemCappedWithDimsOpt(bytes, 800) orelse
         return error.DecodeFailed;
-    defer dec.surface.destroy();
-    try std.testing.expectEqual(@as(u32, 1024), dec.source_w);
-    try std.testing.expectEqual(@as(u32, 682), dec.source_h);
+    defer capped.surface.destroy();
+    try std.testing.expectEqual(@as(u32, 1024), capped.source_w);
+    try std.testing.expectEqual(@as(u32, 682), capped.source_h);
     if (has_turbojpeg) {
-        try std.testing.expect(dec.surface.w() <= 512);
-        try std.testing.expect(dec.surface.h() <= 512);
-        try std.testing.expectEqual(PixelFormat.rgb24, dec.surface.format());
+        try std.testing.expectEqual(@as(i32, 512), capped.surface.w());
+        try std.testing.expectEqual(@as(i32, 341), capped.surface.h());
+        try std.testing.expectEqual(
+            PixelFormat.rgb24,
+            capped.surface.format(),
+        );
     }
+
+    // Cap >= source decodes full 1:1 in RGB24 via TurboJPEG.
+    const full = Surface.loadConstMemCappedWithDimsOpt(bytes, 2048) orelse
+        return error.DecodeFailed;
+    defer full.surface.destroy();
+    try std.testing.expectEqual(@as(u32, 1024), full.source_w);
+    try std.testing.expectEqual(@as(u32, 682), full.source_h);
+    try std.testing.expectEqual(@as(i32, 1024), full.surface.w());
+    try std.testing.expectEqual(@as(i32, 682), full.surface.h());
+    if (has_turbojpeg) {
+        try std.testing.expectEqual(PixelFormat.rgb24, full.surface.format());
+    }
+
+    // loadConstMemOpt decodes standard JPEGs via fast uninitialized RGB24.
+    const fast = Surface.loadConstMemOpt(bytes) orelse
+        return error.DecodeFailed;
+    defer fast.destroy();
+    try std.testing.expectEqual(@as(i32, 1024), fast.w());
+    try std.testing.expectEqual(@as(i32, 682), fast.h());
+    if (has_turbojpeg) {
+        try std.testing.expectEqual(PixelFormat.rgb24, fast.format());
+    }
+}
+
+test "Surface.createUninitialized uses 2MiB-aligned THP mmap for >=4MiB Linux" {
+    const surf = Surface.createUninitialized(
+        1024,
+        1024,
+        PixelFormat.rgba32,
+    ) orelse return error.CreateFailed;
+    defer surf.destroy();
+
+    const pitch: usize = @intCast(surf.pitch());
+    const px = surf.pixels();
+    if (comptime builtin.os.tag == .linux) {
+        if (std.heap.pageSize() <= linux_huge_page_bytes) {
+            try std.testing.expectEqual(
+                @as(usize, 0),
+                @intFromPtr(px) % linux_huge_page_bytes,
+            );
+        }
+    }
+    const last_off = 1023 * pitch + 1023 * 4;
+    px[0] = 0x12;
+    px[last_off + 3] = 0xEF;
+    try std.testing.expectEqual(@as(u8, 0x12), px[0]);
+    try std.testing.expectEqual(@as(u8, 0xEF), px[last_off + 3]);
 }
 
 test "Surface.encodePreviewImageAlloc uses JPEG opaque, PNG alpha" {

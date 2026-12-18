@@ -482,9 +482,14 @@ pub fn decodeAndPublishSurface(
     const cancel = args.cancelToken();
 
     const start_dec = std.Io.Clock.awake.now(io);
+    // Decode up to `cache.max_surface_dim` (16384px) so 45-100 MP previews use
+    // full-res SIMD 8/8 IDCT without downscaling.
+    // NOTE: If VRAM usage on >8K cameras becomes excessive, consider switching
+    // to progressive loading (initial <= 8K SIMD 4/8 cap, promoting to full
+    // 16384px 8/8 once the user zooms in).
     const dec_opt = sdl.Surface.loadConstMemCappedWithDimsOpt(
         spec.bytes_to_decode,
-        8192,
+        cache.max_surface_dim,
     );
     const decode_time_ms = state_pkg.durationToMs(
         start_dec.untilNow(io, .awake),

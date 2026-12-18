@@ -1171,6 +1171,15 @@ pub fn detectThumbnailDctPadding(
     return false;
 }
 
+/// Maximum single-axis dimension for decoded CPU surfaces before fallback
+/// scaling. 16384px lets 45-100 MP camera previews (e.g. 9504x6336) decode
+/// at full 1:1 via libturbojpeg's SIMD 8/8 IDCT while `gpu/upload.zig` still
+/// falls back (8192 -> 4096 -> 2048) on GPUs with smaller texture limits.
+/// NOTE: If VRAM usage on >8K cameras becomes excessive, consider switching to
+/// progressive loading: cap initial decode at <= 8192px (SIMD 4/8) and promote
+/// to full 16384px (8/8) once the user zooms in.
+pub const max_surface_dim: u32 = 16384;
+
 /// Return payload containing converted/scaled surface and elapsed time in ms.
 pub const ConvertResult = struct {
     surface: ?sdl.Surface,
@@ -1245,16 +1254,22 @@ pub fn convertAndScaleSurface(
         }
 
         if (final_surface) |f_surf| {
-            const max_dim: i32 = 8192;
+            const max_dim: i32 = @intCast(max_surface_dim);
             if (f_surf.w() > max_dim or f_surf.h() > max_dim) {
                 var new_w = f_surf.w();
                 var new_h = f_surf.h();
                 if (f_surf.w() > f_surf.h()) {
                     new_w = max_dim;
-                    new_h = @divTrunc(f_surf.h() * max_dim, f_surf.w());
+                    new_h = @intCast(@divTrunc(
+                        @as(i64, f_surf.h()) * max_dim,
+                        f_surf.w(),
+                    ));
                 } else {
                     new_h = max_dim;
-                    new_w = @divTrunc(f_surf.w() * max_dim, f_surf.h());
+                    new_w = @intCast(@divTrunc(
+                        @as(i64, f_surf.w()) * max_dim,
+                        f_surf.h(),
+                    ));
                 }
                 new_w = @max(1, new_w);
                 new_h = @max(1, new_h);
@@ -2413,7 +2428,7 @@ test "CacheEntry.computeThumbnailUvRect uses raw sensor_dims fallback" {
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), uv.u_max, 0.001);
 }
 
-test "convertAndScaleSurface converts formats and caps dims at 8192px" {
+test "convertAndScaleSurface converts formats and caps dims at 16384px" {
     const io = std.testing.io;
 
     // 1. Null input returns null with zero conversion time.
@@ -2461,8 +2476,22 @@ test "convertAndScaleSurface converts formats and caps dims at 8192px" {
     defer out_gpu.destroy();
     try std.testing.expectEqual(sdl.PixelFormat.rgb24, out_gpu.format());
 
-    // 4. Oversized landscape (> 8192) and portrait (> 8192) surfaces downscale.
-    const wide = sdl.Surface.create(9000, 1, sdl.PixelFormat.rgba32) orelse
+    // 4. 9504px (>8K, <=16384) passes through unscaled for full 1:1 previews.
+    const raw60mp = sdl.Surface.create(9504, 1, sdl.PixelFormat.rgb24) orelse
+        return error.SurfaceFailed;
+    const raw60mp_res = convertAndScaleSurface(
+        io,
+        raw60mp,
+        sdl.PixelFormat.rgba32,
+        true,
+    );
+    const out_60mp = raw60mp_res.surface orelse return error.SurfaceFailed;
+    defer out_60mp.destroy();
+    try std.testing.expectEqual(@as(i32, 9504), out_60mp.w());
+    try std.testing.expectEqual(@as(i32, 1), out_60mp.h());
+
+    // 5. Oversized landscape (> 16384) and portrait (> 16384) surfaces cap.
+    const wide = sdl.Surface.create(17000, 1, sdl.PixelFormat.rgba32) orelse
         return error.SurfaceFailed;
     const wide_res = convertAndScaleSurface(
         io,
@@ -2472,10 +2501,10 @@ test "convertAndScaleSurface converts formats and caps dims at 8192px" {
     );
     const out_wide = wide_res.surface orelse return error.SurfaceFailed;
     defer out_wide.destroy();
-    try std.testing.expectEqual(@as(i32, 8192), out_wide.w());
+    try std.testing.expectEqual(@as(i32, 16384), out_wide.w());
     try std.testing.expectEqual(@as(i32, 1), out_wide.h());
 
-    const tall = sdl.Surface.create(1, 9000, sdl.PixelFormat.rgba32) orelse
+    const tall = sdl.Surface.create(1, 17000, sdl.PixelFormat.rgba32) orelse
         return error.SurfaceFailed;
     const tall_res = convertAndScaleSurface(
         io,
@@ -2486,7 +2515,7 @@ test "convertAndScaleSurface converts formats and caps dims at 8192px" {
     const out_tall = tall_res.surface orelse return error.SurfaceFailed;
     defer out_tall.destroy();
     try std.testing.expectEqual(@as(i32, 1), out_tall.w());
-    try std.testing.expectEqual(@as(i32, 8192), out_tall.h());
+    try std.testing.expectEqual(@as(i32, 16384), out_tall.h());
 }
 
 test "ThumbnailState transitions across all mutators cleanly" {
