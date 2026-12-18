@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_samplerless_texture_functions : require
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
@@ -20,7 +21,8 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 #define PARAMS_BINDING 0
 #endif
 
-layout(set = 0, binding = 0, rgba8) readonly uniform image2D srcImage;
+// SDL3 GPU binds readonly compute storage textures as SAMPLED_IMAGE (SRV).
+layout(set = 0, binding = 0) uniform texture2D srcImage;
 
 layout(std430, set = OUT_BUF_SET, binding = OUT_BUF_BINDING) buffer OutBuffer {
     uint data[];
@@ -61,7 +63,7 @@ uint premul255(uint c, uint a) {
 
 uint quantizePixel(uint x, uint y) {
     ivec2 coord = ivec2(int(params.reg_x + x), int(params.reg_y + y));
-    uint px = packUnorm4x8(imageLoad(srcImage, coord));
+    uint px = packUnorm4x8(texelFetch(srcImage, coord, 0));
     uint a = px >> 24u;
     uint r = premul255(px & 0xFFu, a);
     uint g = premul255((px >> 8u) & 0xFFu, a);
