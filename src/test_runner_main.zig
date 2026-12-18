@@ -135,13 +135,13 @@ fn compareScreenshots(
         if (pct > max_tolerance_pct) {
             std.log.err(
                 "Major visual regression found: {d} pixels differ " ++
-                    "({d:.3}% > max tolerance {d:.1}%)",
+                    "({d:.3}% > max tolerance {d:.2}%)",
                 .{ mismatched_pixels, pct, max_tolerance_pct },
             );
         } else {
             std.log.warn(
                 "Visual discrepancy found: {d} pixels differ " ++
-                    "({d:.3}% <= tolerance {d:.1}%)",
+                    "({d:.3}% <= tolerance {d:.2}%)",
                 .{ mismatched_pixels, pct, max_tolerance_pct },
             );
         }
@@ -210,7 +210,107 @@ const Harness = struct {
             self.tolerance,
         );
     }
+
+    fn captureOnly(self: Harness, run_name: []const u8) !void {
+        const run_path = try self.allocator.print(
+            "{s}/{s}",
+            .{ self.run, run_name },
+        );
+        defer self.allocator.free(run_path);
+        const cmd = try self.allocator.print("screenshot {s}", .{run_path});
+        defer self.allocator.free(cmd);
+        try self.send(cmd);
+    }
+
+    fn expectDifferent(
+        self: Harness,
+        dir_a: []const u8,
+        name_a: []const u8,
+        dir_b: []const u8,
+        name_b: []const u8,
+        min_diff_pct: f64,
+    ) !void {
+        if (self.update) return;
+        const path_a = try self.allocator.print("{s}/{s}", .{ dir_a, name_a });
+        defer self.allocator.free(path_a);
+        const path_a_z = try self.allocator.dupeSentinel(u8, path_a, 0);
+        defer self.allocator.free(path_a_z);
+
+        const path_b = try self.allocator.print("{s}/{s}", .{ dir_b, name_b });
+        defer self.allocator.free(path_b);
+        const path_b_z = try self.allocator.dupeSentinel(u8, path_b, 0);
+        defer self.allocator.free(path_b_z);
+
+        const pct = try computeDiffPct(path_a_z, path_b_z);
+        if (pct < min_diff_pct) {
+            std.log.err(
+                "Expected '{s}' and '{s}' to differ by >= {d:.2}%, got " ++
+                    "{d:.3}%",
+                .{ path_a, path_b, min_diff_pct, pct },
+            );
+            return error.ScreenshotsUnexpectedlyIdentical;
+        }
+    }
 };
+
+fn computeDiffPct(path_a: [:0]const u8, path_b: [:0]const u8) !f64 {
+    const raw_a = sdl.Surface.loadFile(path_a) catch {
+        std.log.err(
+            "Failed to load screenshot '{s}': {s}",
+            .{ path_a, sdl.getError() },
+        );
+        return error.ScreenshotLoadFailed;
+    };
+    defer raw_a.destroy();
+    const raw_b = sdl.Surface.loadFile(path_b) catch {
+        std.log.err(
+            "Failed to load screenshot '{s}': {s}",
+            .{ path_b, sdl.getError() },
+        );
+        return error.ScreenshotLoadFailed;
+    };
+    defer raw_b.destroy();
+
+    if (raw_a.w() != raw_b.w() or raw_a.h() != raw_b.h()) {
+        return 100.0;
+    }
+    const surf_a = raw_a.convert(sdl.PixelFormat.rgba32) orelse {
+        std.log.err(
+            "Failed to convert '{s}' to RGBA32: {s}",
+            .{ path_a, sdl.getError() },
+        );
+        return error.SurfaceConversionFailed;
+    };
+    defer surf_a.destroy();
+    const surf_b = raw_b.convert(sdl.PixelFormat.rgba32) orelse {
+        std.log.err(
+            "Failed to convert '{s}' to RGBA32: {s}",
+            .{ path_b, sdl.getError() },
+        );
+        return error.SurfaceConversionFailed;
+    };
+    defer surf_b.destroy();
+
+    const width: usize = @intCast(surf_a.w());
+    const height: usize = @intCast(surf_a.h());
+    const pa = @as([*]align(1) const u32, @ptrCast(surf_a.pixels()));
+    const pb = @as([*]align(1) const u32, @ptrCast(surf_b.pixels()));
+    const stride_a = @as(usize, @intCast(surf_a.pitch())) / 4;
+    const stride_b = @as(usize, @intCast(surf_b.pitch())) / 4;
+
+    var diff_px: usize = 0;
+    for (0..height) |y| {
+        for (0..width) |x| {
+            if (pa[y * stride_a + x] != pb[y * stride_b + x]) {
+                diff_px += 1;
+            }
+        }
+    }
+    const total = width * height;
+    if (total == 0) return 0.0;
+    return (@as(f64, @floatFromInt(diff_px)) /
+        @as(f64, @floatFromInt(total))) * 100.0;
+}
 
 fn sendCommand(
     io: std.Io,
@@ -467,6 +567,7 @@ fn verifyServerModeAndAutoSpawn(
     // Isolate terminal/remote env so Kitty preview assertions are
     // deterministic regardless of the host terminal (e.g. Foot, tmux, SSH).
     _ = env.swapRemove("TMUX");
+    _ = env.swapRemove("SSH_CLIENT");
     _ = env.swapRemove("SSH_CONNECTION");
     _ = env.swapRemove("SSH_TTY");
 
@@ -632,6 +733,724 @@ fn verifyServerModeAndAutoSpawn(
     }
 }
 
+fn runCliExpectOk(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    environ_map: *const std.process.Environ.Map,
+    argv: []const []const u8,
+) ![]u8 {
+    const res = try std.process.run(gpa, io, .{
+        .argv = argv,
+        .environ_map = environ_map,
+    });
+    defer gpa.free(res.stderr);
+    errdefer gpa.free(res.stdout);
+
+    switch (res.term) {
+        .exited => |code| {
+            if (code != 0) {
+                std.log.err(
+                    "CLI '{s}' exited with code {d}: {s}",
+                    .{ argv[0], code, res.stderr },
+                );
+                return error.CliCommandFailed;
+            }
+        },
+        .signal, .stopped, .unknown => return error.CliTerminatedAbnormally,
+    }
+    return res.stdout;
+}
+
+fn runCliExpectFail(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    environ_map: *const std.process.Environ.Map,
+    argv: []const []const u8,
+) !void {
+    const res = try std.process.run(gpa, io, .{
+        .argv = argv,
+        .environ_map = environ_map,
+    });
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+
+    switch (res.term) {
+        .exited => |code| {
+            if (code == 0) {
+                std.log.err(
+                    "CLI '{s}' unexpectedly succeeded with code 0",
+                    .{argv[0]},
+                );
+                return error.CliUnexpectedSuccess;
+            }
+        },
+        .signal, .stopped, .unknown => return error.CliTerminatedAbnormally,
+    }
+}
+
+fn verifyPengPreviewCli(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    base_env: *const std.process.Environ.Map,
+    runner_pid: u32,
+) !void {
+    std.log.info("Verifying peng-preview headless CLI smoke tests", .{});
+
+    var tmp_buf: [128]u8 = undefined;
+    const tmp_dir = try std.mem.print(
+        &tmp_buf,
+        "/tmp/peng-preview-test-{d}",
+        .{runner_pid},
+    );
+    try std.Io.Dir.createDirPath(std.Io.Dir.cwd(), io, tmp_dir);
+    defer std.Io.Dir.deleteTree(std.Io.Dir.cwd(), io, tmp_dir) catch {};
+
+    var env = try base_env.clone(gpa);
+    defer env.deinit();
+    try env.put("XDG_CACHE_HOME", tmp_dir);
+    _ = env.swapRemove("TMUX");
+    _ = env.swapRemove("SSH_CLIENT");
+    _ = env.swapRemove("SSH_CONNECTION");
+    _ = env.swapRemove("SSH_TTY");
+
+    const bin = "./zig-out/bin/peng-preview";
+    const img = "testfiles/images/000_0_1024x682.jpg";
+
+    // 1. --help
+    {
+        const out = try runCliExpectOk(gpa, io, &env, &.{ bin, "--help" });
+        defer gpa.free(out);
+        if (std.mem.find(u8, out, "Usage: peng-preview") == null) {
+            return error.PreviewHelpMissingUsage;
+        }
+    }
+
+    // 2. -o file output -> readable image at exact aspect-fit dims (160x107)
+    {
+        var out_buf: [160]u8 = undefined;
+        const out_file = try std.mem.print(
+            &out_buf,
+            "{s}/preview_out.img",
+            .{tmp_dir},
+        );
+        const stdout = try runCliExpectOk(gpa, io, &env, &.{
+            bin,
+            "--no-thumb-cache",
+            "--size",
+            "160x120",
+            "-o",
+            out_file,
+            img,
+        });
+        defer gpa.free(stdout);
+
+        const out_file_z = try gpa.dupeSentinel(u8, out_file, 0);
+        defer gpa.free(out_file_z);
+        const surf = try sdl.Surface.loadFile(out_file_z);
+        defer surf.destroy();
+        if (surf.w() != 160 or surf.h() != 107) {
+            std.log.err(
+                "Expected peng-preview -o 160x107, got {d}x{d}",
+                .{ surf.w(), surf.h() },
+            );
+            return error.PreviewOutputDimsMismatch;
+        }
+    }
+
+    // 3. Kitty direct PNG (--protocol kitty-direct)
+    {
+        const out = try runCliExpectOk(gpa, io, &env, &.{
+            bin,
+            "--no-thumb-cache",
+            "--protocol",
+            "kitty-direct",
+            "--size",
+            "64x48",
+            img,
+        });
+        defer gpa.free(out);
+        if (!std.mem.startsWith(u8, out, "\x1b_G") or
+            std.mem.find(u8, out, "f=100") == null or
+            !std.mem.endsWith(u8, out, "\x1b\\"))
+        {
+            return error.PreviewInvalidKittyOutput;
+        }
+    }
+
+    // 4. Sixel (--protocol sixel)
+    {
+        const out = try runCliExpectOk(gpa, io, &env, &.{
+            bin,
+            "--no-thumb-cache",
+            "--protocol",
+            "sixel",
+            "--size",
+            "64x48",
+            img,
+        });
+        defer gpa.free(out);
+        if (!std.mem.startsWith(u8, out, "\x1bP") or
+            !std.mem.endsWith(u8, out, "\x1b\\"))
+        {
+            return error.PreviewInvalidSixelOutput;
+        }
+    }
+
+    // 5. iTerm2 (--protocol iterm2)
+    {
+        const out = try runCliExpectOk(gpa, io, &env, &.{
+            bin,
+            "--no-thumb-cache",
+            "--protocol",
+            "iterm2",
+            "--size",
+            "64x48",
+            img,
+        });
+        defer gpa.free(out);
+        if (!std.mem.startsWith(u8, out, "\x1b]1337;File=") or
+            !std.mem.endsWith(u8, out, "\x07"))
+        {
+            return error.PreviewInvalidIterm2Output;
+        }
+    }
+
+    // 6. Halfblocks (--protocol halfblocks --cells 16x8)
+    {
+        const out = try runCliExpectOk(gpa, io, &env, &.{
+            bin,
+            "--no-thumb-cache",
+            "--protocol",
+            "halfblocks",
+            "--cells",
+            "16x8",
+            img,
+        });
+        defer gpa.free(out);
+        if (std.mem.find(u8, out, "\xe2\x96\x80") == null or
+            std.mem.find(u8, out, "\x1b[38;2;") == null)
+        {
+            return error.PreviewInvalidHalfblocksOutput;
+        }
+    }
+
+    // 7. Missing image returns non-zero exit code
+    try runCliExpectFail(gpa, io, &env, &.{
+        bin,
+        "--no-thumb-cache",
+        "--protocol",
+        "halfblocks",
+        "testfiles/images/does_not_exist.jpg",
+    });
+}
+
+fn verifyPengPrecacheCli(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    base_env: *const std.process.Environ.Map,
+    runner_pid: u32,
+) !void {
+    std.log.info("Verifying peng-precache headless CLI smoke tests", .{});
+
+    const bin = "./zig-out/bin/peng-precache";
+
+    // 1. Platform-independent CLI checks (--help and invalid --thumb-cache)
+    {
+        const out = try runCliExpectOk(gpa, io, base_env, &.{ bin, "--help" });
+        defer gpa.free(out);
+        if (std.mem.find(u8, out, "Usage: peng-precache") == null) {
+            return error.PrecacheHelpMissingUsage;
+        }
+    }
+    try runCliExpectFail(gpa, io, base_env, &.{
+        bin,
+        "--thumb-cache",
+        "off",
+        "testfiles/images",
+    });
+
+    if (builtin.os.tag != .linux and builtin.os.tag != .freebsd) {
+        std.log.info(
+            "Skipping Freedesktop thumbnail precache write test on {s}",
+            .{@tagName(builtin.os.tag)},
+        );
+        return;
+    }
+
+    var cache_buf: [128]u8 = undefined;
+    const cache_dir = try std.mem.print(
+        &cache_buf,
+        "/tmp/peng-precache-cache-{d}",
+        .{runner_pid},
+    );
+    // Freedesktop spec excludes `/tmp` from thumbnailing, so stage fixture
+    // copies inside `testfiles/current-run/` and clean up on exit.
+    var imgs_buf: [160]u8 = undefined;
+    const imgs_dir = try std.mem.print(
+        &imgs_buf,
+        "testfiles/current-run/precache-imgs-{d}",
+        .{runner_pid},
+    );
+
+    try std.Io.Dir.createDirPath(std.Io.Dir.cwd(), io, cache_dir);
+    defer std.Io.Dir.deleteTree(std.Io.Dir.cwd(), io, cache_dir) catch {};
+    try std.Io.Dir.createDirPath(std.Io.Dir.cwd(), io, imgs_dir);
+    defer std.Io.Dir.deleteTree(std.Io.Dir.cwd(), io, imgs_dir) catch {};
+
+    const fixtures = [_][]const u8{
+        "000_0_1024x682.jpg",
+        "001_1_1024x682.jpg",
+    };
+    for (fixtures) |name| {
+        const src = try gpa.print("testfiles/images/{s}", .{name});
+        defer gpa.free(src);
+        const dst = try gpa.print("{s}/{s}", .{ imgs_dir, name });
+        defer gpa.free(dst);
+        try std.Io.Dir.copyFile(
+            std.Io.Dir.cwd(),
+            src,
+            std.Io.Dir.cwd(),
+            dst,
+            io,
+            .{},
+        );
+    }
+
+    var env = try base_env.clone(gpa);
+    defer env.deinit();
+    try env.put("XDG_CACHE_HOME", cache_dir);
+
+    // 2. First pass writes 2 Freedesktop PNG thumbnails to normal/
+    {
+        const out = try runCliExpectOk(gpa, io, &env, &.{
+            bin,
+            "--thumb-cache",
+            "all",
+            "--thumb-size",
+            "normal",
+            imgs_dir,
+        });
+        defer gpa.free(out);
+        const expected =
+            "2 written, 0 already cached, 0 skipped, 0 failed (2 total)";
+        if (std.mem.find(u8, out, expected) == null) {
+            std.log.err("Unexpected peng-precache pass 1 output: {s}", .{out});
+            return error.PrecacheFirstPassMismatch;
+        }
+    }
+
+    var normal_buf: [192]u8 = undefined;
+    const normal_dir_path = try std.mem.print(
+        &normal_buf,
+        "{s}/thumbnails/normal",
+        .{cache_dir},
+    );
+    var png_count: usize = 0;
+    {
+        var dir = try std.Io.Dir.openDir(
+            std.Io.Dir.cwd(),
+            io,
+            normal_dir_path,
+            .{ .iterate = true },
+        );
+        defer dir.close(io);
+        var it = dir.iterate();
+        while (try it.next(io)) |entry| {
+            if (std.mem.endsWith(u8, entry.name, ".png")) {
+                png_count += 1;
+            }
+        }
+    }
+    if (png_count != 2) {
+        std.log.err(
+            "Expected 2 cached thumbnail PNGs, found {d}",
+            .{png_count},
+        );
+        return error.PrecacheFileCountMismatch;
+    }
+
+    // 3. Second pass is idempotent (0 written, 2 already cached)
+    {
+        const out = try runCliExpectOk(gpa, io, &env, &.{
+            bin,
+            "--thumb-cache",
+            "all",
+            "--thumb-size",
+            "normal",
+            imgs_dir,
+        });
+        defer gpa.free(out);
+        const expected =
+            "0 written, 2 already cached, 0 skipped, 0 failed (2 total)";
+        if (std.mem.find(u8, out, expected) == null) {
+            std.log.err("Unexpected peng-precache pass 2 output: {s}", .{out});
+            return error.PrecacheSecondPassMismatch;
+        }
+    }
+}
+
+const has_posix_pty = builtin.os.tag == .linux or builtin.os.tag.isDarwin();
+
+const pty_c = if (has_posix_pty) struct {
+    extern "c" fn posix_openpt(flags: c_int) c_int;
+    extern "c" fn grantpt(fd: c_int) c_int;
+    extern "c" fn unlockpt(fd: c_int) c_int;
+    extern "c" fn ptsname(fd: c_int) ?[*:0]const u8;
+    const darwin_tiocswinsz: c_ulong = 0x80087467;
+    const darwin_tiocsctty: c_ulong = 0x20007461;
+    extern "c" fn ioctl(fd: c_int, request: c_ulong, ...) c_int;
+} else struct {};
+
+fn setPtyWinsize(fd: std.posix.fd_t, ws: *const std.c.winsize) void {
+    if (comptime builtin.os.tag == .linux) {
+        _ = std.os.linux.ioctl(
+            fd,
+            std.os.linux.T.IOCSWINSZ,
+            @intFromPtr(ws),
+        );
+    } else if (comptime builtin.os.tag.isDarwin()) {
+        _ = pty_c.ioctl(fd, pty_c.darwin_tiocswinsz, ws);
+    }
+}
+
+fn setControllingTty(fd: std.posix.fd_t) void {
+    if (comptime builtin.os.tag == .linux) {
+        _ = std.os.linux.ioctl(fd, std.os.linux.T.IOCSCTTY, 0);
+    } else if (comptime builtin.os.tag.isDarwin()) {
+        _ = pty_c.ioctl(fd, pty_c.darwin_tiocsctty, @as(c_int, 0));
+    }
+}
+
+fn writeAllFd(fd: std.posix.fd_t, data: []const u8) !void {
+    var written: usize = 0;
+    while (written < data.len) {
+        const rc = std.c.write(
+            fd,
+            data[written..].ptr,
+            data.len - written,
+        );
+        if (rc < 0) {
+            if (std.posix.errno(rc) == .INTR) continue;
+            return error.PtyWriteFailed;
+        }
+        if (rc == 0) return error.PtyWriteFailed;
+        written += @intCast(rc);
+    }
+}
+
+fn waitpidBlockingRetry(pid: std.c.pid_t, status: *c_int) void {
+    while (true) {
+        const rc = std.c.waitpid(pid, status, 0);
+        if (rc < 0 and std.posix.errno(rc) == .INTR) continue;
+        break;
+    }
+}
+
+fn buildPosixEnvp(
+    gpa: std.mem.Allocator,
+    env: *const std.process.Environ.Map,
+) !struct {
+    ptrs: [:null]?[*:0]u8,
+    entries: [][:0]u8,
+
+    fn deinit(self: *@This(), alloc: std.mem.Allocator) void {
+        for (self.entries) |e| alloc.free(e);
+        alloc.free(self.entries);
+        alloc.free(self.ptrs);
+    }
+} {
+    const count = env.count();
+    const entries = try gpa.alloc([:0]u8, count);
+    var built: usize = 0;
+    errdefer {
+        for (entries[0..built]) |e| gpa.free(e);
+        gpa.free(entries);
+    }
+    const ptrs = try gpa.allocSentinel(?[*:0]u8, count, null);
+    errdefer gpa.free(ptrs);
+
+    var it = env.iterator();
+    while (it.next()) |kv| {
+        const line = try gpa.allocSentinel(
+            u8,
+            kv.key_ptr.*.len + 1 + kv.value_ptr.*.len,
+            0,
+        );
+        @memcpy(line[0..kv.key_ptr.*.len], kv.key_ptr.*);
+        line[kv.key_ptr.*.len] = '=';
+        @memcpy(line[kv.key_ptr.*.len + 1 ..], kv.value_ptr.*);
+        entries[built] = line;
+        ptrs[built] = line.ptr;
+        built += 1;
+    }
+    return .{ .ptrs = ptrs, .entries = entries };
+}
+
+fn verifyPengTuiPtySession(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    env: *const std.process.Environ.Map,
+) !void {
+    if (comptime !has_posix_pty) {
+        std.log.info("Skipping peng-tui PTY smoke test on non-POSIX", .{});
+        return;
+    }
+
+    const open_flags: c_int = @intCast(@backingInt(std.c.O{
+        .ACCMODE = .RDWR,
+        .NOCTTY = true,
+    }));
+    const master_raw = pty_c.posix_openpt(open_flags);
+    if (master_raw < 0) {
+        std.log.warn(
+            "Skipping peng-tui PTY smoke test: posix_openpt unavailable",
+            .{},
+        );
+        return;
+    }
+    const master: std.posix.fd_t = @intCast(master_raw);
+    defer _ = std.c.close(master);
+
+    if (pty_c.grantpt(master) != 0 or pty_c.unlockpt(master) != 0) {
+        return error.PtySetupFailed;
+    }
+    const slave_name = pty_c.ptsname(master) orelse return error.PtyNameFailed;
+
+    const ws: std.c.winsize = .{
+        .row = 24,
+        .col = 80,
+        .xpixel = 640,
+        .ypixel = 384,
+    };
+    setPtyWinsize(master, &ws);
+
+    var out_pipe: [2]std.posix.fd_t = undefined;
+    if (std.c.pipe(&out_pipe) != 0) return error.PipeFailed;
+    defer _ = std.c.close(out_pipe[0]);
+    var write_fd_open = true;
+    defer if (write_fd_open) {
+        _ = std.c.close(out_pipe[1]);
+    };
+
+    var envp = try buildPosixEnvp(gpa, env);
+    defer envp.deinit(gpa);
+
+    const bin_z: [*:0]const u8 = "./zig-out/bin/peng-tui";
+    const argv = [_:null]?[*:0]const u8{
+        bin_z,
+        "--protocol",
+        "halfblocks",
+        "--no-thumb-cache",
+        "testfiles/images/000_0_1024x682.jpg",
+    };
+
+    const pid = std.c.fork();
+    if (pid < 0) return error.ForkFailed;
+    if (pid == 0) {
+        _ = std.c.close(master);
+        _ = std.c.close(out_pipe[0]);
+        _ = std.c.setsid();
+
+        const slave = std.c.open(slave_name, .{ .ACCMODE = .RDWR });
+        if (slave < 0) std.c._exit(125);
+        setControllingTty(slave);
+        _ = std.c.dup2(slave, 0);
+        _ = std.c.dup2(out_pipe[1], 1);
+        const devnull = std.c.open("/dev/null", .{ .ACCMODE = .WRONLY });
+        if (devnull >= 0) {
+            _ = std.c.dup2(devnull, 2);
+            if (devnull > 2) _ = std.c.close(devnull);
+        }
+        if (slave > 2) _ = std.c.close(slave);
+        if (out_pipe[1] > 2) _ = std.c.close(out_pipe[1]);
+
+        _ = std.c.execve(bin_z, &argv, envp.ptrs.ptr);
+        std.c._exit(127);
+    }
+
+    _ = std.c.close(out_pipe[1]);
+    write_fd_open = false;
+
+    var child_reaped = false;
+    defer if (!child_reaped) {
+        _ = std.c.kill(pid, .KILL);
+        var st: c_int = 0;
+        waitpidBlockingRetry(pid, &st);
+    };
+
+    var pty_out: std.ArrayList(u8) = .empty;
+    defer pty_out.deinit(gpa);
+    var stdout_out: std.ArrayList(u8) = .empty;
+    defer stdout_out.deinit(gpa);
+
+    var da1_replied = false;
+    var sent_pick = false;
+    var sent_quit = false;
+    var pipe_eof = false;
+
+    const deadline = std.Io.Clock.awake.now(io).addDuration(.fromSeconds(10));
+    var buf: [4096]u8 = undefined;
+    var child_status: c_int = 0;
+
+    while (std.Io.Clock.awake.now(io).nanoseconds < deadline.nanoseconds) {
+        var pfds = [_]std.c.pollfd{
+            .{ .fd = master, .events = std.c.POLL.IN, .revents = 0 },
+            .{
+                .fd = if (pipe_eof) -1 else out_pipe[0],
+                .events = std.c.POLL.IN,
+                .revents = 0,
+            },
+        };
+        const rc = std.c.poll(&pfds, pfds.len, 25);
+        var made_progress = false;
+        if (rc > 0) {
+            if ((pfds[0].revents & std.c.POLL.IN) != 0) {
+                const n = std.c.read(master, &buf, buf.len);
+                if (n > 0) {
+                    try pty_out.appendSlice(gpa, buf[0..@intCast(n)]);
+                    made_progress = true;
+                }
+            }
+            if ((pfds[1].revents & std.c.POLL.IN) != 0) {
+                const n = std.c.read(out_pipe[0], &buf, buf.len);
+                if (n > 0) {
+                    try stdout_out.appendSlice(gpa, buf[0..@intCast(n)]);
+                    made_progress = true;
+                } else if (n == 0) {
+                    pipe_eof = true;
+                }
+            } else if ((pfds[1].revents &
+                (std.c.POLL.HUP | std.c.POLL.ERR | std.c.POLL.NVAL)) != 0)
+            {
+                pipe_eof = true;
+            }
+        }
+
+        if (!da1_replied and
+            (std.mem.find(u8, pty_out.items, "\x1b[c") != null or
+                std.mem.find(u8, pty_out.items, "\x1b[0c") != null))
+        {
+            try writeAllFd(master, "\x1b[?62c");
+            da1_replied = true;
+            made_progress = true;
+        }
+
+        if (!sent_pick and
+            std.mem.find(u8, pty_out.items, "\x1b[?1049h") != null and
+            std.mem.find(u8, pty_out.items, "000_0_1024x682.jpg") != null and
+            std.mem.find(u8, pty_out.items, "\xe2\x96\x80") != null)
+        {
+            try writeAllFd(master, "z");
+            sent_pick = true;
+            made_progress = true;
+        }
+
+        if (sent_pick and !sent_quit and
+            std.mem.find(u8, pty_out.items, "Flagged as Pick") != null)
+        {
+            try writeAllFd(master, "q");
+            sent_quit = true;
+            made_progress = true;
+        }
+
+        const wpid = std.c.waitpid(pid, &child_status, std.c.W.NOHANG);
+        if (wpid == pid) {
+            child_reaped = true;
+            break;
+        }
+        if (rc > 0 and !made_progress) {
+            std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};
+        }
+    }
+
+    if (!child_reaped) {
+        std.log.err(
+            "peng-tui PTY smoke timed out (da1={}, pick={}, quit={})",
+            .{ da1_replied, sent_pick, sent_quit },
+        );
+        return error.TuiPtyTimeout;
+    }
+
+    // Drain any buffered bytes remaining on the PTY master (e.g. final
+    // `\x1b[?1049l` alt-screen teardown) and stdout pipe after child exit.
+    while (true) {
+        var master_pfd = [_]std.c.pollfd{.{
+            .fd = master,
+            .events = std.c.POLL.IN,
+            .revents = 0,
+        }};
+        const prc = std.c.poll(&master_pfd, 1, 0);
+        if (prc < 0 and std.posix.errno(prc) == .INTR) continue;
+        if (prc <= 0 or (master_pfd[0].revents & std.c.POLL.IN) == 0) break;
+        const n = std.c.read(master, &buf, buf.len);
+        if (n < 0 and std.posix.errno(n) == .INTR) continue;
+        if (n <= 0) break;
+        try pty_out.appendSlice(gpa, buf[0..@intCast(n)]);
+    }
+    while (!pipe_eof) {
+        const n = std.c.read(out_pipe[0], &buf, buf.len);
+        if (n < 0 and std.posix.errno(n) == .INTR) continue;
+        if (n <= 0) break;
+        try stdout_out.appendSlice(gpa, buf[0..@intCast(n)]);
+    }
+
+    if (!std.c.W.IFEXITED(@bitCast(child_status)) or
+        std.c.W.EXITSTATUS(@bitCast(child_status)) != 0)
+    {
+        std.log.err("peng-tui exited with status {d}", .{child_status});
+        return error.TuiPtyExitFailure;
+    }
+    if (!sent_pick or !sent_quit) {
+        return error.TuiPtyMissingInteractiveSteps;
+    }
+    if (std.mem.find(u8, pty_out.items, "\x1b[?1049l") == null) {
+        return error.TuiPtyMissingAltScreenTeardown;
+    }
+    if (std.mem.find(u8, stdout_out.items, "PICK\t") == null or
+        std.mem.find(u8, stdout_out.items, "000_0_1024x682.jpg") == null)
+    {
+        std.log.err(
+            "Expected PICK TSV on peng-tui stdout, got: '{s}'",
+            .{stdout_out.items},
+        );
+        return error.TuiPtyMissingPickTsv;
+    }
+}
+
+fn verifyPengTuiCli(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    base_env: *const std.process.Environ.Map,
+) !void {
+    std.log.info("Verifying peng-tui headless CLI and PTY smoke tests", .{});
+
+    var env = try base_env.clone(gpa);
+    defer env.deinit();
+    try env.put("TERM", "xterm-256color");
+    try env.put("COLORTERM", "truecolor");
+    _ = env.swapRemove("TMUX");
+    _ = env.swapRemove("SSH_CLIENT");
+    _ = env.swapRemove("SSH_CONNECTION");
+    _ = env.swapRemove("SSH_TTY");
+
+    const bin = "./zig-out/bin/peng-tui";
+
+    // 1. --help
+    {
+        const out = try runCliExpectOk(gpa, io, &env, &.{ bin, "--help" });
+        defer gpa.free(out);
+        if (std.mem.find(u8, out, "Usage: peng-tui") == null) {
+            return error.TuiHelpMissingUsage;
+        }
+    }
+
+    // 2. Invalid CLI flag exits non-zero
+    try runCliExpectFail(gpa, io, &env, &.{ bin, "--bogus-flag-xyz" });
+
+    // 3. Full headless GPU + vaxis PTY session (render, pick, quit, TSV stdout)
+    try verifyPengTuiPtySession(gpa, io, &env);
+}
+
 /// Visual regression and integration test harness runner that executes automated
 /// IPC test sequences and compares screenshots against goldens.
 pub fn main(init: std.process.Init) !void {
@@ -641,7 +1460,7 @@ pub fn main(init: std.process.Init) !void {
     defer args_it.deinit();
 
     var update_baselines = false;
-    var max_tolerance_pct: f64 = 2.0;
+    var max_tolerance_pct: f64 = 0.25;
 
     while (args_it.next()) |arg| {
         if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
@@ -654,7 +1473,7 @@ pub fn main(init: std.process.Init) !void {
                 \\Options:
                 \\  -h, --help           Show this help message and exit
                 \\  --update-baselines   Update golden baseline screenshots
-                \\  --tolerance <pct>    Max allowed pixel diff pct (default: 2.0%)
+                \\  --tolerance <pct>    Max pixel diff % (default: 0.25)
                 \\  --max-diff-pct <pct> Alias for --tolerance
                 \\
             ;
@@ -763,7 +1582,8 @@ pub fn main(init: std.process.Init) !void {
         std.log.err("SDL_Init failed", .{});
         return error.SDLInitFailed;
     }
-    defer sdl.quit();
+    var sdl_initialized = true;
+    defer if (sdl_initialized) sdl.quit();
 
     const base_dir = "testfiles/golden-screenshots";
     const run_dir = "testfiles/current-run";
@@ -839,9 +1659,11 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    // Scaling Filters (Standard / Fit-to-Window)
+    // Scaling Filters (Downscaled 0.75x so Lanczos3 and Mitchell kernels both
+    // resample non-trivially and differ from linear 1:1 init.png)
     {
         try harness.send("reset_adjustments");
+        try harness.send("zoom 0.75");
         try harness.send("filter mitchell");
         if (try harness.verify("filter_mitchell.png", "filter_mitchell.png")) {
             steps_with_discrepancies += 1;
@@ -850,6 +1672,21 @@ pub fn main(init: std.process.Init) !void {
         if (try harness.verify("filter_lanczos3.png", "filter_lanczos3.png")) {
             steps_with_discrepancies += 1;
         }
+        try harness.expectDifferent(
+            base_dir,
+            "init.png",
+            run_dir,
+            "filter_lanczos3.png",
+            5.0,
+        );
+        try harness.expectDifferent(
+            run_dir,
+            "filter_mitchell.png",
+            run_dir,
+            "filter_lanczos3.png",
+            0.5,
+        );
+        try harness.send("reset_view");
         try harness.send("filter linear");
     }
 
@@ -899,11 +1736,33 @@ pub fn main(init: std.process.Init) !void {
         if (try harness.verify("scale_crop.png", "scale_crop.png")) {
             steps_with_discrepancies += 1;
         }
+        // Use an 812x1024 portrait image taller than the 1024x768 viewport so
+        // `scale none` (1:1) differs visibly from `scale full` (0.75x fit).
+        try harness.send("scale full");
+        try harness.send("open testfiles/images/023_23_812x1024.jpg");
+        try harness.send("wait_load");
+        try harness.captureOnly("scale_fit_tall.png");
         try harness.send("scale none");
         if (try harness.verify("scale_original.png", "scale_original.png")) {
             steps_with_discrepancies += 1;
         }
+        try harness.expectDifferent(
+            run_dir,
+            "scale_fit_tall.png",
+            run_dir,
+            "scale_original.png",
+            5.0,
+        );
+        try harness.expectDifferent(
+            base_dir,
+            "init.png",
+            run_dir,
+            "scale_original.png",
+            5.0,
+        );
         try harness.send("scale full");
+        try harness.send("open testfiles/images/000_0_1024x682.jpg");
+        try harness.send("wait_load");
     }
 
     // Action Palette
@@ -1122,6 +1981,25 @@ pub fn main(init: std.process.Init) !void {
         try harness.send("view default");
     }
 
+    // CBZ Archive End-to-End Loading & Page Navigation (testfiles/sample.cbz)
+    {
+        try harness.send("open testfiles/sample.cbz");
+        try harness.send("wait_load");
+        if (try harness.verify("cbz_page_0.png", "init.png")) {
+            steps_with_discrepancies += 1;
+        }
+        try harness.send("next");
+        try harness.send("wait_load");
+        if (try harness.verify("cbz_page_1.png", "next_image.png")) {
+            steps_with_discrepancies += 1;
+        }
+        try harness.send("prev");
+        try harness.send("wait_load");
+        if (try harness.verify("cbz_page_0_back.png", "init.png")) {
+            steps_with_discrepancies += 1;
+        }
+    }
+
     // Safety Validation Tests
     {
         try harness.expectFailure("zoom nan");
@@ -1185,6 +2063,14 @@ pub fn main(init: std.process.Init) !void {
         init.environ_map,
         runner_pid,
     );
+    try verifyPengPreviewCli(gpa, init.io, init.environ_map, runner_pid);
+    try verifyPengPrecacheCli(gpa, init.io, init.environ_map, runner_pid);
+
+    // Tear down SDL before spawning the POSIX PTY child for `peng-tui` so
+    // `fork()` runs cleanly in a single-threaded process.
+    sdl.quit();
+    sdl_initialized = false;
+    try verifyPengTuiCli(gpa, init.io, init.environ_map);
 
     if (steps_with_discrepancies > 0) {
         std.log.err(
