@@ -304,3 +304,104 @@ test "ViewerState.resetToDefaults restores configured startup defaults" {
         viewer.navigation.triage.view_mode,
     );
 }
+
+test "ViewerState putRotation insert, overwrite, clearRotationMap, and OOM" {
+    const allocator = std.testing.allocator;
+    var viewer = try ViewerState.initHeadless(allocator);
+    defer viewer.deinit(allocator);
+
+    try viewer.putRotation(allocator, "/photos/a.jpg", 90.0);
+    try viewer.putRotation(allocator, "/photos/b.jpg", 180.0);
+    try std.testing.expectEqual(@as(usize, 2), viewer.rotation_map.count());
+    try std.testing.expectEqual(
+        @as(?f32, 90.0),
+        viewer.rotation_map.get("/photos/a.jpg"),
+    );
+
+    // Overwriting an existing key updates angle without leaking the duped key.
+    try viewer.putRotation(allocator, "/photos/a.jpg", 270.0);
+    try std.testing.expectEqual(@as(usize, 2), viewer.rotation_map.count());
+    try std.testing.expectEqual(
+        @as(?f32, 270.0),
+        viewer.rotation_map.get("/photos/a.jpg"),
+    );
+
+    viewer.clearRotationMap(allocator);
+    try std.testing.expectEqual(@as(usize, 0), viewer.rotation_map.count());
+
+    // Map remains usable after clearRotationMap.
+    try viewer.putRotation(allocator, "/photos/c.jpg", 90.0);
+    try std.testing.expectEqual(
+        @as(?f32, 90.0),
+        viewer.rotation_map.get("/photos/c.jpg"),
+    );
+
+    const OomProbe = struct {
+        fn run(alloc: std.mem.Allocator) !void {
+            var v = try ViewerState.initHeadless(alloc);
+            defer v.deinit(alloc);
+            try v.putRotation(alloc, "/photos/one.jpg", 90.0);
+            try v.putRotation(alloc, "/photos/one.jpg", 180.0);
+            try v.putRotation(alloc, "/photos/two.jpg", 270.0);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(allocator, OomProbe.run, .{});
+}
+
+test "ViewerState settleSuspendedMotion settles animations and clears motion" {
+    const allocator = std.testing.allocator;
+    var viewer = try ViewerState.initHeadless(allocator);
+    defer viewer.deinit(allocator);
+
+    viewer.animations.start(.edit_panel, 1.0, 200.0, .ease_out_cubic);
+    viewer.animations.setImmediate(.image_crossfade, 0.35);
+    viewer.image_transition = .{
+        .dissolving = .{
+            .prev_index = 2,
+            .prev_rotation = 90.0,
+        },
+    };
+    viewer.drag_state = .{
+        .viewport = .{ .last_x = 120.0, .last_y = 80.0 },
+    };
+    viewer.pan_controller.tap = .{
+        .active = .{
+            .direction = .{ .right = true },
+            .remaining_px = 64.0,
+        },
+    };
+    viewer.zoom_controller.phase = .{
+        .tap = .{
+            .direction = .in,
+            .remaining_log = 0.2,
+        },
+    };
+    try std.testing.expect(viewer.hasActiveAnimation());
+    try std.testing.expectEqual(
+        @as(?usize, 2),
+        viewer.getTransitionPrevIndex(),
+    );
+
+    viewer.settleSuspendedMotion();
+
+    try std.testing.expect(!viewer.hasActiveAnimation());
+    try std.testing.expectEqual(
+        @as(f32, 1.0),
+        viewer.animations.get(.edit_panel),
+    );
+    try std.testing.expectEqual(
+        @as(f32, 1.0),
+        viewer.animations.get(.image_crossfade),
+    );
+    try std.testing.expectEqual(
+        types.ImageTransition.none,
+        viewer.image_transition,
+    );
+    try std.testing.expectEqual(
+        @as(?usize, null),
+        viewer.getTransitionPrevIndex(),
+    );
+    try std.testing.expectEqual(types.DragState.none, viewer.drag_state);
+    try std.testing.expect(!viewer.pan_controller.isBusy());
+    try std.testing.expect(!viewer.zoom_controller.isBusy());
+}

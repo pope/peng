@@ -876,3 +876,350 @@ test "CachedHalfblocks caches cells, blits clamped, and clears on invalid" {
     }, crop);
     try std.testing.expectEqual(@as(usize, 0), hb.cells.items.len);
 }
+
+test "CachedPostRenderPayload one-shot cleanup vs markDelivered ownership" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    const rgba = [_]u8{ 255, 0, 0, 255 };
+
+    // 1. Undelivered one_shot_pending unlinks backing temp file on clear().
+    const tr1 = try termgfx.writePixelsKitty(
+        io,
+        &rgba,
+        4,
+        .{ .w = 1, .h = 1 },
+        .rgba,
+        .temp_file,
+    );
+    var p1: CachedPostRenderPayload = .{
+        .dirty = true,
+        .delivery = .{ .one_shot_pending = tr1 },
+    };
+    defer p1.deinit(gpa, io);
+    try p1.bytes.appendSlice(gpa, "PAYLOAD1");
+    {
+        const f = try std.Io.Dir.openFileAbsolute(io, tr1.name(), .{});
+        f.close(io);
+    }
+    p1.clear(io);
+    try std.testing.expect(!p1.dirty);
+    try std.testing.expectEqual(@as(usize, 0), p1.bytes.items.len);
+    try std.testing.expectError(
+        error.FileNotFound,
+        std.Io.Dir.openFileAbsolute(io, tr1.name(), .{}),
+    );
+
+    // 2. markDelivered transfers file ownership to terminal (does not unlink)
+    // and clears buffered bytes so subsequent clear/deinit do not unlink it.
+    const tr2 = try termgfx.writePixelsKitty(
+        io,
+        &rgba,
+        4,
+        .{ .w = 1, .h = 1 },
+        .rgba,
+        .temp_file,
+    );
+    var delivered = false;
+    defer if (delivered) tr2.cleanup(io);
+    {
+        var p2: CachedPostRenderPayload = .{
+            .dirty = true,
+            .delivery = .{ .one_shot_pending = tr2 },
+        };
+        defer p2.deinit(gpa, io);
+        try p2.bytes.appendSlice(gpa, "PAYLOAD2");
+        p2.markDelivered();
+        delivered = true;
+        try std.testing.expect(!p2.dirty);
+        try std.testing.expectEqual(@as(usize, 0), p2.bytes.items.len);
+        switch (p2.delivery) {
+            .one_shot_consumed => {},
+            .reusable, .one_shot_pending => return error.TestUnexpectedResult,
+        }
+    }
+    // File still exists because terminal owns unlinking after markDelivered.
+    const f2 = try std.Io.Dir.openFileAbsolute(io, tr2.name(), .{});
+    f2.close(io);
+}
+
+test "PresentationState lifecycle and commitEncodedFrame across backends" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    var env_map: std.process.Environ.Map = .init(gpa);
+    defer env_map.deinit();
+
+    var aw = std.Io.Writer.Allocating.init(gpa);
+    defer aw.deinit();
+
+    var vx = try vaxis.init(io, gpa, &env_map, .{});
+    defer vx.deinit(gpa, &aw.writer);
+    vx.caps.kitty_graphics = true;
+
+    const Pres = PresentationState(u64, u64);
+    var pres: Pres = .{};
+    defer pres.deinit(gpa, io, &vx, &aw.writer);
+
+    const crop1: ImageCellCrop = .{
+        .col_off = 0,
+        .row_off = 0,
+        .cols = 4,
+        .rows = 2,
+        .px = .{ .w = 32, .h = 32 },
+    };
+    const crop2: ImageCellCrop = .{
+        .col_off = 1,
+        .row_off = 0,
+        .cols = 2,
+        .rows = 2,
+        .px = .{ .w = 16, .h = 32 },
+    };
+
+    try std.testing.expect(!pres.hasActiveContent());
+    try std.testing.expectEqual(UiImageState.none, pres.uiImageState(true));
+
+    // 1. commitEncodedFrame with vaxis_kitty_pre_encoded transmits ID 1,
+    // second commit defers ID 1 free until flushPendingKittyFree.
+    var b64_1: std.ArrayList(u8) = .empty;
+    try b64_1.appendSlice(gpa, "AAAA");
+    var frame1: EncodedFrame(u64) = .{
+        .payload = .{
+            .vaxis_kitty_pre_encoded = .{
+                .b64 = b64_1,
+                .w = 1,
+                .h = 1,
+                .format = .rgba,
+            },
+        },
+        .crop = crop1,
+        .key = 1,
+        .quality = .full,
+        .half_res = false,
+        .generation = 1,
+        .encode_ms = 0.1,
+        .gpu_pass_ms = 0.1,
+    };
+    defer frame1.deinit(gpa, io);
+    try commitEncodedFrame(
+        u64,
+        u64,
+        gpa,
+        gpa,
+        io,
+        &vx,
+        &aw.writer,
+        &pres,
+        &frame1,
+    );
+    try std.testing.expect(pres.hasActiveContent());
+    const id1 = switch (pres.uiImageState(true)) {
+        .kitty => |k| k.id,
+        .none, .other => return error.TestUnexpectedResult,
+    };
+    try std.testing.expectEqual(UiImageState.none, pres.uiImageState(false));
+
+    // Second frame with local_kitty_fallback_err sets warning latch once.
+    var b64_2: std.ArrayList(u8) = .empty;
+    try b64_2.appendSlice(gpa, "BBBB");
+    var frame2: EncodedFrame(u64) = .{
+        .payload = .{
+            .vaxis_kitty_pre_encoded = .{
+                .b64 = b64_2,
+                .w = 1,
+                .h = 1,
+                .format = .rgba,
+            },
+        },
+        .crop = crop1,
+        .key = 2,
+        .quality = .full,
+        .half_res = true,
+        .generation = 1,
+        .encode_ms = 0.1,
+        .gpu_pass_ms = 0.1,
+        .local_kitty_fallback_err = error.AccessDenied,
+    };
+    defer frame2.deinit(gpa, io);
+    {
+        const prev_log = std.testing.log_level;
+        std.testing.log_level = .err;
+        defer std.testing.log_level = prev_log;
+        try commitEncodedFrame(
+            u64,
+            u64,
+            gpa,
+            gpa,
+            io,
+            &vx,
+            &aw.writer,
+            &pres,
+            &frame2,
+        );
+    }
+    try std.testing.expect(pres.warned_local_kitty_fallback);
+    switch (pres.content) {
+        .kitty_vaxis => |kv| {
+            try std.testing.expectEqual(@as(?u32, id1), kv.pending_free_id);
+        },
+        .none, .kitty_reuse, .halfblocks, .post_render => {
+            return error.TestUnexpectedResult;
+        },
+    }
+
+    aw.clearRetainingCapacity();
+    pres.flushPendingKittyFree(&vx, &aw.writer);
+    try std.testing.expect(std.mem.find(u8, aw.written(), "a=d") != null);
+    switch (pres.content) {
+        .kitty_vaxis => |kv| {
+            try std.testing.expectEqual(@as(?u32, null), kv.pending_free_id);
+        },
+        .none, .kitty_reuse, .halfblocks, .post_render => {
+            return error.TestUnexpectedResult;
+        },
+    }
+
+    // 2. commitEncodedFrame with vaxis_kitty_transfer hands transfer to vaxis
+    // and nulls frame.payload.vaxis_kitty_transfer.transfer.
+    const rgba = [_]u8{ 10, 20, 30, 255 };
+    const tr = try termgfx.writePixelsKitty(
+        io,
+        &rgba,
+        4,
+        .{ .w = 1, .h = 1 },
+        .rgba,
+        .temp_file,
+    );
+    var committed_tr = false;
+    defer if (committed_tr) tr.cleanup(io);
+    var frame_tr: EncodedFrame(u64) = .{
+        .payload = .{
+            .vaxis_kitty_transfer = .{
+                .transfer = tr,
+                .w = 1,
+                .h = 1,
+            },
+        },
+        .crop = crop1,
+        .key = 3,
+        .quality = .full,
+        .half_res = false,
+        .generation = 1,
+        .encode_ms = 0.1,
+        .gpu_pass_ms = 0.1,
+    };
+    defer frame_tr.deinit(gpa, io);
+    aw.clearRetainingCapacity();
+    try commitEncodedFrame(
+        u64,
+        u64,
+        gpa,
+        gpa,
+        io,
+        &vx,
+        &aw.writer,
+        &pres,
+        &frame_tr,
+    );
+    committed_tr = true;
+    switch (frame_tr.payload) {
+        .vaxis_kitty_transfer => |vt| try std.testing.expect(
+            vt.transfer == null,
+        ),
+        .vaxis_kitty_pre_encoded, .post_render => {
+            return error.TestUnexpectedResult;
+        },
+    }
+    try std.testing.expect(std.mem.find(u8, aw.written(), "t=t") != null);
+
+    // 3. commitEncodedFrame with post_render swaps buffers and triggers
+    // kitty_fallback delete + refresh when crop shrinks; markPostRenderDirty
+    // sets needs_retransmit for one_shot_consumed.
+    var pr_bytes1: std.ArrayList(u8) = .empty;
+    try pr_bytes1.appendSlice(gpa, "KITTY_FALLBACK_1");
+    var frame_pr1: EncodedFrame(u64) = .{
+        .payload = .{
+            .post_render = .{
+                .bytes = pr_bytes1,
+                .display_dims = .{ .w = 32, .h = 32 },
+                .kitty_fallback = .direct,
+                .delivery = .one_shot_consumed,
+            },
+        },
+        .crop = crop1,
+        .key = 4,
+        .quality = .full,
+        .half_res = false,
+        .generation = 1,
+        .encode_ms = 0.1,
+        .gpu_pass_ms = 0.1,
+    };
+    defer frame_pr1.deinit(gpa, io);
+    try commitEncodedFrame(
+        u64,
+        u64,
+        gpa,
+        gpa,
+        io,
+        &vx,
+        &aw.writer,
+        &pres,
+        &frame_pr1,
+    );
+    pres.last_key = 4;
+    pres.markPostRenderDirty();
+    try std.testing.expect(pres.last_key == null);
+    try std.testing.expect(pres.needs_retransmit);
+
+    var pr_bytes2: std.ArrayList(u8) = .empty;
+    try pr_bytes2.appendSlice(gpa, "KITTY_FALLBACK_2");
+    var frame_pr2: EncodedFrame(u64) = .{
+        .payload = .{
+            .post_render = .{
+                .bytes = pr_bytes2,
+                .display_dims = .{ .w = 16, .h = 32 },
+                .kitty_fallback = .direct,
+                .delivery = .reusable,
+            },
+        },
+        .crop = crop2,
+        .key = 5,
+        .quality = .full,
+        .half_res = false,
+        .generation = 1,
+        .encode_ms = 0.1,
+        .gpu_pass_ms = 0.1,
+    };
+    defer frame_pr2.deinit(gpa, io);
+    aw.clearRetainingCapacity();
+    try commitEncodedFrame(
+        u64,
+        u64,
+        gpa,
+        gpa,
+        io,
+        &vx,
+        &aw.writer,
+        &pres,
+        &frame_pr2,
+    );
+    try std.testing.expect(std.mem.find(u8, aw.written(), "a=d") != null);
+    switch (pres.content) {
+        .post_render => |pr| try std.testing.expectEqualStrings(
+            "KITTY_FALLBACK_2",
+            pr.payload.bytes.items,
+        ),
+        .none, .kitty_vaxis, .kitty_reuse, .halfblocks => {
+            return error.TestUnexpectedResult;
+        },
+    }
+
+    // 4. setKittyReuse -> clearImage emits reserved ID delete (d=I) and resets.
+    pres.setKittyReuse(gpa, io, &vx, &aw.writer, crop2, false, null);
+    aw.clearRetainingCapacity();
+    pres.clearImage(gpa, io, &vx, &aw.writer);
+    try std.testing.expect(!pres.hasActiveContent());
+    try std.testing.expect(
+        std.mem.find(u8, aw.written(), "d=I,i=2147483646") != null,
+    );
+}

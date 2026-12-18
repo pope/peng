@@ -656,3 +656,93 @@ test "writeRgb24KittyTempFile writes tightly packed RGB24 and sets format" {
         10, 11, 12, 13, 14, 15, 16, 17, 18,
     }, data);
 }
+
+test "writePixelsKitty POSIX SHM writes multi-batch strided rows cleanly" {
+    if (comptime !has_posix_shm) return error.SkipZigTest;
+    const io = std.testing.io;
+    const alloc = std.testing.allocator;
+
+    // 1. Strided h = 270 (> 256 iovec batch limit) verifies multi-batch writev
+    // without leaking row padding bytes, plus shm_open readback & cleanup.
+    const w: u32 = 3;
+    const h: u32 = 270;
+    const row_bytes: usize = w * 4;
+    const pitch: usize = row_bytes + 4;
+    const pixels = try alloc.alloc(u8, pitch * h);
+    defer alloc.free(pixels);
+    @memset(pixels, 0xEE);
+
+    const expected = try alloc.alloc(u8, row_bytes * h);
+    defer alloc.free(expected);
+    for (0..h) |y| {
+        for (0..row_bytes) |x| {
+            const v: u8 = @truncate(y * 13 + x * 7 + 1);
+            pixels[y * pitch + x] = v;
+            expected[y * row_bytes + x] = v;
+        }
+    }
+
+    const res = try writePixelsKitty(
+        io,
+        pixels,
+        pitch,
+        .{ .w = w, .h = h },
+        .rgba,
+        .shm,
+    );
+    var cleaned = false;
+    defer if (!cleaned) res.cleanup(io);
+
+    try std.testing.expectEqual(KittyTransferKind.shared_memory, res.kind);
+    try std.testing.expectEqual(KittyTransferFormat.rgba, res.format);
+    try std.testing.expect(std.mem.startsWith(u8, res.name(), "/peng-"));
+
+    var name_z: [max_kitty_path_len + 1]u8 = undefined;
+    @memcpy(name_z[0..res.name().len], res.name());
+    name_z[res.name().len] = 0;
+    const rdonly: c_int = @intCast(@backingInt(std.c.O{ .ACCMODE = .RDONLY }));
+    {
+        const raw_fd = if (comptime builtin.os.tag.isDarwin())
+            std.c.shm_open(@ptrCast(&name_z), rdonly, @as(c_uint, 0))
+        else
+            std.c.shm_open(@ptrCast(&name_z), rdonly, @as(std.c.mode_t, 0));
+        try std.testing.expect(raw_fd >= 0);
+        const fd: std.posix.fd_t = @intCast(raw_fd);
+        defer _ = std.c.close(fd);
+
+        const mapped = try std.posix.mmap(
+            null,
+            expected.len,
+            .{ .READ = true },
+            .{ .TYPE = .SHARED },
+            fd,
+            0,
+        );
+        defer std.posix.munmap(mapped);
+        try std.testing.expectEqualSlices(u8, expected, mapped);
+    }
+
+    res.cleanup(io);
+    cleaned = true;
+    const after_fd = if (comptime builtin.os.tag.isDarwin())
+        std.c.shm_open(@ptrCast(&name_z), rdonly, @as(c_uint, 0))
+    else
+        std.c.shm_open(@ptrCast(&name_z), rdonly, @as(std.c.mode_t, 0));
+    if (after_fd >= 0) {
+        _ = std.c.close(@intCast(after_fd));
+    }
+    try std.testing.expect(after_fd < 0);
+
+    // 2. Tightly packed RGB24 via .auto exercises writeAllFd fast path.
+    const tight_rgb = [_]u8{ 1, 2, 3, 4, 5, 6 };
+    const tight_res = try writePixelsKitty(
+        io,
+        &tight_rgb,
+        6,
+        .{ .w = 2, .h = 1 },
+        .rgb,
+        .auto,
+    );
+    defer tight_res.cleanup(io);
+    try std.testing.expectEqual(KittyTransferFormat.rgb, tight_res.format);
+}

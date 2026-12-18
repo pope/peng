@@ -936,3 +936,101 @@ test "writeKittyStandard and U=1 support shared_memory (t=s) and image_id" {
         aw4.written(),
     );
 }
+
+test "writeKittyDelete, writeKittyTransmit, and writeKittyPlace formatting" {
+    const alloc = std.testing.allocator;
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    defer aw.deinit();
+
+    // 1. writeKittyDelete: direct vs tmux, all vs by_id (i vs I).
+    try writeKittyDelete(&aw.writer, .all, .direct);
+    try std.testing.expectEqualStrings("\x1b_Ga=d,d=A,q=2\x1b\\", aw.written());
+
+    aw.clearRetainingCapacity();
+    try writeKittyDelete(
+        &aw.writer,
+        .{ .by_id = .{ .id = 7, .free_data = false } },
+        .direct,
+    );
+    try std.testing.expectEqualStrings(
+        "\x1b_Ga=d,d=i,i=7,q=2\x1b\\",
+        aw.written(),
+    );
+
+    aw.clearRetainingCapacity();
+    try writeKittyDelete(
+        &aw.writer,
+        .{ .by_id = .{ .id = 9, .free_data = true } },
+        .tmux_passthrough,
+    );
+    try std.testing.expectEqualStrings(
+        "\x1bPtmux;\x1b\x1b_Ga=d,d=I,i=9,q=2\x1b\x1b\\\x1b\\",
+        aw.written(),
+    );
+
+    aw.clearRetainingCapacity();
+    try writeKittyDelete(&aw.writer, .all, .tmux_unicode_placeholders);
+    try std.testing.expectEqualStrings(
+        "\x1bPtmux;\x1b\x1b_Ga=d,d=A,q=2\x1b\x1b\\\x1b\\",
+        aw.written(),
+    );
+
+    // 2. writeKittyTransmit: SHM RGB24 + temp_file RGBA32 + full placement.
+    var shm_tr: KittyTransferResult = .{
+        .kind = .shared_memory,
+        .format = .rgb,
+        .dims = .{ .w = 64, .h = 32 },
+    };
+    const shm_name = "/peng-a";
+    @memcpy(shm_tr.name_buf[0..shm_name.len], shm_name);
+    shm_tr.name_len = shm_name.len;
+
+    const placement: KittyTransmitPlacement = .{
+        .image_id = 42,
+        .placement_id = 3,
+        .z_index = -5,
+        .no_cursor_move = true,
+        .cell_x_offset = 2,
+        .cell_y_offset = 4,
+        .cols = 12,
+        .rows = 6,
+    };
+    aw.clearRetainingCapacity();
+    try writeKittyTransmit(&aw.writer, shm_tr, placement);
+    try std.testing.expectEqualStrings(
+        "\x1b_Ga=T,f=24,s=64,v=32,i=42,p=3,z=-5," ++
+            "C=1,X=2,Y=4,c=12,r=6,t=s,q=2;L3BlbmctYQ==\x1b\\",
+        aw.written(),
+    );
+
+    var tmp_tr: KittyTransferResult = .{
+        .kind = .temp_file,
+        .format = .rgba,
+        .dims = .{ .w = 8, .h = 4 },
+    };
+    const tmp_name = "/tmp/x";
+    @memcpy(tmp_tr.name_buf[0..tmp_name.len], tmp_name);
+    tmp_tr.name_len = tmp_name.len;
+    aw.clearRetainingCapacity();
+    try writeKittyTransmit(&aw.writer, tmp_tr, .{ .image_id = 5 });
+    try std.testing.expectEqualStrings(
+        "\x1b_Ga=T,f=32,s=8,v=4,i=5,t=t,q=2;L3RtcC94\x1b\\",
+        aw.written(),
+    );
+
+    // 3. writeKittyPlace emits a=p with placement options.
+    aw.clearRetainingCapacity();
+    try writeKittyPlace(&aw.writer, placement);
+    try std.testing.expectEqualStrings(
+        "\x1b_Ga=p,i=42,p=3,z=-5,C=1,X=2,Y=4,c=12,r=6,q=2\x1b\\",
+        aw.written(),
+    );
+
+    // 4. validateKittyTransfer rejects empty names.
+    var empty_tr = shm_tr;
+    empty_tr.name_len = 0;
+    try std.testing.expectError(
+        error.EmptyPayload,
+        validateKittyTransfer(empty_tr),
+    );
+}

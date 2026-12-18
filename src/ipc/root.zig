@@ -1964,8 +1964,240 @@ fn fuzzIpcParsers(_: void, smith: *std.testing.Smith) !void {
     }
 }
 
+fn comptimeSmithSliceSeed(comptime payload: []const u8) []const u8 {
+    return comptime blk: {
+        var out: [4 + payload.len]u8 = undefined;
+        std.mem.writeInt(u32, out[0..4], @intCast(payload.len), .little);
+        @memcpy(out[4..], payload);
+        const final = out;
+        break :blk &final;
+    };
+}
+
 test "fuzz ipc command and response parsers" {
-    try std.testing.fuzz({}, fuzzIpcParsers, .{});
+    try std.testing.fuzz({}, fuzzIpcParsers, .{
+        .corpus = &.{
+            comptimeSmithSliceSeed("zoom 2.5"),
+            comptimeSmithSliceSeed("pan -10 20.5"),
+            comptimeSmithSliceSeed("adjust 0.2 1.1 0.5"),
+            comptimeSmithSliceSeed("tone 0.1 -0.2 0.3 -0.4"),
+            comptimeSmithSliceSeed("color 0.2 -0.1 0.3 0.4"),
+            comptimeSmithSliceSeed("presence 0.25 -0.25"),
+            comptimeSmithSliceSeed("brightness 0.5"),
+            comptimeSmithSliceSeed("scale fit"),
+            comptimeSmithSliceSeed("filter lanczos3"),
+            comptimeSmithSliceSeed("palette action filter"),
+            comptimeSmithSliceSeed(
+                "preview --size 320x240 --format encoded \"/tmp/my img.jpg\"",
+            ),
+            comptimeSmithSliceSeed("open /tmp/photo.jpg"),
+            comptimeSmithSliceSeed("screenshot /tmp/out.png"),
+            comptimeSmithSliceSeed(
+                "{\"ok\":true,\"path\":\"/tmp/a.rgba\",\"w\":64,\"h\":64}\n",
+            ),
+            comptimeSmithSliceSeed(
+                "{\"ok\":false,\"error\":\"InvalidCommand\"}\n",
+            ),
+            comptimeSmithSliceSeed(
+                "{\"ok\":true,\"picks\":[\"a.jpg\"],\"rejects\":[]}\n",
+            ),
+        },
+    });
+}
+
+test "IpcCommand.isAllowedWhenHidden covers every variant exhaustively" {
+    for (std.meta.tags(std.meta.Tag(IpcCommand))) |tag| {
+        const cmd: IpcCommand = switch (tag) {
+            .zoom => .{ .zoom = 1.0 },
+            .pan => .{ .pan = .{ .x = 0, .y = 0 } },
+            .adjust => .{ .adjust = .{ .brightness = 0, .contrast = 1 } },
+            .tone => .{
+                .tone = .{
+                    .highlights = 0,
+                    .shadows = 0,
+                    .whites = 0,
+                    .blacks = 0,
+                },
+            },
+            .color => .{
+                .color = .{
+                    .temperature = 0,
+                    .tint = 0,
+                    .vibrance = 0,
+                    .saturation = 0,
+                },
+            },
+            .presence => .{ .presence = .{ .clarity = 0, .texture = 0 } },
+            .set_param => .{
+                .set_param = .{ .param = .brightness, .value = 0 },
+            },
+            .compare => .{ .compare = .toggle },
+            .edit => .{ .edit = .toggle },
+            .filter => .{ .filter = .linear },
+            .scale => .{ .scale = .full },
+            .manga => .{ .manga = true },
+            .title => .{ .title = .toggle },
+            .snackbar => .{ .snackbar = .toggle },
+            .windowless => .{ .windowless = .toggle },
+            .crossfade => .{ .crossfade = .toggle },
+            .stack_raw_jpeg => .{ .stack_raw_jpeg = .toggle },
+            .toggle_stream => .toggle_stream,
+            .palette => .{ .palette = .{ .kind = .none } },
+            .thumb => .{ .thumb = .toggle },
+            .wait_load => .wait_load,
+            .reset_view => .reset_view,
+            .reset_adjustments => .reset_adjustments,
+            .next => .next,
+            .prev => .prev,
+            .pick => .pick,
+            .reject => .reject,
+            .unflag => .unflag,
+            .selections => .selections,
+            .clear_selections => .clear_selections,
+            .view => .{ .view = .default },
+            .precache => .precache,
+            .close => .close,
+            .quit => .quit,
+            .open => .{ .open = null },
+            .preview => .{
+                .preview = .{
+                    .path = "a.jpg",
+                    .max_dims = .{ .w = 64, .h = 64 },
+                },
+            },
+            .screenshot => .{ .screenshot = "out.png" },
+        };
+        const expected = switch (tag) {
+            .open,
+            .preview,
+            .selections,
+            .clear_selections,
+            .close,
+            .quit,
+            => true,
+            .wait_load,
+            .zoom,
+            .pan,
+            .adjust,
+            .tone,
+            .color,
+            .presence,
+            .set_param,
+            .compare,
+            .edit,
+            .filter,
+            .scale,
+            .manga,
+            .title,
+            .snackbar,
+            .windowless,
+            .crossfade,
+            .stack_raw_jpeg,
+            .toggle_stream,
+            .palette,
+            .thumb,
+            .reset_view,
+            .reset_adjustments,
+            .next,
+            .prev,
+            .pick,
+            .reject,
+            .unflag,
+            .view,
+            .precache,
+            .screenshot,
+            => false,
+        };
+        try std.testing.expectEqual(expected, cmd.isAllowedWhenHidden());
+    }
+}
+
+test "ipc - parse error paths and uncovered commands" {
+    // Uncovered commands: scale, wait_load, prev, palette modes, precache
+    try std.testing.expectEqual(
+        IpcCommand{ .scale = .crop },
+        try IpcCommand.parse("scale fill"),
+    );
+    try std.testing.expectEqual(
+        IpcCommand{ .scale = .none },
+        try IpcCommand.parse("scale 1:1"),
+    );
+    try std.testing.expectEqual(
+        IpcCommand{ .scale = .fit_width },
+        try IpcCommand.parse("scale width"),
+    );
+    try std.testing.expectEqual(
+        IpcCommand{ .palette = .{ .kind = .actions } },
+        try IpcCommand.parse("palette action"),
+    );
+    try std.testing.expectEqual(
+        IpcCommand{ .palette = .{ .kind = .files } },
+        try IpcCommand.parse("palette files"),
+    );
+    try std.testing.expectEqual(
+        IpcCommand{ .palette = .{ .kind = .none } },
+        try IpcCommand.parse("palette none"),
+    );
+    try std.testing.expectEqual(
+        IpcCommand.wait_load,
+        try IpcCommand.parse("wait_load"),
+    );
+    try std.testing.expectEqual(IpcCommand.prev, try IpcCommand.parse("prev"));
+    try std.testing.expectEqual(
+        IpcCommand.precache,
+        try IpcCommand.parse("precache"),
+    );
+
+    // Invalid / boundary inputs assert exact expected errors.
+    try std.testing.expectError(error.UnknownCommand, IpcCommand.parse(""));
+    try std.testing.expectError(error.UnknownCommand, IpcCommand.parse("   "));
+    try std.testing.expectError(
+        error.UnknownCommand,
+        IpcCommand.parse("nonexistent_cmd"),
+    );
+    try std.testing.expectError(
+        error.MissingArgument,
+        IpcCommand.parse("screenshot"),
+    );
+    try std.testing.expectError(
+        error.MissingArgument,
+        IpcCommand.parse("zoom"),
+    );
+    try std.testing.expectError(
+        error.UnknownScale,
+        IpcCommand.parse("scale bogus"),
+    );
+    try std.testing.expectError(
+        error.UnknownFilter,
+        IpcCommand.parse("filter bogus"),
+    );
+    try std.testing.expectError(
+        error.UnknownViewMode,
+        IpcCommand.parse("view bogus"),
+    );
+    try std.testing.expectError(
+        error.UnknownPalette,
+        IpcCommand.parse("palette bogus"),
+    );
+    const invalid_args = [_][]const u8{
+        "zoom NaN",
+        "zoom inf",
+        "zoom -inf",
+        "pan NaN 0",
+        "pan 0 inf",
+        "adjust NaN 1.0",
+        "brightness 0.1 extra",
+        "manga bogus",
+        "title bogus",
+        "edit bogus",
+        "compare bogus",
+    };
+    for (invalid_args) |bad| {
+        try std.testing.expectError(
+            error.InvalidArgument,
+            IpcCommand.parse(bad),
+        );
+    }
 }
 
 test "property ipc JSON response round-trip" {

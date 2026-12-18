@@ -478,3 +478,35 @@ test "MediaEntry.dupe handles all variants without leaking on OOM" {
         .{},
     );
 }
+
+test "MediaEntry.pathsMatch and matchesTarget normalize ./ across variants" {
+    try std.testing.expect(MediaEntry.pathsMatch("a/b.jpg", "a/b.jpg"));
+    try std.testing.expect(MediaEntry.pathsMatch("./a/b.jpg", "a/b.jpg"));
+    try std.testing.expect(MediaEntry.pathsMatch("a/b.jpg", "./a/b.jpg"));
+    try std.testing.expect(MediaEntry.pathsMatch("./a/b.jpg", "./a/b.jpg"));
+    try std.testing.expect(!MediaEntry.pathsMatch("a/b.jpg", "a/c.jpg"));
+    try std.testing.expect(!MediaEntry.pathsMatch("../a.jpg", "a.jpg"));
+
+    const fs: MediaEntry = .{ .filesystem = .{ .path = "./dir/img.png" } };
+    try std.testing.expect(fs.matchesTarget("dir/img.png"));
+    try std.testing.expect(!fs.matchesTarget("dir/other.png"));
+
+    const arch: MediaEntry = .{
+        .archive_entry = .{
+            .archive_path = "books/vol1.cbz",
+            .entry_name = "01.jpg",
+        },
+    };
+    try std.testing.expect(arch.matchesTarget("./books/vol1.cbz"));
+    try std.testing.expect(!arch.matchesTarget("01.jpg"));
+
+    const pair: MediaEntry = .{
+        .pair = .{
+            .raw_path = "./shoot/IMG_0001.ARW",
+            .jpeg_path = "./shoot/IMG_0001.JPG",
+        },
+    };
+    try std.testing.expect(pair.matchesTarget("shoot/IMG_0001.ARW"));
+    try std.testing.expect(pair.matchesTarget("shoot/IMG_0001.JPG"));
+    try std.testing.expect(!pair.matchesTarget("shoot/IMG_0002.JPG"));
+}

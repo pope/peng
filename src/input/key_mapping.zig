@@ -1399,3 +1399,79 @@ test "updateZoomMotion clamping at bounds preserves suppressed_held" {
     try std.testing.expect(!ctrl.prev_held.hasAny());
     try std.testing.expect(!ctrl.isBusy());
 }
+
+test "updateDirectionalPan keys_pressed tap, suppression, and invalid guards" {
+    const empty_keys = [_]Key{};
+    const press_up = [_]Key{.char_k};
+    const press_right = [_]Key{.right};
+
+    // 1. Invalid dt_ms guards return null without mutating state.
+    var ctrl: PanController = .{};
+    try std.testing.expectEqual(
+        @as(?PanDelta, null),
+        updateDirectionalPan(&ctrl, .{ .up = true }, &empty_keys, .{}, 0.0),
+    );
+    try std.testing.expectEqual(
+        @as(?PanDelta, null),
+        updateDirectionalPan(&ctrl, .{ .up = true }, &empty_keys, .{}, -5.0),
+    );
+    try std.testing.expectEqual(
+        @as(?PanDelta, null),
+        updateDirectionalPan(
+            &ctrl,
+            .{ .up = true },
+            &empty_keys,
+            .{},
+            std.math.nan(f32),
+        ),
+    );
+
+    // 2. suppressed_held masks held key until released or explicitly re-pressed
+    // via keys_pressed.
+    ctrl.suppress(.{ .up = true });
+    try std.testing.expectEqual(
+        @as(?PanDelta, null),
+        updateDirectionalPan(&ctrl, .{ .up = true }, &empty_keys, .{}, 16.0),
+    );
+    try std.testing.expect(ctrl.suppressed_held.up);
+
+    // Releasing clears suppression.
+    try std.testing.expectEqual(
+        @as(?PanDelta, null),
+        updateDirectionalPan(&ctrl, .{}, &empty_keys, .{}, 16.0),
+    );
+    try std.testing.expect(!ctrl.suppressed_held.up);
+
+    // Pressing mapped key in keys_pressed clears suppression immediately.
+    ctrl.suppress(.{ .up = true });
+    const unsup = updateDirectionalPan(
+        &ctrl,
+        .{ .up = true },
+        &press_up,
+        .{},
+        16.0,
+    );
+    try std.testing.expect(unsup != null);
+    try std.testing.expect(unsup.?.dy > 0.0);
+    try std.testing.expect(!ctrl.suppressed_held.up);
+
+    // 3. Single-frame tap delivered only via keys_pressed (current_held empty)
+    // glides smoothly to exact tap_distance_px across frames.
+    ctrl.reset();
+    const metrics = state.PanMetrics{
+        .tap_distance_px = 40.0,
+        .glide_speed_px_per_sec = 500.0,
+    };
+    var total_dx: f32 = 0.0;
+    if (updateDirectionalPan(&ctrl, .{}, &press_right, metrics, 16.0)) |d| {
+        total_dx += d.dx;
+    }
+    var guard: usize = 0;
+    while (ctrl.isBusy() and guard < 100) : (guard += 1) {
+        if (updateDirectionalPan(&ctrl, .{}, &empty_keys, metrics, 16.0)) |d| {
+            total_dx += d.dx;
+        }
+    }
+    try std.testing.expect(!ctrl.isBusy());
+    try std.testing.expectApproxEqAbs(@as(f32, -40.0), total_dx, 0.1);
+}

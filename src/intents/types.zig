@@ -944,6 +944,9 @@ test "formatEditParamValueAlloc zero-alloc defaults and active allocations" {
     const mg = try formatEditParamValueAlloc(alloc, getSpec(.tint), -0.20);
     defer alloc.free(mg);
     try std.testing.expectEqualStrings("-20 (Green)", mg);
+    const mm = try formatEditParamValueAlloc(alloc, getSpec(.tint), 0.25);
+    defer alloc.free(mm);
+    try std.testing.expectEqualStrings("+25 (Magenta)", mm);
 
     const cb = getSpec(.contrast_blend);
     try std.testing.expectEqualStrings(
@@ -961,4 +964,63 @@ test "formatEditParamValueAlloc zero-alloc defaults and active allocations" {
     const cb75 = try formatEditParamValueAlloc(alloc, cb, 0.75);
     defer alloc.free(cb75);
     try std.testing.expectEqualStrings("75%", cb75);
+}
+
+test "ZoomPreset.parse covers canonical names, aliases, labels, and invalid" {
+    try std.testing.expectEqual(
+        @as(?ZoomPreset, .none),
+        ZoomPreset.parse("none"),
+    );
+    try std.testing.expectEqual(
+        @as(?ZoomPreset, .none),
+        ZoomPreset.parse("1:1"),
+    );
+    try std.testing.expectEqual(
+        @as(?ZoomPreset, .none),
+        ZoomPreset.parse("actual"),
+    );
+    try std.testing.expectEqual(
+        @as(?ZoomPreset, .shrink),
+        ZoomPreset.parse("shrink"),
+    );
+    try std.testing.expectEqual(
+        @as(?ZoomPreset, .full),
+        ZoomPreset.parse("full"),
+    );
+    try std.testing.expectEqual(
+        @as(?ZoomPreset, .full),
+        ZoomPreset.parse("fit"),
+    );
+    try std.testing.expectEqual(
+        @as(?ZoomPreset, .crop),
+        ZoomPreset.parse("crop"),
+    );
+    try std.testing.expectEqual(
+        @as(?ZoomPreset, .crop),
+        ZoomPreset.parse("fill"),
+    );
+    try std.testing.expectEqual(
+        @as(?ZoomPreset, .fit_width),
+        ZoomPreset.parse("fit_width"),
+    );
+    try std.testing.expectEqual(
+        @as(?ZoomPreset, .fit_width),
+        ZoomPreset.parse("width"),
+    );
+    try std.testing.expectEqual(
+        @as(?ZoomPreset, .fit_height),
+        ZoomPreset.parse("fit_height"),
+    );
+    try std.testing.expectEqual(
+        @as(?ZoomPreset, .fit_height),
+        ZoomPreset.parse("height"),
+    );
+    try std.testing.expect(ZoomPreset.parse("") == null);
+    try std.testing.expect(ZoomPreset.parse("bogus") == null);
+
+    for (std.meta.tags(ZoomPreset)) |preset| {
+        try std.testing.expect(preset.label().len > 0);
+        try std.testing.expect(preset.shortLabel().len > 0);
+        try std.testing.expectEqual(preset == .crop, preset.isFill());
+    }
 }

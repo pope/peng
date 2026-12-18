@@ -885,3 +885,120 @@ test "processSDLEvent pinch-to-zoom touch gesture lifecycle and hermeticity" {
         frame_input.touch_tracker.active_fingers[0].finger_id,
     );
 }
+
+test "mapKeyFromSdl and mapModFromSdl map keys, keypad aliases, and mods" {
+    try std.testing.expectEqual(Key.escape, mapKeyFromSdl(sdl.keys.escape));
+    try std.testing.expectEqual(
+        Key.return_key,
+        mapKeyFromSdl(sdl.keys.return_key),
+    );
+    try std.testing.expectEqual(
+        Key.return_key,
+        mapKeyFromSdl(sdl.keys.kp_enter),
+    );
+    try std.testing.expectEqual(Key.equals, mapKeyFromSdl(sdl.keys.kp_plus));
+    try std.testing.expectEqual(Key.minus, mapKeyFromSdl(sdl.keys.kp_minus));
+    try std.testing.expectEqual(Key.char_0, mapKeyFromSdl(sdl.keys.kp_0));
+    try std.testing.expectEqual(Key.char_9, mapKeyFromSdl(sdl.keys.kp_9));
+    try std.testing.expectEqual(Key.char_a, mapKeyFromSdl(sdl.keys.key_a));
+    try std.testing.expectEqual(Key.char_z, mapKeyFromSdl(sdl.keys.key_z));
+    try std.testing.expectEqual(Key.f1, mapKeyFromSdl(sdl.keys.f1));
+    try std.testing.expectEqual(Key.f11, mapKeyFromSdl(sdl.keys.f11));
+    try std.testing.expectEqual(Key.unknown, mapKeyFromSdl(0x7FFF_FFFF));
+
+    const none = mapModFromSdl(0);
+    try std.testing.expect(!none.ctrl and !none.shift and !none.alt and
+        !none.gui);
+    const all = mapModFromSdl(
+        sdl.keys.mod.ctrl | sdl.keys.mod.shift |
+            sdl.keys.mod.alt | sdl.keys.mod.gui,
+    );
+    try std.testing.expect(all.ctrl and all.shift and all.alt and all.gui);
+    const only_ctrl = mapModFromSdl(sdl.keys.mod.ctrl);
+    try std.testing.expect(only_ctrl.ctrl);
+    try std.testing.expect(!only_ctrl.shift and !only_ctrl.alt and
+        !only_ctrl.gui);
+}
+
+test "processSDLEvent quit priority, mouse, key_down, drop_file, and shown" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var fis = FrameInputState{
+        .frame_allocator = alloc,
+        .keys_pressed = .empty,
+    };
+
+    // window_close_requested -> .window_close, escalated by quit -> .terminate,
+    // and never downgraded back by a later window_close_requested.
+    const close_evt: sdl.Event = .{
+        .type = sdl.event_type.window_close_requested,
+    };
+    try processSDLEvent(close_evt, &fis);
+    try std.testing.expectEqual(
+        state.QuitRequest.window_close,
+        fis.quit_request,
+    );
+    try processSDLEvent(.{ .type = sdl.event_type.quit }, &fis);
+    try std.testing.expectEqual(state.QuitRequest.terminate, fis.quit_request);
+    try processSDLEvent(close_evt, &fis);
+    try std.testing.expectEqual(state.QuitRequest.terminate, fis.quit_request);
+
+    // mouse enter/leave and left vs non-left button clicks
+    try processSDLEvent(.{ .type = sdl.event_type.mouse_enter }, &fis);
+    try std.testing.expect(fis.mouse_inside);
+    try processSDLEvent(.{ .type = sdl.event_type.mouse_leave }, &fis);
+    try std.testing.expect(!fis.mouse_inside);
+
+    var rbtn = std.mem.zeroes(sdl.Event);
+    rbtn.type = sdl.event_type.mouse_button_down;
+    rbtn.button.button = sdl.mouse.left + 1;
+    try processSDLEvent(rbtn, &fis);
+    try std.testing.expect(!fis.mouse_left_clicked);
+
+    var lbtn = std.mem.zeroes(sdl.Event);
+    lbtn.type = sdl.event_type.mouse_button_down;
+    lbtn.button.button = sdl.mouse.left;
+    try processSDLEvent(lbtn, &fis);
+    try std.testing.expect(fis.mouse_left_clicked);
+
+    // key_down appends mapped Key variants
+    var kd = std.mem.zeroes(sdl.Event);
+    kd.type = sdl.event_type.key_down;
+    kd.key.key = sdl.keys.kp_enter;
+    try processSDLEvent(kd, &fis);
+    kd.key.key = sdl.keys.key_q;
+    try processSDLEvent(kd, &fis);
+    try std.testing.expectEqualSlices(
+        Key,
+        &[_]Key{ .return_key, .char_q },
+        fis.keys_pressed.items,
+    );
+
+    // drop_file duplicates the C-string into frame_allocator
+    var drop_evt = std.mem.zeroes(sdl.Event);
+    drop_evt.type = sdl.event_type.drop_file;
+    drop_evt.drop.data = "/tmp/dropped.png";
+    try processSDLEvent(drop_evt, &fis);
+    try std.testing.expectEqualStrings(
+        "/tmp/dropped.png",
+        fis.dropped_path_opt.?,
+    );
+
+    // window_shown clears both minimized and occluded and flags needs_present.
+    fis.window_minimized = true;
+    fis.window_occluded = true;
+    fis.window_needs_present = false;
+    try processSDLEvent(.{ .type = sdl.event_type.window_shown }, &fis);
+    try std.testing.expectEqual(@as(?bool, false), fis.window_minimized);
+    try std.testing.expectEqual(@as(?bool, false), fis.window_occluded);
+    try std.testing.expect(fis.window_needs_present);
+
+    fis.window_needs_present = false;
+    try processSDLEvent(
+        .{ .type = sdl.event_type.window_display_scale_changed },
+        &fis,
+    );
+    try std.testing.expect(fis.window_needs_present);
+}

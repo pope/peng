@@ -1485,3 +1485,164 @@ test "renderGoToImageFeedback displays filename for non-current target index" {
     }
     try std.testing.expect(found);
 }
+
+test "renderPalette records action, file, and prompt layouts and hit rects" {
+    const allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const frame_alloc = arena.allocator();
+
+    var items: std.MultiArrayList(state.MediaItem) = .empty;
+    defer items.deinit(allocator);
+    try items.append(allocator, .{
+        .id = .fromU32(1),
+        .entry = .{ .filesystem = .{ .path = "/photos/alpha.jpg" } },
+    });
+    try items.append(allocator, .{
+        .id = .fromU32(2),
+        .entry = .{
+            .archive_entry = .{
+                .archive_path = "/books/vol1.cbz",
+                .entry_name = "002_beta.png",
+            },
+        },
+        .classification = .pick,
+    });
+
+    var pal_state = try PaletteState.init(allocator);
+    defer pal_state.deinit(allocator);
+    const data = MeasureTextUserData{};
+    const win_dims = LogicalDims{ .w = 1000.0, .h = 800.0 };
+
+    // 1. Actions mode records visible rows and resolves item clicks accurately.
+    pal_state.lifecycle = .{ .open = .actions };
+    try pal_state.matches.appendSlice(allocator, &[_]usize{ 0, 1, 2 });
+    pal_state.selected_idx = 1;
+
+    var inter_act: state.InteractionState = .{};
+    inter_act.beginFrameLayout();
+    var list_act = UiDrawList{ .allocator = frame_alloc };
+    try renderPalette(
+        &inter_act,
+        &list_act,
+        .{
+            .is_fullscreen = false,
+            .items = items.slice(),
+            .is_loading_files = false,
+            .overlays = .{},
+            .viewport = .{},
+            .palette = &pal_state,
+            .anim_values = @splat(1.0),
+        },
+        win_dims,
+        frame_alloc,
+        &data,
+    );
+    try std.testing.expectEqual(@as(usize, 3), inter_act.palette_item_count);
+    inter_act.setPointerStateForTest(inter_act.palette_items[1].rect.center());
+    try std.testing.expectEqual(
+        state.PaletteClickHit{ .item = 1 },
+        inter_act.hitTestPaletteClick(),
+    );
+    inter_act.setPointerStateForTest(.{ .x = 5.0, .y = 5.0 });
+    try std.testing.expectEqual(
+        state.PaletteClickHit.outside,
+        inter_act.hitTestPaletteClick(),
+    );
+
+    // 2. Files mode renders fuzzy query matches and maps real item indices.
+    pal_state.matches.clearRetainingCapacity();
+    try pal_state.matches.appendSlice(allocator, &[_]usize{ 1, 0 });
+    pal_state.query.clearRetainingCapacity();
+    try pal_state.query.appendSlice(allocator, "beta");
+    pal_state.lifecycle = .{ .open = .files };
+    pal_state.selected_idx = 0;
+
+    var inter_files: state.InteractionState = .{};
+    inter_files.beginFrameLayout();
+    var list_files = UiDrawList{ .allocator = frame_alloc };
+    try renderPalette(
+        &inter_files,
+        &list_files,
+        .{
+            .is_fullscreen = false,
+            .items = items.slice(),
+            .is_loading_files = false,
+            .overlays = .{},
+            .viewport = .{},
+            .palette = &pal_state,
+            .anim_values = @splat(1.0),
+        },
+        win_dims,
+        frame_alloc,
+        &data,
+    );
+    try std.testing.expectEqual(@as(usize, 2), inter_files.palette_item_count);
+    inter_files.setPointerStateForTest(
+        inter_files.palette_items[0].rect.center(),
+    );
+    try std.testing.expectEqual(
+        state.PaletteClickHit{ .item = 1 },
+        inter_files.hitTestPaletteClick(),
+    );
+
+    // 3. Prompt mode renders text input dialog without recording list items.
+    pal_state.query.clearRetainingCapacity();
+    try pal_state.query.appendSlice(allocator, "2");
+    pal_state.lifecycle = .{ .open = .{ .prompt = .go_to_image } };
+
+    var inter_prompt: state.InteractionState = .{};
+    inter_prompt.beginFrameLayout();
+    var list_prompt = UiDrawList{ .allocator = frame_alloc };
+    try renderPalette(
+        &inter_prompt,
+        &list_prompt,
+        .{
+            .is_fullscreen = false,
+            .items = items.slice(),
+            .visible_state = .{
+                .selected = .{
+                    .raw_index = 0,
+                    .visible_index = 1,
+                    .visible_count = 2,
+                    .total_count = 2,
+                    .classification = .unflagged,
+                },
+            },
+            .is_loading_files = false,
+            .overlays = .{},
+            .viewport = .{},
+            .palette = &pal_state,
+            .anim_values = @splat(1.0),
+        },
+        win_dims,
+        frame_alloc,
+        &data,
+    );
+    try std.testing.expectEqual(@as(usize, 0), inter_prompt.palette_item_count);
+    try std.testing.expect(inter_prompt.palette_modal != null);
+    var saw_feedback = false;
+    for (list_prompt.commands.items) |cmd| {
+        switch (cmd.payload) {
+            .text => |t| {
+                if (std.mem.eql(
+                    u8,
+                    t.text,
+                    "Press Enter to go to 2: 002_beta.png",
+                )) {
+                    saw_feedback = true;
+                }
+            },
+            .scissor_start,
+            .scissor_end,
+            .rectangle,
+            .border,
+            .close_icon,
+            .text_runs,
+            .image,
+            .atlas_preview,
+            => {},
+        }
+    }
+    try std.testing.expect(saw_feedback);
+}

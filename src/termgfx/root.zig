@@ -502,6 +502,108 @@ test "writePreview formats Kitty t=t, Sixel, iTerm2, and tmux passthrough" {
     );
 }
 
+test "writePreview tmux_unicode_placeholders and pre-DCS validation errors" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    // 1. Kitty under tmux_unicode_placeholders emits U=1 + U+10EEEE grid.
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    defer aw.deinit();
+    try writePreview(&aw.writer, .{
+        .kitty = .{
+            .medium = .{ .temp_file = "/tmp/p.rgba" },
+            .dims = .{ .w = 16, .h = 32 },
+            .image_id = 3,
+        },
+    }, .{
+        .transport = .tmux_unicode_placeholders,
+        .cell_dims = .{ .cols = 2, .rows = 2 },
+        .cell_px = .{ .w = 8, .h = 16 },
+    });
+    try std.testing.expect(std.mem.find(u8, aw.written(), "U=1") != null);
+    try std.testing.expect(
+        std.mem.find(u8, aw.written(), "\xf4\x8e\xbb\xae") != null,
+    );
+
+    // 2. Sixel under tmux_unicode_placeholders falls back to tmux passthrough.
+    const px = [_]u8{ 0, 255, 0, 255 };
+    aw.clearRetainingCapacity();
+    try writePreview(&aw.writer, .{
+        .sixel = .{
+            .allocator = alloc,
+            .io = io,
+            .source = .{
+                .rgba = .{
+                    .pixels = &px,
+                    .pitch = 4,
+                    .dims = .{ .w = 1, .h = 1 },
+                },
+            },
+        },
+    }, .{ .transport = .tmux_unicode_placeholders });
+    try std.testing.expect(std.mem.startsWith(u8, aw.written(), "\x1bPtmux;"));
+    try std.testing.expect(std.mem.endsWith(u8, aw.written(), "\x1b\\"));
+
+    // 3. Pre-DCS validation errors leave zero bytes written to writer.
+    aw.clearRetainingCapacity();
+    try std.testing.expectError(
+        error.EmptyPayload,
+        writePreview(&aw.writer, .{
+            .iterm2 = .{
+                .image_bytes = "",
+                .dims = .{ .w = 10, .h = 10 },
+            },
+        }, .{ .transport = .tmux_passthrough }),
+    );
+    try std.testing.expectEqual(@as(usize, 0), aw.written().len);
+
+    try std.testing.expectError(
+        error.InvalidDimensions,
+        writePreview(&aw.writer, .{
+            .iterm2 = .{
+                .image_bytes = "abc",
+                .dims = .{ .w = 0, .h = 10 },
+            },
+        }, .{ .transport = .tmux_passthrough }),
+    );
+    try std.testing.expectEqual(@as(usize, 0), aw.written().len);
+
+    try std.testing.expectError(
+        error.DimensionsTooLarge,
+        writePreview(&aw.writer, .{
+            .sixel = .{
+                .allocator = alloc,
+                .io = io,
+                .source = .{
+                    .pre_quantized_keys = .{
+                        .keys_le_bytes = &px,
+                        .dims = .{ .w = 4097, .h = 1 },
+                    },
+                },
+            },
+        }, .{ .transport = .tmux_passthrough }),
+    );
+    try std.testing.expectEqual(@as(usize, 0), aw.written().len);
+
+    try std.testing.expectError(
+        error.BufferTooSmall,
+        writePreview(&aw.writer, .{
+            .sixel = .{
+                .allocator = alloc,
+                .io = io,
+                .source = .{
+                    .pre_quantized_keys = .{
+                        .keys_le_bytes = px[0..2],
+                        .hist_le_bytes = px[0..4],
+                        .dims = .{ .w = 1, .h = 1 },
+                    },
+                },
+            },
+        }, .{ .transport = .tmux_passthrough }),
+    );
+    try std.testing.expectEqual(@as(usize, 0), aw.written().len);
+}
+
 test {
     _ = base64_mod;
     _ = detect;

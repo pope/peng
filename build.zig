@@ -236,6 +236,11 @@ pub fn build(b: *std.Build) void {
             .{ .name = "geom", .module = geom_module },
         },
     );
+    if (!is_windows) {
+        // Enables POSIX shm_open/shm_unlink in termgfx/transfer.zig during
+        // standalone unit tests as well as full executables.
+        termgfx_module.link_libc = true;
+    }
     const config_module = createInternalModule(
         b,
         target,
@@ -797,6 +802,10 @@ pub fn build(b: *std.Build) void {
         .{
             .module = vfs_module,
             .filter = "fuzz vfs cbz natural path total order and archive split",
+        },
+        .{
+            .module = thumbcache_module,
+            .filter = "fuzz thumbcache parsePngThumbnailMetadata",
         },
     };
 

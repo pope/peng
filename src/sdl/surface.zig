@@ -1651,6 +1651,227 @@ test "Surface.createUninitialized allocates 4-byte-pitched aligned buffers" {
     try std.testing.expectEqual(@as(u8, 0x5A), rgb.pixels()[len - 1]);
 }
 
+test "Surface.hasTransparency checks 8-pixel SIMD lanes, tail, and formats" {
+    // Opaque formats always report false.
+    const rgb = Surface.create(9, 2, PixelFormat.rgb24) orelse
+        return error.SurfaceFailed;
+    defer rgb.destroy();
+    try std.testing.expect(!rgb.hasTransparency());
+
+    const bgr = Surface.create(9, 2, PixelFormat.bgr24) orelse
+        return error.SurfaceFailed;
+    defer bgr.destroy();
+    try std.testing.expect(!bgr.hasTransparency());
+
+    // 17x2 RGBA32: two 8-pixel SIMD chunks (x=0..15) + 1 scalar tail (x=16).
+    const surf = Surface.create(17, 2, PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
+    defer surf.destroy();
+    const pitch: usize = @intCast(surf.pitch());
+    const px = surf.pixels();
+    @memset(px[0 .. pitch * 2], 255);
+    try std.testing.expect(!surf.hasTransparency());
+
+    // Probe every SIMD lane (0..15) and the scalar tail (16).
+    for (0..17) |x| {
+        const off = pitch + x * 4 + 3;
+        px[off] = 254;
+        try std.testing.expect(surf.hasTransparency());
+        px[off] = 255;
+        try std.testing.expect(!surf.hasTransparency());
+    }
+}
+
+test "Surface.convert SIMD RGB24/BGR24 fast paths and RGBA->RGB24 fallback" {
+    const rgb = Surface.create(11, 3, PixelFormat.rgb24) orelse
+        return error.SurfaceFailed;
+    defer rgb.destroy();
+    const rp: usize = @intCast(rgb.pitch());
+    for (0..3) |y| {
+        for (0..11) |x| {
+            const off = y * rp + x * 3;
+            rgb.pixels()[off + 0] = @intCast(x * 10 + 1);
+            rgb.pixels()[off + 1] = @intCast(y * 50 + 2);
+            rgb.pixels()[off + 2] = @intCast(x + y + 3);
+        }
+    }
+
+    const rgba = rgb.convert(PixelFormat.rgba32) orelse
+        return error.ConvertFailed;
+    defer rgba.destroy();
+    try std.testing.expectEqual(PixelFormat.rgba32, rgba.format());
+    const ap: usize = @intCast(rgba.pitch());
+    for (0..3) |y| {
+        for (0..11) |x| {
+            const s = y * rp + x * 3;
+            const d = y * ap + x * 4;
+            try std.testing.expectEqual(rgb.pixels()[s + 0], rgba.pixels()[d]);
+            try std.testing.expectEqual(
+                rgb.pixels()[s + 1],
+                rgba.pixels()[d + 1],
+            );
+            try std.testing.expectEqual(
+                rgb.pixels()[s + 2],
+                rgba.pixels()[d + 2],
+            );
+            try std.testing.expectEqual(@as(u8, 255), rgba.pixels()[d + 3]);
+        }
+    }
+
+    // RGBA32 -> RGB24 fallback exercises SDL_ConvertSurface path.
+    const back_rgb = rgba.convert(PixelFormat.rgb24) orelse
+        return error.ConvertFailed;
+    defer back_rgb.destroy();
+    try std.testing.expectEqual(PixelFormat.rgb24, back_rgb.format());
+    const brp: usize = @intCast(back_rgb.pitch());
+    for (0..3) |y| {
+        for (0..11) |x| {
+            const s = y * rp + x * 3;
+            const d = y * brp + x * 3;
+            try std.testing.expectEqualSlices(
+                u8,
+                rgb.pixels()[s .. s + 3],
+                back_rgb.pixels()[d .. d + 3],
+            );
+        }
+    }
+
+    // BGR24 -> RGBA32 swaps R and B channels.
+    const bgr = Surface.create(9, 2, PixelFormat.bgr24) orelse
+        return error.SurfaceFailed;
+    defer bgr.destroy();
+    const bp: usize = @intCast(bgr.pitch());
+    for (0..2) |y| {
+        for (0..9) |x| {
+            const off = y * bp + x * 3;
+            bgr.pixels()[off + 0] = 30; // B
+            bgr.pixels()[off + 1] = 20; // G
+            bgr.pixels()[off + 2] = 10; // R
+        }
+    }
+    const bgr_rgba = bgr.convert(PixelFormat.rgba32) orelse
+        return error.ConvertFailed;
+    defer bgr_rgba.destroy();
+    const bap: usize = @intCast(bgr_rgba.pitch());
+    for (0..2) |y| {
+        for (0..9) |x| {
+            const off = y * bap + x * 4;
+            try std.testing.expectEqualSlices(
+                u8,
+                &[_]u8{ 10, 20, 30, 255 },
+                bgr_rgba.pixels()[off .. off + 4],
+            );
+        }
+    }
+}
+
+test "Surface.scaleUvRectRgba32 crops quadrant and rejects invalid UVs" {
+    const src = Surface.create(4, 4, PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
+    defer src.destroy();
+    const sp: usize = @intCast(src.pitch());
+    for (0..4) |y| {
+        for (0..4) |x| {
+            const off = y * sp + x * 4;
+            const px: [4]u8 = if (y < 2 and x < 2)
+                .{ 255, 0, 0, 255 }
+            else if (y < 2)
+                .{ 0, 255, 0, 255 }
+            else if (x < 2)
+                .{ 0, 0, 255, 255 }
+            else
+                .{ 240, 220, 40, 255 };
+            @memcpy(src.pixels()[off .. off + 4], &px);
+        }
+    }
+
+    try std.testing.expect(
+        src.scaleUvRectRgba32(0.5, 0.5, 1.0, 1.0, 0, 4) == null,
+    );
+    try std.testing.expect(
+        src.scaleUvRectRgba32(0.8, 0.0, 0.2, 1.0, 4, 4) == null,
+    );
+    try std.testing.expect(
+        src.scaleUvRectRgba32(std.math.nan(f32), 0.0, 1.0, 1.0, 4, 4) == null,
+    );
+
+    const crop = src.scaleUvRectRgba32(0.5, 0.5, 1.0, 1.0, 2, 2) orelse
+        return error.ScaleFailed;
+    defer crop.destroy();
+    try std.testing.expectEqual(@as(i32, 2), crop.w());
+    try std.testing.expectEqual(@as(i32, 2), crop.h());
+    const cp: usize = @intCast(crop.pitch());
+    for (0..2) |y| {
+        for (0..2) |x| {
+            const off = y * cp + x * 4;
+            try std.testing.expectEqualSlices(
+                u8,
+                &[_]u8{ 240, 220, 40, 255 },
+                crop.pixels()[off .. off + 4],
+            );
+        }
+    }
+}
+
+test "Surface.encodeJpegAlloc roundtrips RGBA32, RGB24, and BGR24" {
+    if (!has_turbojpeg) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+
+    const fmts = [_]u32{
+        PixelFormat.rgba32,
+        PixelFormat.rgb24,
+        PixelFormat.bgr24,
+    };
+    for (fmts) |fmt| {
+        const surf = Surface.create(16, 12, fmt) orelse
+            return error.SurfaceFailed;
+        defer surf.destroy();
+        const pitch: usize = @intCast(surf.pitch());
+        const bpp: usize = if (fmt == PixelFormat.rgba32) 4 else 3;
+        for (0..12) |y| {
+            for (0..16) |x| {
+                const off = y * pitch + x * bpp;
+                if (fmt == PixelFormat.bgr24) {
+                    surf.pixels()[off + 0] = 40;
+                    surf.pixels()[off + 1] = 160;
+                    surf.pixels()[off + 2] = 220;
+                } else {
+                    surf.pixels()[off + 0] = 220;
+                    surf.pixels()[off + 1] = 160;
+                    surf.pixels()[off + 2] = 40;
+                    if (bpp == 4) surf.pixels()[off + 3] = 255;
+                }
+            }
+        }
+        const jpg = (try surf.encodeJpegAlloc(alloc, 90)) orelse
+            return error.EncodeFailed;
+        defer alloc.free(jpg);
+        try std.testing.expect(jpg.len > 4);
+        try std.testing.expectEqual(@as(u8, 0xFF), jpg[0]);
+        try std.testing.expectEqual(@as(u8, 0xD8), jpg[1]);
+        try std.testing.expectEqual(@as(u8, 0xFF), jpg[jpg.len - 2]);
+        try std.testing.expectEqual(@as(u8, 0xD9), jpg[jpg.len - 1]);
+
+        const dec = Surface.loadConstMemScaledOpt(jpg, 16, 12) orelse
+            return error.DecodeFailed;
+        defer dec.destroy();
+        try std.testing.expectEqual(@as(i32, 16), dec.w());
+        try std.testing.expectEqual(@as(i32, 12), dec.h());
+
+        const dec_rgba = dec.convert(PixelFormat.rgba32) orelse
+            return error.ConvertFailed;
+        defer dec_rgba.destroy();
+        const dp: usize = @intCast(dec_rgba.pitch());
+        const center = 6 * dp + 8 * 4;
+        const dr = @abs(@as(i32, dec_rgba.pixels()[center + 0]) - 220);
+        const dg = @abs(@as(i32, dec_rgba.pixels()[center + 1]) - 160);
+        const db = @abs(@as(i32, dec_rgba.pixels()[center + 2]) - 40);
+        try std.testing.expect(dr <= 15);
+        try std.testing.expect(dg <= 15);
+        try std.testing.expect(db <= 15);
+    }
+}
+
 test {
     _ = resample;
 }

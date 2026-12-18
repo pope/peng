@@ -1114,3 +1114,244 @@ test "renderStatsOverlay formats active and settled PresentCadence" {
         drawListHasText(&list_idle, "Idle (last 120.0 FPS)"),
     );
 }
+
+test "renderInfoOverlay formats archive, RAW+JPG pair, and failed entries" {
+    const allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const frame_alloc = arena.allocator();
+
+    var pal_state = try PaletteState.init(allocator);
+    defer pal_state.deinit(allocator);
+
+    var items: std.MultiArrayList(state.MediaItem) = .empty;
+    defer items.deinit(allocator);
+    try items.append(allocator, .{
+        .id = .fromU32(1),
+        .entry = .{
+            .archive_entry = .{
+                .archive_path = "/books/comic.cbz",
+                .entry_name = "ch01/001.png",
+            },
+        },
+        .classification = .pick,
+    });
+    try items.append(allocator, .{
+        .id = .fromU32(2),
+        .entry = .{
+            .pair = .{
+                .raw_path = "/dcim/DSC001.ARW",
+                .jpeg_path = "/dcim/DSC001.JPG",
+            },
+        },
+    });
+    try items.append(allocator, .{
+        .id = .fromU32(3),
+        .entry = .{ .filesystem = .{ .path = "/photos/broken.png" } },
+    });
+
+    var overlays = state.OverlayState{};
+    overlays.info_panel.visible = true;
+    overlays.info_panel.offset_x = 24.0;
+    overlays.info_panel.offset_y = 32.0;
+    const draw_dims = LogicalDims{ .w = 800.0, .h = 600.0 };
+    const measure_data = MeasureTextUserData{};
+
+    // 1. Archive entry with manga mode, compare mode, and pick classification.
+    var vp1 = state.ViewportParams{};
+    vp1.compare_original = true;
+    var inter1: state.InteractionState = .{};
+    inter1.beginFrameLayout();
+    var list1 = UiDrawList{ .allocator = frame_alloc };
+    try renderInfoOverlay(
+        &inter1,
+        &list1,
+        .{
+            .is_fullscreen = false,
+            .items = items.slice(),
+            .visible_state = .{
+                .selected = .{
+                    .raw_index = 0,
+                    .visible_index = 1,
+                    .visible_count = 3,
+                    .total_count = 3,
+                    .classification = .pick,
+                },
+            },
+            .is_loading_files = false,
+            .manga_mode = true,
+            .overlays = overlays,
+            .viewport = vp1,
+            .palette = &pal_state,
+        },
+        draw_dims,
+        frame_alloc,
+        &measure_data,
+    );
+    try std.testing.expect(drawListHasText(&list1, "001.png (Page 1/3)"));
+    try std.testing.expect(drawListHasText(&list1, "Archive: comic.cbz"));
+    try std.testing.expect(drawListHasText(&list1, "Right-to-Left (Manga)"));
+    try std.testing.expect(drawListHasText(&list1, "Compare Mode"));
+    try std.testing.expect(drawListHasText(&list1, "Before (Original)"));
+    try std.testing.expect(drawListHasText(&list1, "Pick"));
+    const info_rects = inter1.getFloatingPanelRects(.info) orelse
+        return error.TestUnexpectedResult;
+    try std.testing.expectApproxEqAbs(@as(f32, 24.0), info_rects.card.x, 0.001);
+    try std.testing.expect(info_rects.card.h > 100.0);
+
+    // 2. RAW+JPG pair with Sony ARW sensor dims while decoding preview.
+    var inter2: state.InteractionState = .{};
+    inter2.beginFrameLayout();
+    var list2 = UiDrawList{ .allocator = frame_alloc };
+    try renderInfoOverlay(
+        &inter2,
+        &list2,
+        .{
+            .is_fullscreen = false,
+            .items = items.slice(),
+            .current_entry = .{
+                .metadata = .{
+                    .raw_metadata = .init(6000.0, 4000.0),
+                },
+                .inflight = .{ .uploading = .{} },
+            },
+            .visible_state = .{
+                .selected = .{
+                    .raw_index = 1,
+                    .visible_index = 2,
+                    .visible_count = 3,
+                    .total_count = 3,
+                    .classification = .unflagged,
+                },
+            },
+            .is_loading_files = false,
+            .overlays = overlays,
+            .viewport = .{},
+            .palette = &pal_state,
+        },
+        draw_dims,
+        frame_alloc,
+        &measure_data,
+    );
+    try std.testing.expect(drawListHasText(&list2, "DSC001.ARW [RAW+JPG]"));
+    try std.testing.expect(drawListHasText(&list2, "Container"));
+    try std.testing.expect(drawListHasText(&list2, "RAW (Sony ARW)"));
+    try std.testing.expect(drawListHasText(&list2, "RAW Sensor"));
+    try std.testing.expect(drawListHasText(&list2, "6000x4000 (24.00 MP)"));
+    try std.testing.expect(drawListHasText(&list2, "Loading preview..."));
+    try std.testing.expect(drawListHasText(&list2, "None (Preview JPEG used)"));
+
+    // 3. Failed filesystem entry displays "Failed" status rows.
+    var inter3: state.InteractionState = .{};
+    inter3.beginFrameLayout();
+    var list3 = UiDrawList{ .allocator = frame_alloc };
+    try renderInfoOverlay(
+        &inter3,
+        &list3,
+        .{
+            .is_fullscreen = false,
+            .items = items.slice(),
+            .current_entry = .{
+                .resident = .{ .asset = .failed },
+            },
+            .visible_state = .{
+                .selected = .{
+                    .raw_index = 2,
+                    .visible_index = 3,
+                    .visible_count = 3,
+                    .total_count = 3,
+                    .classification = .unflagged,
+                },
+            },
+            .is_loading_files = false,
+            .overlays = overlays,
+            .viewport = .{},
+            .palette = &pal_state,
+        },
+        draw_dims,
+        frame_alloc,
+        &measure_data,
+    );
+    try std.testing.expect(drawListHasText(&list3, "broken.png"));
+    try std.testing.expect(drawListHasText(&list3, "Failed"));
+}
+
+test "renderAtlasOverlay emits atlas metrics, preview, and hit rects" {
+    const allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const frame_alloc = arena.allocator();
+
+    var pal_state = try PaletteState.init(allocator);
+    defer pal_state.deinit(allocator);
+
+    var overlays = state.OverlayState{};
+    overlays.atlas_panel.visible = true;
+    overlays.atlas_panel.offset_x = 40.0;
+    overlays.atlas_panel.offset_y = 50.0;
+
+    var inter: state.InteractionState = .{};
+    inter.beginFrameLayout();
+    var list = UiDrawList{ .allocator = frame_alloc };
+    const measure_data = MeasureTextUserData{};
+    try renderAtlasOverlay(
+        &inter,
+        &list,
+        .{
+            .is_fullscreen = false,
+            .is_loading_files = false,
+            .overlays = overlays,
+            .viewport = .{},
+            .palette = &pal_state,
+            .render_metrics = .{
+                .atlas_shelf_x = 128,
+                .atlas_shelf_y = 64,
+                .atlas_used_h = 96,
+                .atlas_page_count = 3,
+                .atlas_ascii_glyphs = 95,
+                .atlas_unicode_glyphs = 12,
+            },
+        },
+        .{ .w = 1000.0, .h = 800.0 },
+        frame_alloc,
+        &measure_data,
+    );
+
+    try std.testing.expect(drawListHasText(&list, "Font Atlas Debug"));
+    try std.testing.expect(drawListHasText(&list, "95 ASCII + 12 Unicode"));
+    try std.testing.expect(drawListHasText(&list, "Atlas Texture"));
+
+    var saw_preview = false;
+    for (list.commands.items) |cmd| {
+        switch (cmd.payload) {
+            .atlas_preview => {
+                saw_preview = true;
+                try std.testing.expectApproxEqAbs(
+                    cmd.rect.w,
+                    cmd.rect.h,
+                    0.001,
+                );
+                try std.testing.expect(cmd.rect.w >= 128.0);
+            },
+            .scissor_start,
+            .scissor_end,
+            .rectangle,
+            .border,
+            .close_icon,
+            .text,
+            .text_runs,
+            .image,
+            => {},
+        }
+    }
+    try std.testing.expect(saw_preview);
+
+    const atlas_rects = inter.getFloatingPanelRects(.atlas) orelse
+        return error.TestUnexpectedResult;
+    try std.testing.expectApproxEqAbs(
+        @as(f32, 40.0),
+        atlas_rects.card.x,
+        0.001,
+    );
+    try std.testing.expect(atlas_rects.close_btn.w > 0.0);
+}

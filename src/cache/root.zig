@@ -2412,3 +2412,211 @@ test "CacheEntry.computeThumbnailUvRect uses raw sensor_dims fallback" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.0), uv.u_min, 0.001);
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), uv.u_max, 0.001);
 }
+
+test "convertAndScaleSurface converts formats and caps dims at 8192px" {
+    const io = std.testing.io;
+
+    // 1. Null input returns null with zero conversion time.
+    const empty = convertAndScaleSurface(
+        io,
+        null,
+        sdl.PixelFormat.rgba32,
+        false,
+    );
+    try std.testing.expect(empty.surface == null);
+    try std.testing.expectEqual(@as(f64, 0.0), empty.conversion_time_ms);
+
+    // 2. CPU mode converts RGB24 to requested RGBA32 preserving RGB values.
+    const rgb_cpu = sdl.Surface.create(4, 2, sdl.PixelFormat.rgb24) orelse
+        return error.SurfaceFailed;
+    const cpu_px = rgb_cpu.pixels();
+    cpu_px[0] = 10;
+    cpu_px[1] = 20;
+    cpu_px[2] = 30;
+    const conv_cpu = convertAndScaleSurface(
+        io,
+        rgb_cpu,
+        sdl.PixelFormat.rgba32,
+        false,
+    );
+    const out_cpu = conv_cpu.surface orelse return error.SurfaceFailed;
+    defer out_cpu.destroy();
+    try std.testing.expectEqual(sdl.PixelFormat.rgba32, out_cpu.format());
+    try std.testing.expectEqualSlices(
+        u8,
+        &[_]u8{ 10, 20, 30, 255 },
+        out_cpu.pixels()[0..4],
+    );
+
+    // 3. GPU mode preserves RGB24 for compute unpack without CPU conversion.
+    const rgb_gpu = sdl.Surface.create(4, 2, sdl.PixelFormat.rgb24) orelse
+        return error.SurfaceFailed;
+    const conv_gpu = convertAndScaleSurface(
+        io,
+        rgb_gpu,
+        sdl.PixelFormat.rgba32,
+        true,
+    );
+    const out_gpu = conv_gpu.surface orelse return error.SurfaceFailed;
+    defer out_gpu.destroy();
+    try std.testing.expectEqual(sdl.PixelFormat.rgb24, out_gpu.format());
+
+    // 4. Oversized landscape (> 8192) and portrait (> 8192) surfaces downscale.
+    const wide = sdl.Surface.create(9000, 1, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
+    const wide_res = convertAndScaleSurface(
+        io,
+        wide,
+        sdl.PixelFormat.rgba32,
+        true,
+    );
+    const out_wide = wide_res.surface orelse return error.SurfaceFailed;
+    defer out_wide.destroy();
+    try std.testing.expectEqual(@as(i32, 8192), out_wide.w());
+    try std.testing.expectEqual(@as(i32, 1), out_wide.h());
+
+    const tall = sdl.Surface.create(1, 9000, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
+    const tall_res = convertAndScaleSurface(
+        io,
+        tall,
+        sdl.PixelFormat.rgba32,
+        true,
+    );
+    const out_tall = tall_res.surface orelse return error.SurfaceFailed;
+    defer out_tall.destroy();
+    try std.testing.expectEqual(@as(i32, 1), out_tall.w());
+    try std.testing.expectEqual(@as(i32, 8192), out_tall.h());
+}
+
+test "ThumbnailState transitions across all mutators cleanly" {
+    const info: ThumbnailInfo = .{
+        .w = 160.0,
+        .h = 120.0,
+        .dct_snapped = true,
+        .source = .freedesktop_cache,
+    };
+
+    // 1. markNotAvailableIfUnresolved: .none/.pending -> .not_available,
+    // preserves .unloaded and .staged_cpu.
+    var st_none: ThumbnailState = .none;
+    st_none.markNotAvailableIfUnresolved();
+    try std.testing.expectEqual(ThumbnailState.not_available, st_none);
+
+    var st_pend: ThumbnailState = .pending;
+    st_pend.markNotAvailableIfUnresolved();
+    try std.testing.expectEqual(ThumbnailState.not_available, st_pend);
+
+    var st_unloaded: ThumbnailState = .{ .unloaded = info };
+    st_unloaded.markNotAvailableIfUnresolved();
+    try std.testing.expectEqual(info, st_unloaded.getInfo().?);
+
+    const s0 = sdl.Surface.create(4, 4, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
+    var st_staged0: ThumbnailState = .{ .staged_cpu = .{ .surface = s0 } };
+    defer st_staged0.deinit(null);
+    st_staged0.markNotAvailableIfUnresolved();
+    try std.testing.expect(st_staged0.isStagedCpu());
+
+    // 2. markNotAvailableOnMiss transitions .unloaded -> .not_available too.
+    st_unloaded.markNotAvailableOnMiss();
+    try std.testing.expectEqual(ThumbnailState.not_available, st_unloaded);
+
+    // 3. recordSupersededInfo destroys .staged_cpu and stores .unloaded info.
+    const s1 = sdl.Surface.create(8, 6, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
+    var st_staged: ThumbnailState = .{ .staged_cpu = .{ .surface = s1 } };
+    defer st_staged.deinit(null);
+    try std.testing.expect(st_staged.isStagedCpu());
+    st_staged.recordSupersededInfo(info);
+    try std.testing.expect(!st_staged.isStagedCpu());
+    try std.testing.expectEqual(info, st_staged.getInfo().?);
+
+    // 4. unloadSuperseded converts .staged_cpu -> .unloaded preserving dims
+    // and respects mark_unresolved_unavailable on .none/.pending.
+    const s2 = sdl.Surface.create(12, 9, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
+    var st_staged2: ThumbnailState = .{
+        .staged_cpu = .{
+            .surface = s2,
+            .dct_snapped = true,
+            .source = .freedesktop_cache,
+        },
+    };
+    defer st_staged2.deinit(null);
+    st_staged2.unloadSuperseded(false);
+    const u_info = st_staged2.getInfo() orelse return error.TestUnexpectedNull;
+    try std.testing.expectEqual(@as(f32, 12.0), u_info.w);
+    try std.testing.expectEqual(@as(f32, 9.0), u_info.h);
+    try std.testing.expect(u_info.dct_snapped);
+
+    var st_p2: ThumbnailState = .pending;
+    st_p2.unloadSuperseded(false);
+    try std.testing.expectEqual(ThumbnailState.pending, st_p2);
+    st_p2.unloadSuperseded(true);
+    try std.testing.expectEqual(ThumbnailState.not_available, st_p2);
+
+    // 5. discardStagedAndMarkUnavailable destroys .staged_cpu -> .not_available
+    const s3 = sdl.Surface.create(4, 4, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
+    var st_staged3: ThumbnailState = .{ .staged_cpu = .{ .surface = s3 } };
+    defer st_staged3.deinit(null);
+    st_staged3.discardStagedAndMarkUnavailable();
+    try std.testing.expectEqual(ThumbnailState.not_available, st_staged3);
+}
+
+test "detectThumbnailDctPadding handles pillarbox bars and dark images" {
+    // 160x120 4:3 thumbnail for 2:3 portrait full image (4000x6000):
+    // active width = 120 * (2/3) = 80px -> 40px black bars on left/right
+    // (cols 0..39 and 120..159), exact 8px DCT block multiple.
+    const surf = sdl.Surface.create(160, 120, sdl.PixelFormat.rgb24) orelse
+        return error.SurfaceFailed;
+    defer surf.destroy();
+    const pitch: usize = @intCast(surf.pitch());
+    const px = surf.pixels();
+
+    // 1. All-black portrait must NOT trigger false-positive pillarbox snap.
+    @memset(px[0 .. pitch * 120], 0);
+    try std.testing.expect(!detectThumbnailDctPadding(surf, 4000.0, 6000.0));
+
+    // 2. Bright interior [40..120) with black [0..40) and [120..160) -> true.
+    for (0..120) |y| {
+        for (40..120) |x| {
+            const off = y * pitch + x * 3;
+            px[off + 0] = 200;
+            px[off + 1] = 180;
+            px[off + 2] = 160;
+        }
+    }
+    try std.testing.expect(detectThumbnailDctPadding(surf, 4000.0, 6000.0));
+
+    // 3. Non-black pixel on col 39 (inside padding bar) rejects snap.
+    px[60 * pitch + 39 * 3] = 100;
+    try std.testing.expect(!detectThumbnailDctPadding(surf, 4000.0, 6000.0));
+}
+
+test "ImageCache.nextUploadId wraps past zero and getMaxPrefetchDist resets" {
+    var cache = ImageCache{};
+    const first = cache.nextUploadId();
+    const second = cache.nextUploadId();
+    try std.testing.expect(first != .none);
+    try std.testing.expect(second != .none);
+    try std.testing.expect(first != second);
+
+    cache.next_texture_upload_id = std.math.maxInt(u64);
+    const max_id = cache.nextUploadId();
+    const wrapped_id = cache.nextUploadId();
+    try std.testing.expectEqual(
+        @as(u64, std.math.maxInt(u64)),
+        @backingInt(max_id),
+    );
+    try std.testing.expectEqual(@as(u64, 1), @backingInt(wrapped_id));
+    try std.testing.expect(wrapped_id != .none);
+
+    const n0 = VisibleNeighbors.fromRawIndex(0, 10);
+    const n1 = VisibleNeighbors.fromRawIndex(1, 10);
+    try std.testing.expectEqual(@as(usize, 2), cache.getMaxPrefetchDist(n0));
+    cache.vram_cap = .{ .neighbors = n0, .max_prefetch_dist = 1 };
+    try std.testing.expectEqual(@as(usize, 1), cache.getMaxPrefetchDist(n0));
+    try std.testing.expectEqual(@as(usize, 2), cache.getMaxPrefetchDist(n1));
+}

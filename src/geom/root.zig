@@ -786,3 +786,87 @@ test "property parseWxH, DpiScale round-trip, and FRect cuts" {
         );
     }
 }
+
+test "PhysicalDims.toPositiveU32, FRect.hash, NaN canonicalization, UvRect" {
+    // PhysicalDims.toPositiveU32 rejects non-positive, sub-pixel, non-finite.
+    try std.testing.expect(
+        (PhysicalDims{ .w = 0, .h = 100 }).toPositiveU32() == null,
+    );
+    try std.testing.expect(
+        (PhysicalDims{ .w = -5, .h = 100 }).toPositiveU32() == null,
+    );
+    try std.testing.expect(
+        (PhysicalDims{ .w = std.math.nan(f32), .h = 100 }).toPositiveU32() ==
+            null,
+    );
+    try std.testing.expect(
+        (PhysicalDims{ .w = std.math.inf(f32), .h = 100 }).toPositiveU32() ==
+            null,
+    );
+    try std.testing.expect(
+        (PhysicalDims{ .w = 0.5, .h = 100.0 }).toPositiveU32() == null,
+    );
+
+    try std.testing.expectEqual(
+        @as(?PositiveDimsU32, .{ .w = 1920, .h = 1080 }),
+        (PhysicalDims{ .w = 1920.9, .h = 1080.2 }).toPositiveU32(),
+    );
+    const clamped = (PhysicalDims{ .w = 1e20, .h = 500.0 }).toPositiveU32().?;
+    try std.testing.expectEqual(@as(u32, std.math.maxInt(u24)), clamped.w);
+    try std.testing.expectEqual(@as(u32, 500), clamped.h);
+
+    // canonicalF32Bits collapses distinct quiet NaN payloads and -0.0
+    const nan_a: f32 = @bitCast(@as(u32, 0x7fc0_0001));
+    const nan_b: f32 = @bitCast(@as(u32, 0x7fc0_abcd));
+    try std.testing.expectEqual(
+        canonicalF32Bits(nan_a),
+        canonicalF32Bits(nan_b),
+    );
+    try std.testing.expectEqual(
+        @as(u32, 0x7fc0_0000),
+        canonicalF32Bits(nan_a),
+    );
+    try std.testing.expectEqual(
+        canonicalF32Bits(0.0),
+        canonicalF32Bits(-0.0),
+    );
+
+    // FRect.hash canonicalizes -0.0 and distinguishes different rects
+    var h1 = std.hash.Wyhash.init(0);
+    (FRect{ .x = -0.0, .y = 0.0, .w = 10.0, .h = 20.0 }).hash(&h1);
+    var h2 = std.hash.Wyhash.init(0);
+    (FRect{ .x = 0.0, .y = -0.0, .w = 10.0, .h = 20.0 }).hash(&h2);
+    var h3 = std.hash.Wyhash.init(0);
+    (FRect{ .x = 1.0, .y = 0.0, .w = 10.0, .h = 20.0 }).hash(&h3);
+    try std.testing.expectEqual(h1.final(), h2.final());
+    try std.testing.expect(h1.final() != h3.final());
+
+    // UvRect.hash exercises non-null rotation, override_zoom, override_pan,
+    // and source_dims, canonicalizing -0.0 on optionals.
+    const uv_a: UvRect = .{
+        .rotation_angle = -0.0,
+        .override_zoom = 2.0,
+        .override_pan = .{ .x = -0.0, .y = 5.0 },
+        .source_dims = .{ .w = 800.0, .h = 600.0 },
+    };
+    const uv_b: UvRect = .{
+        .rotation_angle = 0.0,
+        .override_zoom = 2.0,
+        .override_pan = .{ .x = 0.0, .y = 5.0 },
+        .source_dims = .{ .w = 800.0, .h = 600.0 },
+    };
+    const uv_c: UvRect = .{
+        .rotation_angle = 90.0,
+        .override_zoom = 2.0,
+        .override_pan = .{ .x = 0.0, .y = 5.0 },
+        .source_dims = .{ .w = 800.0, .h = 600.0 },
+    };
+    var uh1 = std.hash.Wyhash.init(0);
+    uv_a.hash(&uh1);
+    var uh2 = std.hash.Wyhash.init(0);
+    uv_b.hash(&uh2);
+    var uh3 = std.hash.Wyhash.init(0);
+    uv_c.hash(&uh3);
+    try std.testing.expectEqual(uh1.final(), uh2.final());
+    try std.testing.expect(uh1.final() != uh3.final());
+}

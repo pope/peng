@@ -1599,6 +1599,99 @@ test "property termgfx sixel DCS framing and leak safety" {
     }
 }
 
+test "writeSixelPreviewFromKeys covers subsampling threshold and errors" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    var aw: std.Io.Writer.Allocating = .init(alloc);
+    defer aw.deinit();
+
+    // 1. Validation error guards
+    const small_keys = [_]u8{ 0, 0 };
+    try std.testing.expectError(
+        error.InvalidDimensions,
+        writeSixelPreviewFromKeys(
+            alloc,
+            io,
+            &aw.writer,
+            &small_keys,
+            null,
+            .{ .w = 0, .h = 1 },
+        ),
+    );
+    try std.testing.expectError(
+        error.DimensionsTooLarge,
+        writeSixelPreviewFromKeys(
+            alloc,
+            io,
+            &aw.writer,
+            &small_keys,
+            null,
+            .{ .w = 4097, .h = 1 },
+        ),
+    );
+    try std.testing.expectError(
+        error.BufferTooSmall,
+        writeSixelPreviewFromKeys(
+            alloc,
+            io,
+            &aw.writer,
+            small_keys[0..1],
+            null,
+            .{ .w = 1, .h = 1 },
+        ),
+    );
+    try std.testing.expectError(
+        error.BufferTooSmall,
+        writeSixelPreviewFromKeys(
+            alloc,
+            io,
+            &aw.writer,
+            &small_keys,
+            small_keys[0..2],
+            .{ .w = 1, .h = 1 },
+        ),
+    );
+
+    // 2. Subsampling path (total_px = 256 * 256 >= hist_subsample_threshold)
+    // with null precomputed histogram and multi-color keys (including unvisited
+    // colors that force LUT-miss resolution).
+    const w: u32 = 256;
+    const h: u32 = 256;
+    const keys = try alloc.alloc(u8, @as(usize, w) * h * 2);
+    defer alloc.free(keys);
+    for (0..h) |y| {
+        for (0..w) |x| {
+            const key: u16 = if (x == 3 and y == 0)
+                // Rare unvisited color forces LUT miss during band lookup
+                sixel_quant.rgbToKey(0, 255, 0)
+            else if (y < 128)
+                sixel_quant.rgbToKey(255, 0, 0)
+            else
+                sixel_quant.rgbToKey(0, 0, 255);
+            const off = (y * w + x) * 2;
+            std.mem.writeInt(u16, keys[off..][0..2], key, .little);
+        }
+    }
+
+    aw.clearRetainingCapacity();
+    try writeSixelPreviewFromKeys(
+        alloc,
+        io,
+        &aw.writer,
+        keys,
+        null,
+        .{ .w = w, .h = h },
+    );
+    const out = aw.written();
+    try std.testing.expect(std.mem.startsWith(
+        u8,
+        out,
+        "\x1bP0;1;0q\"1;1;256;256",
+    ));
+    try std.testing.expect(std.mem.endsWith(u8, out, "\x1b\\"));
+}
+
 test {
     _ = sixel_quant;
 }

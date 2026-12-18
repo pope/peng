@@ -667,3 +667,106 @@ test "property termgfx sixel_quant median-cut and Bayer dither invariants" {
         }
     }
 }
+
+test "ditherBayerSimdRows matches independent scalar oracle across widths" {
+    const alloc = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x50454e47_64697468);
+    const rng = prng.random();
+
+    const lut_simd = try alloc.alloc(u16, hist_size);
+    defer alloc.free(lut_simd);
+    const lut_scalar = try alloc.alloc(u16, hist_size);
+    defer alloc.free(lut_scalar);
+
+    // Build a deterministic 64-color palette covering the RGB cube.
+    var pal: Palette = .{ .len = 64 };
+    var idx: usize = 0;
+    for (0..4) |ri| {
+        for (0..4) |gi| {
+            for (0..4) |bi| {
+                pal.r[idx] = @intCast(ri * 85);
+                pal.g[idx] = @intCast(gi * 85);
+                pal.b[idx] = @intCast(bi * 85);
+                idx += 1;
+            }
+        }
+    }
+
+    var px_buf: [(25 * 4 + 12) * 8]u8 = undefined;
+    var simd_out: [25 * 8]u8 = undefined;
+    var scalar_out: [25 * 8]u8 = undefined;
+
+    for (1..26) |w| {
+        const h: usize = (w % 7) + 1;
+        const pad: usize = (w % 4) * 4;
+        const pitch = w * 4 + pad;
+        const pixels = px_buf[0 .. pitch * h];
+        rng.bytes(pixels);
+
+        // Make odd widths test the opaque-fast SIMD branch on even rows and
+        // translucent premultiply branch on odd rows.
+        for (0..h) |y| {
+            if ((y & 1) == 0) {
+                for (0..w) |x| {
+                    pixels[y * pitch + x * 4 + 3] = 255;
+                }
+            }
+        }
+
+        @memset(lut_simd, lut_empty);
+        @memset(lut_scalar, lut_empty);
+        ditherBayerSimdRows(
+            pixels,
+            pitch,
+            w,
+            0,
+            h,
+            &pal,
+            lut_simd,
+            simd_out[0 .. w * h],
+        );
+
+        // Independent scalar reference oracle.
+        for (0..h) |y| {
+            const bayer_arr: [8]i16 = bayer_rows[y & 3];
+            for (0..w) |x| {
+                const off = y * pitch + x * 4;
+                const a = pixels[off + 3];
+                const r0: i16 = if (a == 255)
+                    pixels[off + 0]
+                else
+                    premultiplyChannel(pixels[off + 0], a);
+                const g0: i16 = if (a == 255)
+                    pixels[off + 1]
+                else
+                    premultiplyChannel(pixels[off + 1], a);
+                const b0: i16 = if (a == 255)
+                    pixels[off + 2]
+                else
+                    premultiplyChannel(pixels[off + 2], a);
+
+                const d = bayer_arr[x & 3];
+                const r: u8 = @intCast(std.math.clamp(r0 + d, 0, 255));
+                const g: u8 = @intCast(std.math.clamp(g0 + d, 0, 255));
+                const b: u8 = @intCast(std.math.clamp(b0 + d, 0, 255));
+                const key = rgbToKey(r, g, b);
+                if (lut_scalar[key] == lut_empty) {
+                    const center = lutKeyCenter(key);
+                    lut_scalar[key] = oracleNearestPalette(
+                        &pal,
+                        center[0],
+                        center[1],
+                        center[2],
+                    );
+                }
+                scalar_out[y * w + x] = @intCast(lut_scalar[key]);
+            }
+        }
+
+        try std.testing.expectEqualSlices(
+            u8,
+            scalar_out[0 .. w * h],
+            simd_out[0 .. w * h],
+        );
+    }
+}

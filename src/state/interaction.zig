@@ -443,3 +443,233 @@ test "interaction state hit-testing, viewport isolation, and null pointer" {
     try std.testing.expect(!state_inst.isPointerOverFloatingPanel(.info));
     try std.testing.expect(state_inst.isPointerOverViewport());
 }
+
+test "InteractionState edit panel hitTestEditPanel and slider hit order" {
+    var s: InteractionState = .{};
+
+    // Unlaid-out state must return null / false everywhere.
+    s.setPointerStateForTest(.{ .x = 750.0, .y = 30.0 });
+    try std.testing.expectEqual(@as(?EditPanelHit, null), s.hitTestEditPanel());
+    try std.testing.expect(!s.isPointerOverEditPanel());
+
+    s.beginFrameLayout();
+    s.setEditPanelRects(
+        .{ .x = 720.0, .y = 0.0, .w = 280.0, .h = 600.0 },
+        .{ .x = 960.0, .y = 20.0, .w = 24.0, .h = 24.0 },
+        .{ .x = 890.0, .y = 20.0, .w = 60.0, .h = 24.0 },
+        .{ .x = 810.0, .y = 20.0, .w = 70.0, .h = 24.0 },
+        .{ .x = 736.0, .y = 81.0, .w = 248.0, .h = 499.0 },
+    );
+    s.setSliderRects(
+        .brightness,
+        .{ .x = 736.0, .y = 140.0, .w = 248.0, .h = 20.0 },
+        .{ .x = 853.0, .y = 136.0, .w = 14.0, .h = 28.0 },
+        .{ .x = 930.0, .y = 114.0, .w = 54.0, .h = 18.0 },
+    );
+
+    try std.testing.expect(s.isPointerOverEditPanel());
+    try std.testing.expectEqual(@as(?EditPanelHit, null), s.hitTestEditPanel());
+
+    s.setPointerStateForTest(.{ .x = 970.0, .y = 30.0 });
+    try std.testing.expectEqual(
+        @as(?EditPanelHit, .close),
+        s.hitTestEditPanel(),
+    );
+    try std.testing.expect(s.isPointerOverInteractive());
+
+    s.setPointerStateForTest(.{ .x = 910.0, .y = 30.0 });
+    try std.testing.expectEqual(
+        @as(?EditPanelHit, .reset_all),
+        s.hitTestEditPanel(),
+    );
+
+    s.setPointerStateForTest(.{ .x = 840.0, .y = 30.0 });
+    try std.testing.expectEqual(
+        @as(?EditPanelHit, .toggle_compare),
+        s.hitTestEditPanel(),
+    );
+
+    s.setPointerStateForTest(.{ .x = 950.0, .y = 120.0 });
+    try std.testing.expectEqual(
+        @as(?EditPanelHit, .{ .reset_param = .brightness }),
+        s.hitTestEditPanel(),
+    );
+
+    // Hit on slider track away from knob
+    s.setPointerStateForTest(.{ .x = 760.0, .y = 150.0 });
+    try std.testing.expectEqual(
+        @as(?EditPanelHit, .{
+            .slider = .{
+                .param = .brightness,
+                .track_x = 736.0,
+                .track_w = 248.0,
+            },
+        }),
+        s.hitTestEditPanel(),
+    );
+
+    // Hit on protruding knob top above track rect
+    s.setPointerStateForTest(.{ .x = 860.0, .y = 137.0 });
+    try std.testing.expectEqual(
+        @as(?EditPanelHit, .{
+            .slider = .{
+                .param = .brightness,
+                .track_x = 736.0,
+                .track_w = 248.0,
+            },
+        }),
+        s.hitTestEditPanel(),
+    );
+
+    // Outside panel
+    s.setPointerStateForTest(.{ .x = 100.0, .y = 100.0 });
+    try std.testing.expect(!s.isPointerOverEditPanel());
+    try std.testing.expectEqual(@as(?EditPanelHit, null), s.hitTestEditPanel());
+}
+
+test "InteractionState palette modal capture precedence and click hits" {
+    var s: InteractionState = .{};
+    s.beginFrameLayout();
+    s.viewport = .{ .x = 0.0, .y = 0.0, .w = 1000.0, .h = 800.0 };
+    s.setFloatingPanelRects(.info, .{
+        .card = .{ .x = 20.0, .y = 20.0, .w = 200.0, .h = 120.0 },
+        .close_btn = .{ .x = 190.0, .y = 30.0, .w = 20.0, .h = 20.0 },
+    });
+    s.setPaletteModalRect(
+        .{ .x = 250.0, .y = 150.0, .w = 500.0, .h = 400.0 },
+        true,
+    );
+
+    // Fill past 32-item capacity to verify saturation guard without OOB.
+    s.recordPaletteItem(.{ .x = 260.0, .y = 240.0, .w = 480.0, .h = 30.0 }, 10);
+    s.recordPaletteItem(.{ .x = 260.0, .y = 274.0, .w = 480.0, .h = 30.0 }, 20);
+    for (0..40) |i| {
+        s.recordPaletteItem(
+            .{ .x = 260.0, .y = 320.0, .w = 10.0, .h = 10.0 },
+            100 + i,
+        );
+    }
+    try std.testing.expectEqual(@as(usize, 32), s.palette_item_count);
+
+    // While modal captures pointer, floating close button underneath is masked.
+    s.setPointerStateForTest(.{ .x = 200.0, .y = 40.0 });
+    try std.testing.expect(!s.isPointerOverInteractive());
+    try std.testing.expectEqual(
+        PaletteClickHit.outside,
+        s.hitTestPaletteClick(),
+    );
+
+    // Inside modal on second item
+    s.setPointerStateForTest(.{ .x = 300.0, .y = 285.0 });
+    try std.testing.expect(s.isPointerOverInteractive());
+    try std.testing.expect(!s.isPointerOverViewport());
+    try std.testing.expectEqual(
+        PaletteClickHit{ .item = 20 },
+        s.hitTestPaletteClick(),
+    );
+
+    // Inside modal header/gap between items
+    s.setPointerStateForTest(.{ .x = 300.0, .y = 180.0 });
+    try std.testing.expect(!s.isPointerOverInteractive());
+    try std.testing.expect(!s.isPointerOverViewport());
+    try std.testing.expectEqual(
+        PaletteClickHit.inside_unmatched,
+        s.hitTestPaletteClick(),
+    );
+
+    // Closing modal releases pointer capture -> viewport & floating panels hit.
+    s.setPaletteModalRect(
+        .{ .x = 250.0, .y = 150.0, .w = 500.0, .h = 400.0 },
+        false,
+    );
+    s.setPointerStateForTest(.{ .x = 300.0, .y = 180.0 });
+    try std.testing.expect(s.isPointerOverViewport());
+    s.setPointerStateForTest(.{ .x = 200.0, .y = 40.0 });
+    try std.testing.expect(s.isPointerOverInteractive());
+}
+
+test "InteractionState syncFrameInput scroll clamp, palette scroll, and reset" {
+    const allocator = std.testing.allocator;
+    var s: InteractionState = .{};
+    s.beginFrameLayout();
+    s.viewport = .{ .x = 100.0, .y = 50.0, .w = 600.0, .h = 500.0 };
+    s.edit_content_h = 500.0;
+    s.setEditPanelRects(
+        .{ .x = 720.0, .y = 0.0, .w = 280.0, .h = 300.0 },
+        .{ .x = 960.0, .y = 20.0, .w = 24.0, .h = 24.0 },
+        .{ .x = 890.0, .y = 20.0, .w = 60.0, .h = 24.0 },
+        .{ .x = 810.0, .y = 20.0, .w = 70.0, .h = 24.0 },
+        .{ .x = 736.0, .y = 80.0, .w = 248.0, .h = 200.0 },
+    );
+
+    // Recorded viewport overrides fallback center math.
+    const vp_center = s.resolveViewportCenter(
+        .{ .w = 1000.0, .h = 800.0 },
+        280.0,
+    );
+    try std.testing.expectEqual(@as(f32, 400.0), vp_center.x);
+    try std.testing.expectEqual(@as(f32, 300.0), vp_center.y);
+
+    var base_input = FrameInput{
+        .win_w = 1000.0,
+        .win_h = 800.0,
+        .scale_x = 1.0,
+        .scale_y = 1.0,
+        .mouse_x = 800.0,
+        .mouse_y = 150.0,
+        .mouse_left_down = false,
+        .mouse_left_clicked = false,
+        .mouse_inside = true,
+        .scroll_delta_x = 0.0,
+        .scroll_delta_y = -5.0,
+        .keys_pressed = .empty,
+        .key_modifiers = .{},
+        .text_input = null,
+        .dropped_path = null,
+        .delta_time_ms = 16.0,
+    };
+
+    // Scroll down inside scroll_list: -5 * 24 = -120 (max_scroll = 300).
+    s.syncFrameInput(base_input, false);
+    try std.testing.expectApproxEqAbs(@as(f32, -120.0), s.edit_scroll_y, 0.001);
+
+    // Active slider drag suppresses wheel scroll.
+    s.syncFrameInput(base_input, true);
+    try std.testing.expectApproxEqAbs(@as(f32, -120.0), s.edit_scroll_y, 0.001);
+
+    // Clamp at bottom (-max_scroll = -300) and top (0).
+    base_input.scroll_delta_y = -20.0;
+    s.syncFrameInput(base_input, false);
+    try std.testing.expectApproxEqAbs(@as(f32, -300.0), s.edit_scroll_y, 0.001);
+
+    base_input.scroll_delta_y = 50.0;
+    s.syncFrameInput(base_input, false);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0), s.edit_scroll_y, 0.001);
+
+    // Mouse outside clears pointer and ignores scroll.
+    base_input.mouse_inside = false;
+    base_input.scroll_delta_y = -5.0;
+    s.syncFrameInput(base_input, false);
+    try std.testing.expectEqual(@as(?LogicalPoint, null), s.pointer);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0), s.edit_scroll_y, 0.001);
+
+    // syncPaletteScroll scrolls to keep selected item in view and clears dirty.
+    var pal = try PaletteState.init(allocator);
+    defer pal.deinit(allocator);
+    pal.lifecycle = .{ .open = .actions };
+    for (0..20) |i| {
+        try pal.matches.append(allocator, i);
+    }
+    pal.selected_idx = 18;
+    pal.selection_dirty = true;
+    s.syncPaletteScroll(&pal);
+    try std.testing.expect(s.palette_scroll_y < 0.0);
+    try std.testing.expect(!pal.selection_dirty);
+
+    // reset() clears layout, pointer, and scroll offsets.
+    s.reset();
+    try std.testing.expect(!s.has_layout);
+    try std.testing.expectEqual(@as(?FRect, null), s.viewport);
+    try std.testing.expectEqual(@as(f32, 0.0), s.palette_scroll_y);
+    try std.testing.expectEqual(@as(f32, 0.0), s.edit_scroll_y);
+}

@@ -2024,3 +2024,413 @@ test "ThumbCacheMode.parse, toWritePolicy, and thumb_cache_modes_string" {
         thumb_cache_modes_string,
     );
 }
+
+fn buildMinimalTestPng(w: u32, h: u32) [8 + 25 + 12 + 12]u8 {
+    var png: [8 + 25 + 12 + 12]u8 = undefined;
+    @memcpy(png[0..8], png_signature);
+    std.mem.writeInt(u32, png[8..12], 13, .big);
+    @memcpy(png[12..16], "IHDR");
+    std.mem.writeInt(u32, png[16..20], w, .big);
+    std.mem.writeInt(u32, png[20..24], h, .big);
+    png[24] = 8;
+    png[25] = 6;
+    png[26] = 0;
+    png[27] = 0;
+    png[28] = 0;
+    var ihdr_crc = std.hash.Crc32.init();
+    ihdr_crc.update(png[12..29]);
+    std.mem.writeInt(u32, png[29..33], ihdr_crc.final(), .big);
+    std.mem.writeInt(u32, png[33..37], 0, .big);
+    @memcpy(png[37..41], "IDAT");
+    var idat_crc = std.hash.Crc32.init();
+    idat_crc.update(png[37..41]);
+    std.mem.writeInt(u32, png[41..45], idat_crc.final(), .big);
+    std.mem.writeInt(u32, png[45..49], 0, .big);
+    @memcpy(png[49..53], "IEND");
+    var iend_crc = std.hash.Crc32.init();
+    iend_crc.update(png[49..53]);
+    std.mem.writeInt(u32, png[53..57], iend_crc.final(), .big);
+    return png;
+}
+
+test "ThumbTier.computeScaledDims, fromDpiScale, and ThumbWritePolicy" {
+    try std.testing.expect(ThumbTier.large.computeScaledDims(0, 100) == null);
+    try std.testing.expect(ThumbTier.large.computeScaledDims(100, -5) == null);
+
+    // Smaller than tier max stays unchanged
+    const small = ThumbTier.large.computeScaledDims(100, 80).?;
+    try std.testing.expectEqual(@as(i32, 100), small.w);
+    try std.testing.expectEqual(@as(i32, 80), small.h);
+
+    // Landscape & portrait downscaling
+    const land = ThumbTier.large.computeScaledDims(6000, 4000).?;
+    try std.testing.expectEqual(@as(i32, 256), land.w);
+    try std.testing.expectEqual(@as(i32, 170), land.h);
+
+    const port = ThumbTier.large.computeScaledDims(4000, 6000).?;
+    try std.testing.expectEqual(@as(i32, 170), port.w);
+    try std.testing.expectEqual(@as(i32, 256), port.h);
+
+    // Extreme aspect ratio clamps minority axis to 1
+    const wide = ThumbTier.normal.computeScaledDims(10000, 1).?;
+    try std.testing.expectEqual(@as(i32, 128), wide.w);
+    try std.testing.expectEqual(@as(i32, 1), wide.h);
+
+    const tall = ThumbTier.normal.computeScaledDims(1, 10000).?;
+    try std.testing.expectEqual(@as(i32, 1), tall.w);
+    try std.testing.expectEqual(@as(i32, 128), tall.h);
+
+    // DPI tier selection
+    try std.testing.expectEqual(
+        ThumbTier.normal,
+        ThumbTier.fromDpiScale(std.math.nan(f32)),
+    );
+    try std.testing.expectEqual(ThumbTier.normal, ThumbTier.fromDpiScale(0.0));
+    try std.testing.expectEqual(ThumbTier.normal, ThumbTier.fromDpiScale(1.0));
+    try std.testing.expectEqual(ThumbTier.large, ThumbTier.fromDpiScale(1.5));
+    try std.testing.expectEqual(ThumbTier.large, ThumbTier.fromDpiScale(2.0));
+    try std.testing.expectEqual(ThumbTier.x_large, ThumbTier.fromDpiScale(2.5));
+
+    // ThumbWritePolicy full truth table
+    try std.testing.expect(!ThumbWritePolicy.never.shouldWrite(false, false));
+    try std.testing.expect(!ThumbWritePolicy.never.shouldWrite(true, false));
+    try std.testing.expect(
+        ThumbWritePolicy.missing_embedded_only.shouldWrite(false, false),
+    );
+    try std.testing.expect(
+        !ThumbWritePolicy.missing_embedded_only.shouldWrite(true, false),
+    );
+    try std.testing.expect(
+        !ThumbWritePolicy.missing_embedded_only.shouldWrite(false, true),
+    );
+    try std.testing.expect(
+        ThumbWritePolicy.all_missing.shouldWrite(true, false),
+    );
+    try std.testing.expect(
+        !ThumbWritePolicy.all_missing.shouldWrite(false, true),
+    );
+}
+
+test "precacheFileThumbnail and precachePathsParallel full pipeline" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(io, &dir_buf);
+    const root_dir = dir_buf[0..dir_len];
+
+    const cache_dir = try std.Io.Dir.path.join(
+        allocator,
+        &.{ root_dir, "thumbnails" },
+    );
+    defer allocator.free(cache_dir);
+    try std.Io.Dir.createDirPath(std.Io.Dir.cwd(), io, cache_dir);
+
+    const sample_png = buildMinimalTestPng(640, 480);
+    const img_a = try std.Io.Dir.path.join(allocator, &.{ root_dir, "a.png" });
+    defer allocator.free(img_a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.png", .data = &sample_png });
+
+    const img_b = try std.Io.Dir.path.join(allocator, &.{ root_dir, "b.png" });
+    defer allocator.free(img_b);
+    try tmp.dir.writeFile(io, .{ .sub_path = "b.png", .data = &sample_png });
+
+    // Empty file -> .failed
+    const img_empty = try std.Io.Dir.path.join(
+        allocator,
+        &.{ root_dir, "empty.png" },
+    );
+    defer allocator.free(img_empty);
+    try tmp.dir.writeFile(io, .{ .sub_path = "empty.png", .data = "" });
+
+    // File inside cache_dir -> excluded (.skipped)
+    const inside_cache = try std.Io.Dir.path.join(
+        allocator,
+        &.{ cache_dir, "nested.png" },
+    );
+    defer allocator.free(inside_cache);
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "thumbnails/nested.png",
+        .data = &sample_png,
+    });
+
+    // Synthetic SubIFD ARW RAW file with minimal embedded JPEG bytes
+    const fake_jpg = [_]u8{ 0xFF, 0xD8, 0xFF, 0xD9 };
+    const arw_bytes = try probe.buildSyntheticSubIfdArwAlloc(
+        allocator,
+        6000,
+        4000,
+        6,
+        &fake_jpg,
+    );
+    defer allocator.free(arw_bytes);
+    const img_raw = try std.Io.Dir.path.join(
+        allocator,
+        &.{ root_dir, "shot.arw" },
+    );
+    defer allocator.free(img_raw);
+    try tmp.dir.writeFile(io, .{ .sub_path = "shot.arw", .data = arw_bytes });
+
+    const FakeEncoder = struct {
+        fn encode(
+            alloc: std.mem.Allocator,
+            source_bytes: []const u8,
+            _: ThumbTier,
+            _: Orientation,
+        ) ?EncodedThumbPng {
+            if (source_bytes.len == 0) return null;
+            const out = buildMinimalTestPng(128, 96);
+            const dup = alloc.dupe(u8, &out) catch return null;
+            return .{
+                .png_bytes = dup,
+                .decoded_dims = .{ .w = 640, .h = 480 },
+            };
+        }
+    };
+
+    const cfg: EnabledThumbCacheConfig = .{
+        .cache_dir = cache_dir,
+        .write_tier = .large,
+        .write_policy = .all_missing,
+    };
+
+    // 1. Policy .never skips immediately
+    var never_cfg = cfg;
+    never_cfg.write_policy = .never;
+    try std.testing.expectEqual(
+        PrecacheOutcome.skipped,
+        precacheFileThumbnail(
+            allocator,
+            io,
+            never_cfg,
+            img_a,
+            .{},
+            FakeEncoder.encode,
+        ),
+    );
+
+    // 2. Cancellation via exiting flag and generation mismatch
+    var exiting: std.atomic.Value(bool) = .init(true);
+    try std.testing.expectEqual(
+        PrecacheOutcome.canceled,
+        precacheFileThumbnail(
+            allocator,
+            io,
+            cfg,
+            img_a,
+            .{ .exiting = &exiting },
+            FakeEncoder.encode,
+        ),
+    );
+    var cur_gen: std.atomic.Value(usize) = .init(2);
+    try std.testing.expectEqual(
+        PrecacheOutcome.canceled,
+        precacheFileThumbnail(
+            allocator,
+            io,
+            cfg,
+            img_a,
+            .{ .generation = 1, .current_generation = &cur_gen },
+            FakeEncoder.encode,
+        ),
+    );
+
+    // 3. Regular PNG write -> already_valid idempotency
+    try std.testing.expectEqual(
+        PrecacheOutcome.written,
+        precacheFileThumbnail(
+            allocator,
+            io,
+            cfg,
+            img_a,
+            .{},
+            FakeEncoder.encode,
+        ),
+    );
+    try std.testing.expectEqual(
+        PrecacheOutcome.already_valid,
+        precacheFileThumbnail(
+            allocator,
+            io,
+            cfg,
+            img_a,
+            .{},
+            FakeEncoder.encode,
+        ),
+    );
+
+    // 4. RAW file: skipped under .missing_embedded_only (has embedded thumb),
+    // written under .all_missing preserving 6000x4000 sensor source_dims.
+    var missing_cfg = cfg;
+    missing_cfg.write_policy = .missing_embedded_only;
+    try std.testing.expectEqual(
+        PrecacheOutcome.skipped,
+        precacheFileThumbnail(
+            allocator,
+            io,
+            missing_cfg,
+            img_raw,
+            .{},
+            FakeEncoder.encode,
+        ),
+    );
+    try std.testing.expectEqual(
+        PrecacheOutcome.written,
+        precacheFileThumbnail(
+            allocator,
+            io,
+            cfg,
+            img_raw,
+            .{},
+            FakeEncoder.encode,
+        ),
+    );
+    const raw_digest = ThumbDigest.fromCanonicalPath(img_raw).?;
+    const raw_stat = try std.Io.Dir.statFile(
+        std.Io.Dir.cwd(),
+        io,
+        img_raw,
+        .{},
+    );
+    const raw_cached = readCachedThumbnailBytes(
+        allocator,
+        io,
+        cfg,
+        raw_digest,
+        raw_stat.mtime.toSeconds(),
+        0,
+    ) orelse return error.ReadTierFailed;
+    defer raw_cached.deinit(allocator);
+    try std.testing.expectEqual(
+        @as(?PositiveDimsU32, .{ .w = 6000, .h = 4000 }),
+        raw_cached.source_dims,
+    );
+
+    // 5. precachePathsParallel across mixed outcomes (and empty list)
+    const empty_stats = precachePathsParallel(
+        allocator,
+        io,
+        cfg,
+        &.{},
+        4,
+        .{},
+        FakeEncoder.encode,
+    );
+    try std.testing.expectEqual(@as(usize, 0), empty_stats.total_files);
+
+    const batch = [_][]const u8{ img_a, img_b, inside_cache, img_empty };
+    const stats = precachePathsParallel(
+        allocator,
+        io,
+        cfg,
+        &batch,
+        4,
+        .{},
+        FakeEncoder.encode,
+    );
+    try std.testing.expectEqual(@as(usize, 4), stats.total_files);
+    try std.testing.expectEqual(@as(usize, 1), stats.written);
+    try std.testing.expectEqual(@as(usize, 1), stats.already_valid);
+    try std.testing.expectEqual(@as(usize, 1), stats.skipped);
+    try std.testing.expectEqual(@as(usize, 1), stats.failed);
+}
+
+fn checkParsedMetadataInvariants(buf: []const u8) !void {
+    if (parsePngThumbnailMetadata(buf)) |meta| {
+        try std.testing.expect(meta.thumb_w > 0);
+        try std.testing.expect(meta.thumb_h > 0);
+        if (meta.source_dims) |sd| {
+            try std.testing.expect(sd.w > 0 and sd.h > 0);
+        }
+    }
+}
+
+fn wrapSmithSliceSeed(
+    allocator: std.mem.Allocator,
+    payload: []const u8,
+) ![]u8 {
+    // Zig 0.17 `Smith.slice` reads a 4-byte little-endian length prefix before
+    // the slice bytes when replaying `.corpus` inputs.
+    const out = try allocator.alloc(u8, 4 + payload.len);
+    std.mem.writeInt(u32, out[0..4], @intCast(payload.len), .little);
+    @memcpy(out[4..], payload);
+    return out;
+}
+
+fn fuzzParsePngThumbnailMetadata(_: void, smith: *std.testing.Smith) !void {
+    var buf: [512]u8 = undefined;
+    const len = smith.slice(&buf);
+    try checkParsedMetadataInvariants(buf[0..len]);
+}
+
+test "fuzz thumbcache parsePngThumbnailMetadata" {
+    const allocator = std.testing.allocator;
+    const base_png = buildMinimalTestPng(128, 96);
+    const with_text = try splicePngTextChunks(allocator, &base_png, .{
+        .uri = "file:///photos/seed.png",
+        .mtime_sec = 1700000000,
+        .file_size = 4096,
+        .mime_type = "image/png",
+        .source_dims = .{ .w = 4000, .h = 3000 },
+    });
+    defer allocator.free(with_text);
+
+    var overflow_png = base_png;
+    std.mem.writeInt(u32, overflow_png[33..37], std.math.maxInt(u32), .big);
+
+    const seed_base = try wrapSmithSliceSeed(allocator, &base_png);
+    defer allocator.free(seed_base);
+    const seed_text = try wrapSmithSliceSeed(allocator, with_text);
+    defer allocator.free(seed_text);
+    const seed_overflow = try wrapSmithSliceSeed(allocator, &overflow_png);
+    defer allocator.free(seed_overflow);
+
+    try std.testing.fuzz({}, fuzzParsePngThumbnailMetadata, .{
+        .corpus = &.{
+            seed_base,
+            seed_text,
+            seed_overflow,
+        },
+    });
+}
+
+test "property thumbcache parsePngThumbnailMetadata adversarial chunks" {
+    const allocator = std.testing.allocator;
+    const base_png = buildMinimalTestPng(128, 96);
+    const valid = try splicePngTextChunks(allocator, &base_png, .{
+        .uri = "file:///photos/fuzz.png",
+        .mtime_sec = 1700000000,
+        .file_size = 1234,
+        .mime_type = "image/png",
+        .source_dims = .{ .w = 800, .h = 600 },
+    });
+    defer allocator.free(valid);
+
+    // Every prefix truncation must fail gracefully or preserve invariants.
+    for (0..valid.len) |cut| {
+        try checkParsedMetadataInvariants(valid[0..cut]);
+    }
+
+    // Randomized chunk corruption and length-overflow mutation loop.
+    var prng = std.Random.DefaultPrng.init(0x50454e47_74686d62);
+    const rng = prng.random();
+    const work = try allocator.alloc(u8, valid.len);
+    defer allocator.free(work);
+    for (0..128) |_| {
+        @memcpy(work, valid);
+        const flips = rng.intRangeAtMost(usize, 1, 6);
+        for (0..flips) |_| {
+            const idx = rng.uintLessThan(usize, work.len);
+            work[idx] = rng.int(u8);
+        }
+        try checkParsedMetadataInvariants(work);
+    }
+
+    // Explicit maxInt(u32) chunk length must not integer-overflow.
+    var overflow_png = base_png;
+    std.mem.writeInt(u32, overflow_png[33..37], std.math.maxInt(u32), .big);
+    try checkParsedMetadataInvariants(&overflow_png);
+}

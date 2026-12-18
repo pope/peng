@@ -450,3 +450,247 @@ test "property vfs cbz natural sort order and archive path round-trip" {
         try std.testing.expectEqualStrings(slices[1], parsed.entry_name);
     }
 }
+
+fn appendSyntheticZipEntry(
+    zip_buf: *std.ArrayList(u8),
+    cd_buf: *std.ArrayList(u8),
+    alloc: std.mem.Allocator,
+    name: []const u8,
+    method: u16,
+    compressed_data: []const u8,
+    uncompressed_size: u32,
+) !u64 {
+    const file_offset: u32 = @intCast(zip_buf.items.len);
+    const comp_size: u32 = @intCast(compressed_data.len);
+    const name_len: u16 = @intCast(name.len);
+
+    var lfh: [30]u8 = @splat(0);
+    std.mem.writeInt(u32, lfh[0..4], 0x04034b50, .little);
+    std.mem.writeInt(u16, lfh[4..6], 20, .little);
+    std.mem.writeInt(u16, lfh[8..10], method, .little);
+    std.mem.writeInt(u32, lfh[18..22], comp_size, .little);
+    std.mem.writeInt(u32, lfh[22..26], uncompressed_size, .little);
+    std.mem.writeInt(u16, lfh[26..28], name_len, .little);
+    try zip_buf.appendSlice(alloc, &lfh);
+    try zip_buf.appendSlice(alloc, name);
+    try zip_buf.appendSlice(alloc, compressed_data);
+
+    var cdfh: [46]u8 = @splat(0);
+    std.mem.writeInt(u32, cdfh[0..4], 0x02014b50, .little);
+    std.mem.writeInt(u16, cdfh[4..6], 20, .little);
+    std.mem.writeInt(u16, cdfh[6..8], 20, .little);
+    std.mem.writeInt(u16, cdfh[10..12], method, .little);
+    std.mem.writeInt(u32, cdfh[20..24], comp_size, .little);
+    std.mem.writeInt(u32, cdfh[24..28], uncompressed_size, .little);
+    std.mem.writeInt(u16, cdfh[28..30], name_len, .little);
+    std.mem.writeInt(u32, cdfh[42..46], file_offset, .little);
+    try cd_buf.appendSlice(alloc, &cdfh);
+    try cd_buf.appendSlice(alloc, name);
+
+    return file_offset;
+}
+
+test "decompressCbzMediaEntry covers indexed/unindexed store/deflate/errors" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const stored_payload = "HELLO-STORED-CBZ-DATA!";
+    // Raw RFC-1951 deflate final uncompressed block: BFINAL=1, BTYPE=00,
+    // LEN=12 (0x000c), NLEN=~12 (0xfff3), followed by "DEFLATED1234".
+    const deflated_raw = "\x01\x0c\x00\xf3\xffDEFLATED1234";
+    const deflated_expected = "DEFLATED1234";
+
+    var zip_buf: std.ArrayList(u8) = .empty;
+    defer zip_buf.deinit(alloc);
+    var cd_buf: std.ArrayList(u8) = .empty;
+    defer cd_buf.deinit(alloc);
+
+    const store_off = try appendSyntheticZipEntry(
+        &zip_buf,
+        &cd_buf,
+        alloc,
+        "store.bin",
+        0,
+        stored_payload,
+        stored_payload.len,
+    );
+    const deflate_off = try appendSyntheticZipEntry(
+        &zip_buf,
+        &cd_buf,
+        alloc,
+        "deflate.bin",
+        8,
+        deflated_raw,
+        deflated_expected.len,
+    );
+    const bzip_off = try appendSyntheticZipEntry(
+        &zip_buf,
+        &cd_buf,
+        alloc,
+        "bzip.bin",
+        12,
+        "xxxx",
+        4,
+    );
+
+    const cd_offset: u32 = @intCast(zip_buf.items.len);
+    const cd_size: u32 = @intCast(cd_buf.items.len);
+    try zip_buf.appendSlice(alloc, cd_buf.items);
+
+    var eocd: [22]u8 = @splat(0);
+    std.mem.writeInt(u32, eocd[0..4], 0x06054b50, .little);
+    std.mem.writeInt(u16, eocd[8..10], 3, .little);
+    std.mem.writeInt(u16, eocd[10..12], 3, .little);
+    std.mem.writeInt(u32, eocd[12..16], cd_size, .little);
+    std.mem.writeInt(u32, eocd[16..20], cd_offset, .little);
+    try zip_buf.appendSlice(alloc, &eocd);
+
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "mixed.cbz",
+        .data = zip_buf.items,
+    });
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(io, &dir_buf);
+    const cbz_path = try std.Io.Dir.path.join(
+        alloc,
+        &.{ dir_buf[0..dir_len], "mixed.cbz" },
+    );
+    defer alloc.free(cbz_path);
+
+    // 1. Indexed .store full read + max_bytes partial read
+    const idx_store = try decompressCbzMediaEntry(alloc, io, .{
+        .archive_path = cbz_path,
+        .entry_name = "store.bin",
+        .seek_info = .{
+            .indexed = .{
+                .header_zip_offset = 0,
+                .file_offset = store_off,
+                .uncompressed_size = stored_payload.len,
+                .compression_method = .store,
+            },
+        },
+    }, null);
+    defer alloc.free(idx_store.bytes);
+    try std.testing.expectEqualStrings(stored_payload, idx_store.bytes);
+
+    const idx_store_cap = try decompressCbzMediaEntry(alloc, io, .{
+        .archive_path = cbz_path,
+        .entry_name = "store.bin",
+        .seek_info = .{
+            .indexed = .{
+                .header_zip_offset = 0,
+                .file_offset = store_off,
+                .uncompressed_size = stored_payload.len,
+                .compression_method = .store,
+            },
+        },
+    }, 5);
+    defer alloc.free(idx_store_cap.bytes);
+    try std.testing.expectEqualStrings("HELLO", idx_store_cap.bytes);
+
+    // 2. Indexed .deflate full read + max_bytes partial read
+    const idx_def = try decompressCbzMediaEntry(alloc, io, .{
+        .archive_path = cbz_path,
+        .entry_name = "deflate.bin",
+        .seek_info = .{
+            .indexed = .{
+                .header_zip_offset = 0,
+                .file_offset = deflate_off,
+                .uncompressed_size = deflated_expected.len,
+                .compression_method = .deflate,
+            },
+        },
+    }, null);
+    defer alloc.free(idx_def.bytes);
+    try std.testing.expectEqualStrings(deflated_expected, idx_def.bytes);
+
+    const idx_def_cap = try decompressCbzMediaEntry(alloc, io, .{
+        .archive_path = cbz_path,
+        .entry_name = "deflate.bin",
+        .seek_info = .{
+            .indexed = .{
+                .header_zip_offset = 0,
+                .file_offset = deflate_off,
+                .uncompressed_size = deflated_expected.len,
+                .compression_method = .deflate,
+            },
+        },
+    }, 5);
+    defer alloc.free(idx_def_cap.bytes);
+    try std.testing.expectEqualStrings("DEFLA", idx_def_cap.bytes);
+
+    // 3. Unindexed scan for .store and .deflate
+    const unidx_store = try decompressCbzMediaEntry(alloc, io, .{
+        .archive_path = cbz_path,
+        .entry_name = "store.bin",
+        .seek_info = .unindexed,
+    }, null);
+    defer alloc.free(unidx_store.bytes);
+    try std.testing.expectEqualStrings(stored_payload, unidx_store.bytes);
+
+    const unidx_def = try decompressCbzMediaEntry(alloc, io, .{
+        .archive_path = cbz_path,
+        .entry_name = "deflate.bin",
+        .seek_info = .unindexed,
+    }, 5);
+    defer alloc.free(unidx_def.bytes);
+    try std.testing.expectEqualStrings("DEFLA", unidx_def.bytes);
+
+    // 4. Error paths: bad offset, missing entry, oversize, unsupported method
+    try std.testing.expectError(
+        error.ZipBadFileOffset,
+        decompressCbzMediaEntry(alloc, io, .{
+            .archive_path = cbz_path,
+            .entry_name = "store.bin",
+            .seek_info = .{
+                .indexed = .{
+                    .header_zip_offset = 0,
+                    .file_offset = store_off + 2,
+                    .uncompressed_size = stored_payload.len,
+                    .compression_method = .store,
+                },
+            },
+        }, null),
+    );
+    try std.testing.expectError(
+        error.FileNotFound,
+        decompressCbzMediaEntry(alloc, io, .{
+            .archive_path = cbz_path,
+            .entry_name = "missing.jpg",
+            .seek_info = .unindexed,
+        }, null),
+    );
+    try std.testing.expectError(
+        error.FileTooBig,
+        decompressCbzMediaEntry(alloc, io, .{
+            .archive_path = cbz_path,
+            .entry_name = "store.bin",
+            .seek_info = .{
+                .indexed = .{
+                    .header_zip_offset = 0,
+                    .file_offset = store_off,
+                    .uncompressed_size = max_cbz_entry_bytes + 1,
+                    .compression_method = .store,
+                },
+            },
+        }, null),
+    );
+    try std.testing.expectError(
+        error.UnsupportedCompressionMethod,
+        decompressCbzMediaEntry(alloc, io, .{
+            .archive_path = cbz_path,
+            .entry_name = "bzip.bin",
+            .seek_info = .{
+                .indexed = .{
+                    .header_zip_offset = 0,
+                    .file_offset = bzip_off,
+                    .uncompressed_size = 4,
+                    .compression_method = @fromBackingInt(12),
+                },
+            },
+        }, null),
+    );
+}

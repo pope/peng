@@ -1527,3 +1527,77 @@ test "property termgfx fast_png PNG framing and CRC invariants" {
         try verifyPngChunks(png, dims, opaque_rgb24);
     }
 }
+
+test "encodePngParallelAlloc covers rgba opaque/alpha and pre_filtered" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const w: u32 = 17;
+    const h: u32 = 11;
+    const pitch: usize = @as(usize, w) * 4 + 8;
+    const dims: PositiveDimsU32 = .{ .w = w, .h = h };
+
+    const opaque_px = try alloc.alloc(u8, pitch * h);
+    defer alloc.free(opaque_px);
+    for (0..h) |y| {
+        for (0..w) |x| {
+            const off = y * pitch + x * 4;
+            opaque_px[off + 0] = @intCast((x * 13 + y * 5) & 0xFF);
+            opaque_px[off + 1] = @intCast((x * 3 + y * 17) & 0xFF);
+            opaque_px[off + 2] = @intCast((x * 7 + y * 11) & 0xFF);
+            opaque_px[off + 3] = 255;
+        }
+    }
+
+    // 1. Opaque RGBA -> color type 2 (RGB24) via .rgba source
+    const png_rgb = try encodePngParallelAlloc(
+        alloc,
+        io,
+        .{ .rgba = .{ .pixels = opaque_px, .pitch = pitch, .dims = dims } },
+        .level_1,
+        .paeth,
+        null,
+    );
+    defer alloc.free(png_rgb);
+    try verifyPngChunks(png_rgb, dims, true);
+
+    // 2. Translucent RGBA -> color type 6 (RGBA32) via .rgba source (.huffman)
+    opaque_px[pitch * 5 + 3] = 128;
+    const png_rgba = try encodePngParallelAlloc(
+        alloc,
+        io,
+        .{ .rgba = .{ .pixels = opaque_px, .pitch = pitch, .dims = dims } },
+        .huffman,
+        .sub,
+        null,
+    );
+    defer alloc.free(png_rgba);
+    try verifyPngChunks(png_rgba, dims, false);
+
+    // 3. Pre-filtered scanlines (.pre_filtered, filter byte 0 = None)
+    const scan_row = 1 + @as(usize, w) * 3;
+    const scanlines = try alloc.alloc(u8, scan_row * h);
+    defer alloc.free(scanlines);
+    for (0..h) |y| {
+        scanlines[y * scan_row] = 0;
+        for (0..@as(usize, w) * 3) |i| {
+            scanlines[y * scan_row + 1 + i] = @truncate(y * 19 + i);
+        }
+    }
+    const png_pf = try encodePngParallelAlloc(
+        alloc,
+        io,
+        .{
+            .pre_filtered = .{
+                .scanlines = scanlines,
+                .dims = dims,
+                .opaque_rgb24 = true,
+            },
+        },
+        .level_1,
+        .sub,
+        null,
+    );
+    defer alloc.free(png_pf);
+    try verifyPngChunks(png_pf, dims, true);
+}

@@ -540,3 +540,113 @@ test "renderEditPanel emits balanced panel and scroll scissors" {
     try std.testing.expect(br_track.y >= sc.y - 0.01);
     try std.testing.expect(br_track.y + br_track.h <= sc.y + sc.h + 0.01);
 }
+
+test "renderEditPanel records all slider and header hit rects and NaN safety" {
+    const allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const frame_alloc = arena.allocator();
+
+    var pal_state = try palette.PaletteState.init(allocator);
+    defer pal_state.deinit(allocator);
+
+    var interaction_inst: state.InteractionState = .{};
+    interaction_inst.beginFrameLayout();
+
+    var vp = state.ViewportParams{};
+    vp.edits.set(.highlights, 0.45);
+    vp.compare_original = true;
+    const model = UiViewModel{
+        .is_fullscreen = false,
+        .is_loading_files = false,
+        .overlays = .{},
+        .viewport = vp,
+        .palette = &pal_state,
+        .active_slider = .highlights,
+    };
+
+    var list = UiDrawList{ .allocator = frame_alloc };
+    // Tall panel keeps all 13 sliders visible inside scroll_rect.
+    const panel_rect = FRect{ .x = 720, .y = 0, .w = PANEL_WIDTH, .h = 1500 };
+    const data = MeasureTextUserData{};
+    try renderEditPanel(
+        &interaction_inst,
+        &list,
+        model,
+        panel_rect,
+        1.0,
+        frame_alloc,
+        &data,
+    );
+
+    const edit_rects = interaction_inst.edit_panel orelse
+        return error.TestUnexpectedResult;
+    try std.testing.expect(interaction_inst.edit_content_h > 400.0);
+
+    // Every EditParam slider must have non-empty track, knob, and reset rects.
+    for (std.enums.values(EditParam)) |param| {
+        const sl = interaction_inst.sliders[@backingInt(param)] orelse
+            return error.TestUnexpectedResult;
+        try std.testing.expect(sl.track.w > 0.0 and sl.track.h > 0.0);
+        try std.testing.expect(sl.knob.w > 0.0 and sl.knob.h > 0.0);
+        try std.testing.expect(sl.reset_btn.w > 0.0 and sl.reset_btn.h > 0.0);
+    }
+
+    // Header buttons hit-test accurately via recorded centers.
+    interaction_inst.setPointerStateForTest(edit_rects.close_btn.center());
+    try std.testing.expectEqual(
+        @as(?state.EditPanelHit, .close),
+        interaction_inst.hitTestEditPanel(),
+    );
+    interaction_inst.setPointerStateForTest(edit_rects.reset_btn.center());
+    try std.testing.expectEqual(
+        @as(?state.EditPanelHit, .reset_all),
+        interaction_inst.hitTestEditPanel(),
+    );
+    interaction_inst.setPointerStateForTest(edit_rects.compare_btn.center());
+    try std.testing.expectEqual(
+        @as(?state.EditPanelHit, .toggle_compare),
+        interaction_inst.hitTestEditPanel(),
+    );
+
+    // Highlights slider track, knob, and value-reset hit-test accurately.
+    const hi_sl = interaction_inst.sliders[@backingInt(EditParam.highlights)].?;
+    interaction_inst.setPointerStateForTest(hi_sl.reset_btn.center());
+    try std.testing.expectEqual(
+        @as(?state.EditPanelHit, .{ .reset_param = .highlights }),
+        interaction_inst.hitTestEditPanel(),
+    );
+    interaction_inst.setPointerStateForTest(hi_sl.track.center());
+    switch (interaction_inst.hitTestEditPanel() orelse
+        return error.TestUnexpectedResult) {
+        .slider => |sl_hit| try std.testing.expectEqual(
+            EditParam.highlights,
+            sl_hit.param,
+        ),
+        .close, .reset_all, .toggle_compare, .reset_param => {
+            return error.TestUnexpectedResult;
+        },
+    }
+
+    // NaN slider value falls back cleanly to default with finite geometry.
+    var nan_list = UiDrawList{ .allocator = frame_alloc };
+    var nan_inter: state.InteractionState = .{};
+    nan_inter.beginFrameLayout();
+    const scroll_r = FRect{ .x = 0.0, .y = 0.0, .w = 300.0, .h = 200.0 };
+    try renderSlider(
+        &nan_inter,
+        &nan_list,
+        .saturation,
+        std.math.nan(f32),
+        "0%",
+        1.0,
+        false,
+        16.0,
+        10.0,
+        scroll_r,
+        &data,
+    );
+    const nan_sl = nan_inter.sliders[@backingInt(EditParam.saturation)].?;
+    try std.testing.expect(std.math.isFinite(nan_sl.knob.x));
+    try std.testing.expect(std.math.isFinite(nan_sl.knob.y));
+}

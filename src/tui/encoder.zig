@@ -1555,3 +1555,545 @@ test "encodeJobOffThread handles RGB24 direct_rgba and temp_file transfers" {
         },
     }
 }
+
+test "encodeJobOffThread covers Sixel, iTerm2 JPEG/PNG, and post-render Kitty" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    const w: u32 = 4;
+    const h: u32 = 6;
+    const pitch: u32 = w * 4;
+    var rgba_opaque: [@as(usize, pitch) * h]u8 = @splat(0xFF);
+    rgba_opaque[0] = 0xE0;
+    rgba_opaque[1] = 0x20;
+    rgba_opaque[2] = 0x10;
+    var rgba_alpha = rgba_opaque;
+    rgba_alpha[3] = 0x80;
+
+    const crop: ImageCellCrop = .{
+        .col_off = 0,
+        .row_off = 0,
+        .cols = 2,
+        .rows = 1,
+        .px = .{ .w = w, .h = h },
+    };
+    const layout: ViewportLayout = .{
+        .cols = 10,
+        .rows = 10,
+        .image_row = 0,
+        .image_cols = 10,
+        .image_rows = 9,
+        .infobar_row = 9,
+        .cell_px = .{ .w = 8, .h = 16 },
+        .image_px = .{ .w = 80, .h = 144 },
+    };
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var out_buf: std.ArrayList(u8) = .empty;
+    defer out_buf.deinit(gpa);
+
+    // 1. Sixel RGBA -> post_render DCS sequence
+    const sixel_job: EncodeJob(u64) = .{
+        .pixels_buf = &rgba_opaque,
+        .pixels_len = rgba_opaque.len,
+        .pitch = pitch,
+        .dims = .{ .w = w, .h = h },
+        .crop = crop,
+        .layout = layout,
+        .key = 10,
+        .quality = .full,
+        .half_res = false,
+        .target = .{
+            .protocol = .sixel,
+            .transport = .direct,
+            .is_remote = false,
+        },
+        .compress = .auto,
+        .vaxis_kitty_direct = false,
+        .gpu_pass_ms = 0.2,
+    };
+    var sixel_frame = try encodeJobOffThread(
+        u64,
+        gpa,
+        arena.allocator(),
+        io,
+        .{},
+        &sixel_job,
+        &out_buf,
+    );
+    defer sixel_frame.deinit(gpa, io);
+    switch (sixel_frame.payload) {
+        .post_render => |pr| {
+            try std.testing.expect(pr.kitty_fallback == null);
+            try std.testing.expect(std.mem.startsWith(
+                u8,
+                pr.bytes.items,
+                "\x1bP0;1;0q\"1;1;4;6",
+            ));
+            try std.testing.expect(std.mem.endsWith(
+                u8,
+                pr.bytes.items,
+                "\x1b\\",
+            ));
+            switch (pr.delivery) {
+                .reusable => {},
+                .one_shot_pending, .one_shot_consumed => {
+                    return error.TestUnexpectedResult;
+                },
+            }
+        },
+        .vaxis_kitty_pre_encoded, .vaxis_kitty_transfer => {
+            return error.UnexpectedPayload;
+        },
+    }
+
+    // 2. iTerm2 with spy JPEG codec: opaque compressed uses JPEG (q=85 full,
+    // q=70 interactive), while translucent pixels fall back to PNG.
+    const JpegSpy = struct {
+        var calls: usize = 0;
+        var last_quality: u8 = 0;
+        fn encode(
+            alloc: std.mem.Allocator,
+            _: termgfx.RgbaView,
+            quality: u8,
+        ) anyerror!?[]u8 {
+            calls += 1;
+            last_quality = quality;
+            return try alloc.dupe(u8, "\xFF\xD8\xFF\xE0FAKEJPG");
+        }
+    };
+    JpegSpy.calls = 0;
+    JpegSpy.last_quality = 0;
+    const spy_codecs: NativeCodecs = .{ .encode_jpeg = JpegSpy.encode };
+
+    var iterm_job = sixel_job;
+    iterm_job.target = .{
+        .protocol = .iterm2,
+        .transport = .direct,
+        .is_remote = true,
+    };
+    iterm_job.quality = .interactive;
+    var iterm_jpg = try encodeJobOffThread(
+        u64,
+        gpa,
+        arena.allocator(),
+        io,
+        spy_codecs,
+        &iterm_job,
+        &out_buf,
+    );
+    defer iterm_jpg.deinit(gpa, io);
+    try std.testing.expectEqual(@as(usize, 1), JpegSpy.calls);
+    try std.testing.expectEqual(@as(u8, 70), JpegSpy.last_quality);
+    switch (iterm_jpg.payload) {
+        .post_render => |pr| {
+            try std.testing.expect(std.mem.startsWith(
+                u8,
+                pr.bytes.items,
+                "\x1b]1337;File=",
+            ));
+            try std.testing.expect(std.mem.endsWith(
+                u8,
+                pr.bytes.items,
+                "\x07",
+            ));
+        },
+        .vaxis_kitty_pre_encoded, .vaxis_kitty_transfer => {
+            return error.UnexpectedPayload;
+        },
+    }
+
+    // Translucent RGBA bypasses JPEG spy and encodes PNG
+    iterm_job.pixels_buf = &rgba_alpha;
+    iterm_job.quality = .full;
+    var iterm_png = try encodeJobOffThread(
+        u64,
+        gpa,
+        arena.allocator(),
+        io,
+        spy_codecs,
+        &iterm_job,
+        &out_buf,
+    );
+    defer iterm_png.deinit(gpa, io);
+    try std.testing.expectEqual(@as(usize, 1), JpegSpy.calls);
+    switch (iterm_png.payload) {
+        .post_render => |pr| {
+            const colon = std.mem.findScalar(u8, pr.bytes.items, ':') orelse
+                return error.TestUnexpectedResult;
+            const b64_slice =
+                pr.bytes.items[colon + 1 .. pr.bytes.items.len - 1];
+            const dec_len = try std.base64.standard.Decoder.calcSizeForSlice(
+                b64_slice,
+            );
+            const raw = try gpa.alloc(u8, dec_len);
+            defer gpa.free(raw);
+            try std.base64.standard.Decoder.decode(raw, b64_slice);
+            try std.testing.expectEqualStrings("\x89PNG\r\n\x1a\n", raw[0..8]);
+        },
+        .vaxis_kitty_pre_encoded, .vaxis_kitty_transfer => {
+            return error.UnexpectedPayload;
+        },
+    }
+
+    // 3. Post-render Kitty (vaxis_kitty_direct = false): direct_rgba opaque
+    // packs RGB24 (f=24), translucent sends RGBA32 (f=32), and temp_file
+    // tracks .one_shot_pending and unlinks on deinit.
+    var kitty_pr_job = sixel_job;
+    kitty_pr_job.target = .{
+        .protocol = .{ .kitty = .{ .transfer = .direct_rgba } },
+        .transport = .direct,
+        .is_remote = false,
+    };
+    var k_rgb = try encodeJobOffThread(
+        u64,
+        gpa,
+        arena.allocator(),
+        io,
+        .{},
+        &kitty_pr_job,
+        &out_buf,
+    );
+    defer k_rgb.deinit(gpa, io);
+    switch (k_rgb.payload) {
+        .post_render => |pr| {
+            try std.testing.expectEqual(
+                @as(?termgfx.TransportMode, .direct),
+                pr.kitty_fallback,
+            );
+            try std.testing.expect(
+                std.mem.find(u8, pr.bytes.items, "f=24") != null,
+            );
+        },
+        .vaxis_kitty_pre_encoded, .vaxis_kitty_transfer => {
+            return error.UnexpectedPayload;
+        },
+    }
+
+    kitty_pr_job.pixels_buf = &rgba_alpha;
+    var k_rgba = try encodeJobOffThread(
+        u64,
+        gpa,
+        arena.allocator(),
+        io,
+        .{},
+        &kitty_pr_job,
+        &out_buf,
+    );
+    defer k_rgba.deinit(gpa, io);
+    switch (k_rgba.payload) {
+        .post_render => |pr| {
+            try std.testing.expect(
+                std.mem.find(u8, pr.bytes.items, "f=32") != null,
+            );
+        },
+        .vaxis_kitty_pre_encoded, .vaxis_kitty_transfer => {
+            return error.UnexpectedPayload;
+        },
+    }
+
+    // Post-render Kitty temp_file creates real file and cleans it up on deinit.
+    kitty_pr_job.pixels_buf = &rgba_opaque;
+    kitty_pr_job.target.protocol = .{ .kitty = .{ .transfer = .temp_file } };
+    var tmp_path_buf: [termgfx.max_kitty_path_len]u8 = undefined;
+    var tmp_path_len: usize = 0;
+    {
+        var k_tmp = try encodeJobOffThread(
+            u64,
+            gpa,
+            arena.allocator(),
+            io,
+            .{},
+            &kitty_pr_job,
+            &out_buf,
+        );
+        defer k_tmp.deinit(gpa, io);
+        switch (k_tmp.payload) {
+            .post_render => |pr| switch (pr.delivery) {
+                .one_shot_pending => |tr| {
+                    const name = tr.name();
+                    try std.testing.expect(name.len > 0);
+                    @memcpy(tmp_path_buf[0..name.len], name);
+                    tmp_path_len = name.len;
+                    const f = try std.Io.Dir.openFileAbsolute(io, name, .{});
+                    f.close(io);
+                },
+                .reusable, .one_shot_consumed => {
+                    return error.TestUnexpectedResult;
+                },
+            },
+            .vaxis_kitty_pre_encoded, .vaxis_kitty_transfer => {
+                return error.UnexpectedPayload;
+            },
+        }
+    }
+    try std.testing.expectError(
+        error.FileNotFound,
+        std.Io.Dir.openFileAbsolute(io, tmp_path_buf[0..tmp_path_len], .{}),
+    );
+}
+
+test "FrameEncoder invalidate, publishCompleted, coalescing, and pools" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    const DummyNotify = struct {
+        fn onComplete(_: *anyopaque) void {}
+    };
+    var dummy_ctx: u8 = 0;
+    const TestEncoder = FrameEncoder(u64);
+    var enc: TestEncoder = .{
+        .gpa = gpa,
+        .io = io,
+        .on_complete = DummyNotify.onComplete,
+        .on_complete_ctx = @ptrCast(&dummy_ctx),
+    };
+    defer enc.deinit();
+
+    const crop: ImageCellCrop = .{
+        .col_off = 0,
+        .row_off = 0,
+        .cols = 1,
+        .rows = 1,
+        .px = .{ .w = 2, .h = 2 },
+    };
+    const layout: ViewportLayout = .{
+        .cols = 10,
+        .rows = 10,
+        .image_row = 0,
+        .image_cols = 10,
+        .image_rows = 9,
+        .infobar_row = 9,
+        .cell_px = .{ .w = 8, .h = 16 },
+        .image_px = .{ .w = 80, .h = 144 },
+    };
+
+    // 1. Coalescing: submitting job 2 before worker starts replaces job 1
+    // and recycles job 1's staging buffer without leaks.
+    const buf1 = try enc.acquireStagingBuf(16);
+    const buf1_ptr = buf1.ptr;
+    const base_job: EncodeJob(u64) = .{
+        .pixels_buf = buf1,
+        .pixels_len = 16,
+        .pitch = 8,
+        .dims = .{ .w = 2, .h = 2 },
+        .crop = crop,
+        .layout = layout,
+        .key = 1,
+        .quality = .full,
+        .half_res = false,
+        .target = .{
+            .protocol = .sixel,
+            .transport = .direct,
+            .is_remote = false,
+        },
+        .compress = .auto,
+        .vaxis_kitty_direct = false,
+        .gpu_pass_ms = 0.1,
+    };
+    enc.submit(base_job);
+    try std.testing.expect(enc.hasWork());
+    try std.testing.expect(enc.hasKey(1));
+
+    var job2 = base_job;
+    job2.pixels_buf = try enc.acquireStagingBuf(16);
+    job2.key = 2;
+    enc.submit(job2);
+    try std.testing.expect(!enc.hasKey(1));
+    try std.testing.expect(enc.hasKey(2));
+    // Job 1's buffer was returned to the staging pool.
+    {
+        const reclaimed = try enc.acquireStagingBuf(16);
+        defer gpa.free(reclaimed);
+        try std.testing.expectEqual(buf1_ptr, reclaimed.ptr);
+    }
+
+    // 2. publishCompleted advances generation, drops pending job, and installs
+    // completed frame.
+    const gen_before = enc.generation;
+    var out1: std.ArrayList(u8) = .empty;
+    try out1.appendSlice(gpa, "FRAME1");
+    enc.publishCompleted(.{
+        .payload = .{
+            .post_render = .{
+                .bytes = out1,
+                .display_dims = .{ .w = 2, .h = 2 },
+                .kitty_fallback = null,
+            },
+        },
+        .crop = crop,
+        .key = 99,
+        .quality = .full,
+        .half_res = false,
+        .generation = 0,
+        .encode_ms = 0.1,
+        .gpu_pass_ms = 0.1,
+    });
+    try std.testing.expectEqual(gen_before + 1, enc.generation);
+    try std.testing.expect(!enc.hasKey(2));
+    try std.testing.expect(enc.hasKey(99));
+    try std.testing.expect(enc.hasCompleted());
+
+    // 3. invalidate drops completed frame, advances generation, clears work.
+    enc.invalidate();
+    try std.testing.expectEqual(gen_before + 2, enc.generation);
+    try std.testing.expect(!enc.hasCompleted());
+    try std.testing.expect(!enc.hasWork());
+    try std.testing.expect(!enc.hasKey(99));
+
+    // 4. Pool eviction retains the two largest buffers and frees smaller ones.
+    // Clear existing pool first via deinit + re-init semantics.
+    enc.deinit();
+    enc = .{
+        .gpa = gpa,
+        .io = io,
+        .on_complete = DummyNotify.onComplete,
+        .on_complete_ctx = @ptrCast(&dummy_ctx),
+    };
+    {
+        const p64 = try gpa.alloc(u8, 64);
+        errdefer gpa.free(p64);
+        const p128 = try gpa.alloc(u8, 128);
+        errdefer gpa.free(p128);
+        const p256 = try gpa.alloc(u8, 256);
+        errdefer gpa.free(p256);
+        const p32 = try gpa.alloc(u8, 32);
+
+        enc.mutex.lockUncancelable(io);
+        defer enc.mutex.unlock(io);
+        enc.recyclePixelsLocked(p64);
+        enc.recyclePixelsLocked(p128);
+        enc.recyclePixelsLocked(p256); // evicts p64
+        enc.recyclePixelsLocked(p32); // smaller than 128 -> freed immediately
+    }
+
+    const g1 = try enc.acquireStagingBuf(64); // picks smallest >= 64 -> 128
+    defer gpa.free(g1);
+    const g2 = try enc.acquireStagingBuf(64); // picks remaining -> 256
+    defer gpa.free(g2);
+    try std.testing.expectEqual(@as(usize, 128), g1.len);
+    try std.testing.expectEqual(@as(usize, 256), g2.len);
+
+    // Output pool retains the two largest capacities and hands out largest.
+    var t1: std.ArrayList(u8) = .empty;
+    defer t1.deinit(gpa);
+    var t2: std.ArrayList(u8) = .empty;
+    defer t2.deinit(gpa);
+    {
+        var o32: std.ArrayList(u8) = try .initCapacity(gpa, 32);
+        errdefer o32.deinit(gpa);
+        var o128: std.ArrayList(u8) = try .initCapacity(gpa, 128);
+        errdefer o128.deinit(gpa);
+        var o512: std.ArrayList(u8) = try .initCapacity(gpa, 512);
+        errdefer o512.deinit(gpa);
+        var o16: std.ArrayList(u8) = try .initCapacity(gpa, 16);
+
+        enc.mutex.lockUncancelable(io);
+        defer enc.mutex.unlock(io);
+        enc.recycleOutputBufLocked(&o32);
+        enc.recycleOutputBufLocked(&o128);
+        enc.recycleOutputBufLocked(&o512); // evicts o32
+        enc.recycleOutputBufLocked(&o16); // freed immediately
+        t1 = enc.takeOutputBufLocked();
+        t2 = enc.takeOutputBufLocked();
+    }
+    try std.testing.expect(t1.capacity >= 512);
+    try std.testing.expect(t2.capacity >= 128);
+}
+
+test "encodeVaxisKittyRawPayload packs opaque/translucent and guards bounds" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var out_buf: std.ArrayList(u8) = .empty;
+    defer out_buf.deinit(gpa);
+
+    // Translucent 2x2 RGBA with padded pitch (12 bytes per row, 4 pad bytes)
+    const rgba_padded = [_]u8{
+        1, 2, 3, 255, 4,  5,  6,  128, 99, 99, 99, 99,
+        7, 8, 9, 64,  10, 11, 12, 255, 88, 88, 88, 88,
+    };
+    const expected_rgba = [_]u8{
+        1, 2, 3, 255, 4,  5,  6,  128,
+        7, 8, 9, 64,  10, 11, 12, 255,
+    };
+    var payload = try encodeVaxisKittyRawPayload(
+        gpa,
+        gpa,
+        io,
+        .{
+            .pixels = &rgba_padded,
+            .pitch = 12,
+            .dims = .{ .w = 2, .h = 2 },
+            .format = .rgba,
+        },
+        2,
+        2,
+        &out_buf,
+    );
+    defer payload.deinit(gpa, io);
+    switch (payload) {
+        .vaxis_kitty_pre_encoded => |k| {
+            try std.testing.expectEqual(
+                vaxis.Image.TransmitFormat.rgba,
+                k.format,
+            );
+            var dec: [expected_rgba.len]u8 = undefined;
+            try std.base64.standard.Decoder.decode(&dec, k.b64.items);
+            try std.testing.expectEqualSlices(u8, &expected_rgba, &dec);
+        },
+        .vaxis_kitty_transfer, .post_render => {
+            return error.UnexpectedPayload;
+        },
+    }
+
+    // Error bounds: zero dims, short pitch, truncated buffer
+    try std.testing.expectError(
+        error.InvalidDimensions,
+        encodeVaxisKittyRawPayload(
+            gpa,
+            gpa,
+            io,
+            .{
+                .pixels = &rgba_padded,
+                .pitch = 12,
+                .dims = .{ .w = 2, .h = 2 },
+            },
+            0,
+            2,
+            &out_buf,
+        ),
+    );
+    try std.testing.expectError(
+        error.InvalidPitch,
+        encodeVaxisKittyRawPayload(
+            gpa,
+            gpa,
+            io,
+            .{
+                .pixels = &rgba_padded,
+                .pitch = 4,
+                .dims = .{ .w = 2, .h = 2 },
+            },
+            2,
+            2,
+            &out_buf,
+        ),
+    );
+    try std.testing.expectError(
+        error.BufferTooSmall,
+        encodeVaxisKittyRawPayload(
+            gpa,
+            gpa,
+            io,
+            .{
+                .pixels = rgba_padded[0..10],
+                .pitch = 12,
+                .dims = .{ .w = 2, .h = 2 },
+            },
+            2,
+            2,
+            &out_buf,
+        ),
+    );
+}

@@ -271,3 +271,254 @@ pub fn resampleBilinearFixedToRgba32(
         }
     }
 }
+
+test "convertRgb24ToRgba32Simd and Bgr24 match scalar oracle across widths" {
+    var prng = std.Random.DefaultPrng.init(0x50454e47_72657331);
+    const rng = prng.random();
+
+    var src_buf: [(21 * 3 + 7) * 3]u8 = undefined;
+    var dst_buf: [(21 * 4 + 8) * 3]u8 = undefined;
+    var exp_buf: [(21 * 4 + 8) * 3]u8 = undefined;
+
+    inline for (.{ false, true }) |swap_rb| {
+        for (1..22) |w| {
+            const h: usize = 3;
+            const src_pitch = w * 3 + (w % 5);
+            const dst_pitch = w * 4 + ((w % 3) * 4);
+            const src = src_buf[0 .. src_pitch * h];
+            const dst = dst_buf[0 .. dst_pitch * h];
+            const exp = exp_buf[0 .. dst_pitch * h];
+            rng.bytes(src);
+            @memset(dst, 0xCC);
+            @memset(exp, 0xCC);
+
+            if (swap_rb) {
+                convertBgr24ToRgba32Simd(src, dst, w, h, src_pitch, dst_pitch);
+            } else {
+                convertRgb24ToRgba32Simd(src, dst, w, h, src_pitch, dst_pitch);
+            }
+
+            for (0..h) |y| {
+                for (0..w) |x| {
+                    const s = y * src_pitch + x * 3;
+                    const d = y * dst_pitch + x * 4;
+                    exp[d + 0] = src[s + if (swap_rb) 2 else 0];
+                    exp[d + 1] = src[s + 1];
+                    exp[d + 2] = src[s + if (swap_rb) 0 else 2];
+                    exp[d + 3] = 255;
+                }
+            }
+            try std.testing.expectEqualSlices(u8, exp, dst);
+        }
+    }
+}
+
+test "resampleBoxDownscale matches scalar oracle across formats and grids" {
+    var prng = std.Random.DefaultPrng.init(0x50454e47_626f7832);
+    const rng = prng.random();
+
+    const Cases = [_]struct { bpp: u8, swap: bool, shift: u2 }{
+        .{ .bpp = 4, .swap = false, .shift = 1 },
+        .{ .bpp = 3, .swap = false, .shift = 2 },
+        .{ .bpp = 3, .swap = true, .shift = 1 },
+    };
+    const src_w: usize = 17;
+    const src_h: usize = 13;
+    const dst_w: usize = 5;
+    const dst_h: usize = 4;
+
+    var src_buf: [(17 * 4 + 7) * 13]u8 = undefined;
+    var dst_buf: [(5 * 4 + 4) * 4]u8 = undefined;
+    var exp_buf: [(5 * 4 + 4) * 4]u8 = undefined;
+
+    inline for (Cases) |cfg| {
+        const src_pitch = src_w * cfg.bpp + 5;
+        const dst_pitch = dst_w * 4 + 4;
+        const src = src_buf[0 .. src_pitch * src_h];
+        const dst = dst_buf[0 .. dst_pitch * dst_h];
+        const exp = exp_buf[0 .. dst_pitch * dst_h];
+        rng.bytes(src);
+        @memset(dst, 0xAA);
+        @memset(exp, 0xAA);
+
+        resampleBoxDownscale(
+            cfg.bpp,
+            cfg.swap,
+            cfg.shift,
+            src.ptr,
+            @intCast(src_w),
+            @intCast(src_h),
+            @intCast(src_w - 1),
+            @intCast(src_h - 1),
+            src_pitch,
+            dst.ptr,
+            dst_w,
+            dst_h,
+            dst_pitch,
+        );
+
+        const grid_n: usize = @as(usize, 1) << cfg.shift;
+        const total_shift: u5 = @as(u5, cfg.shift) * 2;
+        const bias: u32 = @as(u32, 1) << (total_shift - 1);
+        const step_x: i64 = @divTrunc(
+            @as(i64, src_w) << 16,
+            @as(i64, dst_w) << cfg.shift,
+        );
+        const step_y: i64 = @divTrunc(
+            @as(i64, src_h) << 16,
+            @as(i64, dst_h) << cfg.shift,
+        );
+        var sy_fp: i64 = step_y >> 1;
+        for (0..dst_h) |dy| {
+            var y_idx: [4]usize = undefined;
+            for (0..grid_n) |gy| {
+                y_idx[gy] = @intCast(
+                    std.math.clamp(sy_fp >> 16, 0, @as(i64, src_h - 1)),
+                );
+                sy_fp += step_y;
+            }
+            var sx_fp: i64 = step_x >> 1;
+            for (0..dst_w) |dx| {
+                var x_idx: [4]usize = undefined;
+                for (0..grid_n) |gx| {
+                    x_idx[gx] = @intCast(
+                        std.math.clamp(sx_fp >> 16, 0, @as(i64, src_w - 1)),
+                    );
+                    sx_fp += step_x;
+                }
+                var sum = [_]u32{ 0, 0, 0, 0 };
+                for (0..grid_n) |gy| {
+                    for (0..grid_n) |gx| {
+                        const off = y_idx[gy] * src_pitch + x_idx[gx] * cfg.bpp;
+                        if (cfg.bpp == 4) {
+                            for (0..4) |c| sum[c] += src[off + c];
+                        } else {
+                            sum[0] += src[off + if (cfg.swap) 2 else 0];
+                            sum[1] += src[off + 1];
+                            sum[2] += src[off + if (cfg.swap) 0 else 2];
+                            sum[3] += 255;
+                        }
+                    }
+                }
+                const d_off = dy * dst_pitch + dx * 4;
+                for (0..4) |c| {
+                    exp[d_off + c] = @intCast((sum[c] + bias) >> total_shift);
+                }
+            }
+        }
+        try std.testing.expectEqualSlices(u8, exp, dst);
+    }
+}
+
+test "resampleBilinearFixedToRgba32 matches scalar oracle and clamps edges" {
+    var prng = std.Random.DefaultPrng.init(0x50454e47_62696c33);
+    const rng = prng.random();
+
+    const src_w: usize = 5;
+    const src_h: usize = 4;
+    const dst_w: usize = 9;
+    const dst_h: usize = 7;
+    var src_buf: [(5 * 4 + 4) * 4]u8 = undefined;
+    var dst_buf: [(9 * 4 + 4) * 7]u8 = undefined;
+    var exp_buf: [(9 * 4 + 4) * 7]u8 = undefined;
+
+    const Formats = [_]struct { bpp: u8, swap: bool }{
+        .{ .bpp = 4, .swap = false },
+        .{ .bpp = 3, .swap = false },
+        .{ .bpp = 3, .swap = true },
+    };
+    inline for (Formats) |fmt| {
+        const src_pitch = src_w * fmt.bpp + 3;
+        const dst_pitch = dst_w * 4 + 4;
+        const src = src_buf[0 .. src_pitch * src_h];
+        const dst = dst_buf[0 .. dst_pitch * dst_h];
+        const exp = exp_buf[0 .. dst_pitch * dst_h];
+        rng.bytes(src);
+        @memset(dst, 0x77);
+        @memset(exp, 0x77);
+
+        // Start slightly negative (-0.25px) and step past right/bottom edge to
+        // verify edge clamping and fractional weights.
+        const start_x_fp: i64 = -16384;
+        const start_y_fp: i64 = -16384;
+        const step_x_fp: i64 = 45000;
+        const step_y_fp: i64 = 48000;
+
+        resampleBilinearFixedToRgba32(
+            fmt.bpp,
+            fmt.swap,
+            src.ptr,
+            src_w,
+            src_h,
+            src_pitch,
+            dst.ptr,
+            dst_w,
+            dst_h,
+            dst_pitch,
+            start_x_fp,
+            start_y_fp,
+            step_x_fp,
+            step_y_fp,
+        );
+
+        const max_x: i64 = @intCast(src_w - 1);
+        const max_y: i64 = @intCast(src_h - 1);
+        for (0..dst_h) |dy| {
+            const sy_fp = start_y_fp + @as(i64, @intCast(dy)) * step_y_fp;
+            const y0_raw = sy_fp >> 16;
+            const fy: u32 = if (y0_raw < 0 or y0_raw >= max_y)
+                0
+            else
+                @intCast((sy_fp >> 8) & 0xFF);
+            const y0: usize = @intCast(std.math.clamp(y0_raw, 0, max_y));
+            const y1: usize = if (y0 + 1 < src_h) y0 + 1 else y0;
+            const inv_fy: u32 = 256 - fy;
+
+            for (0..dst_w) |dx| {
+                const sx_fp = start_x_fp + @as(i64, @intCast(dx)) * step_x_fp;
+                const x0_raw = sx_fp >> 16;
+                const fx: u32 = if (x0_raw < 0 or x0_raw >= max_x)
+                    0
+                else
+                    @intCast((sx_fp >> 8) & 0xFF);
+                const x0: usize = @intCast(std.math.clamp(x0_raw, 0, max_x));
+                const x1: usize = if (x0 + 1 < src_w) x0 + 1 else x0;
+                const inv_fx: u32 = 256 - fx;
+
+                const d_off = dy * dst_pitch + dx * 4;
+                for (0..4) |c| {
+                    const readC = struct {
+                        fn at(
+                            buf: []const u8,
+                            pitch: usize,
+                            x: usize,
+                            y: usize,
+                            ch: usize,
+                        ) u32 {
+                            const off = y * pitch + x * fmt.bpp;
+                            if (fmt.bpp == 4) return buf[off + ch];
+                            if (ch == 3) return 255;
+                            const mapped = if (fmt.swap and ch == 0)
+                                2
+                            else if (fmt.swap and ch == 2)
+                                0
+                            else
+                                ch;
+                            return buf[off + mapped];
+                        }
+                    }.at;
+                    const s00 = readC(src, src_pitch, x0, y0, c) *
+                        (inv_fx * inv_fy);
+                    const s10 = readC(src, src_pitch, x1, y0, c) *
+                        (fx * inv_fy);
+                    const s01 = readC(src, src_pitch, x0, y1, c) *
+                        (inv_fx * fy);
+                    const s11 = readC(src, src_pitch, x1, y1, c) * (fx * fy);
+                    exp[d_off + c] = @intCast((s00 + s10 + s01 + s11 + 32768) >>
+                        16);
+                }
+            }
+        }
+        try std.testing.expectEqualSlices(u8, exp, dst);
+    }
+}
