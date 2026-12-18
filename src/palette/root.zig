@@ -1461,20 +1461,6 @@ test "PaletteState.getSearcher resizes only dimensions that exceed capacity" {
     try std.testing.expectEqual(@as(usize, 32), s3.alg.max_needle);
 }
 
-test "PaletteConfig - Contrast palette config displays 0.0 to 3.0 range" {
-    const contrast_cfg = getPaletteConfig(.{
-        .prompt = .{ .edit_param = .contrast },
-    });
-    try std.testing.expectEqualStrings("Set Contrast", contrast_cfg.title);
-    try std.testing.expectEqualStrings(
-        "Enter contrast (0.0 to 3.0, e.g. 1.5)...",
-        contrast_cfg.placeholder,
-    );
-    try std.testing.expect(
-        std.mem.find(u8, contrast_cfg.placeholder, "0.0 to 3.0") != null,
-    );
-}
-
 test "beginDirectoryLoad preserves root path '/' on upward nav" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
 
@@ -2597,19 +2583,44 @@ test "PaletteState OOM safety on init, rebuildFileMatches, and loadDir" {
         .{tmp.sub_path},
     );
 
-    var long_buf: [161]u8 = @splat('a');
+    var long_buf: [512]u8 = @splat('a');
     long_buf[0] = '/';
     const long_dir = &long_buf;
+    var dir_saw_oom = false;
+    var dir_saw_ok = false;
     var dir_fail_idx: usize = 0;
     while (dir_fail_idx < 32) : (dir_fail_idx += 1) {
+        var state = try PaletteState.init(base_alloc);
+        defer state.deinit(base_alloc);
+        // Pre-populate with existing directory items so rollback is observable.
+        var seed_arena = std.heap.ArenaAllocator.init(base_alloc);
+        defer seed_arena.deinit();
+        var seed_items: std.ArrayList(DirectoryEntry) = .empty;
+        const seed_imgs = try vfs.scanDirectoryEntries(
+            seed_arena.allocator(),
+            io,
+            tmp_dir_path,
+            &seed_items,
+        );
+        const seed_dir = try seed_arena.allocator().dupe(u8, tmp_dir_path);
+        try state.applyLoadedDirectory(
+            base_alloc,
+            seed_dir,
+            &seed_arena,
+            &seed_items,
+            seed_imgs,
+            null,
+        );
+        const prev_len = state.dir_items.items.len;
+        try std.testing.expect(prev_len > 0);
+
         var fa = std.testing.FailingAllocator.init(base_alloc, .{
             .fail_index = dir_fail_idx,
+            .resize_fail_index = 0,
         });
         const falloc = fa.allocator();
-        var state = PaletteState.init(falloc) catch continue;
-        defer state.deinit(falloc);
-
         if (state.beginDirectoryLoad(falloc, long_dir, null)) |spec| {
+            dir_saw_ok = true;
             try std.testing.expectEqualStrings(long_dir, spec.target_dir);
             try std.testing.expectEqual(
                 @as(usize, 0),
@@ -2617,23 +2628,23 @@ test "PaletteState OOM safety on init, rebuildFileMatches, and loadDir" {
             );
             break;
         } else |err| {
+            dir_saw_oom = true;
             try std.testing.expectEqual(error.OutOfMemory, err);
-            try std.testing.expectEqual(
-                @as(usize, 0),
-                state.dir_items.items.len,
-            );
+            try std.testing.expectEqual(prev_len, state.dir_items.items.len);
         }
     }
+    try std.testing.expect(dir_saw_oom);
+    try std.testing.expect(dir_saw_ok);
 
+    var long_child_buf: [512]u8 = @splat('c');
+    const long_child = &long_child_buf;
+    var apply_saw_oom = false;
+    var apply_saw_ok = false;
     var apply_fail_idx: usize = 0;
     while (apply_fail_idx < 48) : (apply_fail_idx += 1) {
-        var fa = std.testing.FailingAllocator.init(base_alloc, .{
-            .fail_index = apply_fail_idx,
-        });
-        const falloc = fa.allocator();
-        var state = PaletteState.init(falloc) catch continue;
-        defer state.deinit(falloc);
-        state.query.appendSlice(falloc, "dir") catch continue;
+        var state = try PaletteState.init(base_alloc);
+        defer state.deinit(base_alloc);
+        try state.query.appendSlice(base_alloc, "dir");
 
         var worker_arena = std.heap.ArenaAllocator.init(base_alloc);
         defer worker_arena.deinit();
@@ -2644,16 +2655,22 @@ test "PaletteState OOM safety on init, rebuildFileMatches, and loadDir" {
             tmp_dir_path,
             &worker_items,
         );
-        const resolved = try worker_arena.allocator().dupe(u8, tmp_dir_path);
+        const resolved = try worker_arena.allocator().dupe(u8, long_dir);
 
+        var fa = std.testing.FailingAllocator.init(base_alloc, .{
+            .fail_index = apply_fail_idx,
+            .resize_fail_index = 0,
+        });
+        const falloc = fa.allocator();
         if (state.applyLoadedDirectory(
             falloc,
             resolved,
             &worker_arena,
             &worker_items,
             img_count,
-            null,
+            long_child,
         )) |_| {
+            apply_saw_ok = true;
             try std.testing.expectEqual(
                 @as(usize, 0),
                 worker_arena.queryCapacity(),
@@ -2664,9 +2681,11 @@ test "PaletteState OOM safety on init, rebuildFileMatches, and loadDir" {
             );
             break;
         } else |err| {
+            apply_saw_oom = true;
             try std.testing.expectEqual(error.OutOfMemory, err);
         }
     }
+    try std.testing.expect(apply_saw_oom and apply_saw_ok);
 }
 
 test "PaletteState.rebuildActionMatches excludes gui_only when configured" {

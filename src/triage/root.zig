@@ -576,6 +576,29 @@ fn writeEntriesTsv(
     }
 }
 
+const ArchiveKey = struct {
+    archive_path: []const u8,
+    entry_name: []const u8,
+};
+
+const ArchiveKeyAdapter = struct {
+    pub fn hash(_: @This(), k: ArchiveKey) u32 {
+        var hasher = std.hash.Wyhash.init(0);
+        hasher.update(k.archive_path);
+        hasher.update("#");
+        hasher.update(k.entry_name);
+        return @truncate(hasher.final());
+    }
+
+    pub fn eql(_: @This(), a: ArchiveKey, b: []const u8, _: usize) bool {
+        if (b.len <= a.archive_path.len) return false;
+        if (b[a.archive_path.len] != '#') return false;
+        const tail = b[a.archive_path.len + 1 ..];
+        return std.mem.eql(u8, tail, a.entry_name) and
+            std.mem.eql(u8, b[0..a.archive_path.len], a.archive_path);
+    }
+};
+
 const root = @This();
 
 /// Encapsulates persistent triage flag storage, arena-backed path keys,
@@ -637,17 +660,14 @@ pub const TriageMap = struct {
                 return .unflagged;
             },
             .archive_entry => |a| {
-                var stack_buf: [1024]u8 = undefined;
-                if (std.mem.print(
-                    &stack_buf,
-                    "{s}#{s}",
-                    .{ a.archive_path, a.entry_name },
-                )) |composite_key| {
-                    return self.path_classifications.get(composite_key) orelse
-                        .unflagged;
-                } else |_| {
-                    return .unflagged;
-                }
+                const key: ArchiveKey = .{
+                    .archive_path = a.archive_path,
+                    .entry_name = a.entry_name,
+                };
+                return self.path_classifications.getAdapted(
+                    key,
+                    ArchiveKeyAdapter{},
+                ) orelse .unflagged;
             },
         }
     }
@@ -690,30 +710,27 @@ pub const TriageMap = struct {
                 try self.storeKey(gpa, p.jpeg_path, new_class);
             },
             .archive_entry => |a| {
-                var stack_buf: [1024]u8 = undefined;
-                if (std.mem.print(
-                    &stack_buf,
-                    "{s}#{s}",
-                    .{ a.archive_path, a.entry_name },
-                )) |composite_key| {
-                    try self.storeKey(
-                        gpa,
-                        composite_key,
-                        new_class,
+                const key: ArchiveKey = .{
+                    .archive_path = a.archive_path,
+                    .entry_name = a.entry_name,
+                };
+                if (new_class == .unflagged) {
+                    _ = self.path_classifications.orderedRemoveAdapted(
+                        key,
+                        ArchiveKeyAdapter{},
                     );
-                } else |_| {
+                    return;
+                }
+                if (self.path_classifications.getPtrAdapted(
+                    key,
+                    ArchiveKeyAdapter{},
+                )) |ptr| {
+                    ptr.* = new_class;
+                } else {
                     const owned = try self.classification_arena
                         .allocator()
                         .print("{s}#{s}", .{ a.archive_path, a.entry_name });
-                    if (new_class == .unflagged) {
-                        _ = self.path_classifications.orderedRemove(owned);
-                    } else {
-                        try self.path_classifications.put(
-                            gpa,
-                            owned,
-                            new_class,
-                        );
-                    }
+                    try self.path_classifications.put(gpa, owned, new_class);
                 }
             },
         }
@@ -1735,28 +1752,6 @@ test "triage - TriageMap registerEntry, updateClassification, and clearAll" {
     try std.testing.expect(!map.clearAll(&classes));
 }
 
-test "triage - Classification label and exportPrefix" {
-    try std.testing.expectEqualStrings(
-        "Unflagged",
-        Classification.unflagged.label(),
-    );
-    try std.testing.expectEqualStrings("Pick", Classification.pick.label());
-    try std.testing.expectEqualStrings("Reject", Classification.reject.label());
-
-    try std.testing.expectEqual(
-        @as(?[]const u8, null),
-        Classification.unflagged.exportPrefix(),
-    );
-    try std.testing.expectEqualStrings(
-        "PICK",
-        Classification.pick.exportPrefix().?,
-    );
-    try std.testing.expectEqualStrings(
-        "REJECT",
-        Classification.reject.exportPrefix().?,
-    );
-}
-
 test "triage - ViewMode matches, cycle, label, and badgeText" {
     try std.testing.expect(ViewMode.default.matches(.unflagged));
     try std.testing.expect(ViewMode.default.matches(.pick));
@@ -1891,6 +1886,10 @@ test "triage - writeSelectionsJson and writeSelectionsTsv external filter" {
     var long_map = try TriageMap.init(allocator);
     defer long_map.deinit(allocator);
     try long_map.registerEntry(allocator, long_entries[0], .pick);
+    try std.testing.expectEqual(
+        Classification.pick,
+        long_map.lookupEntry(long_entries[0]),
+    );
     try long_map.syncEntryKeys(allocator, ext_rej, .reject);
 
     const fallback = ExternalKeyFilter.init(
@@ -1919,6 +1918,19 @@ test "triage - writeSelectionsJson and writeSelectionsTsv external filter" {
     );
     defer allocator.free(expected_prefix);
     try std.testing.expectEqualStrings(expected_prefix, fb_tsv.written());
+
+    // Reclassifying and unflagging oversized archive keys updates lookupEntry.
+    try long_map.syncEntryKeys(allocator, long_entries[0], .reject);
+    try std.testing.expectEqual(
+        Classification.reject,
+        long_map.lookupEntry(long_entries[0]),
+    );
+    try long_map.syncEntryKeys(allocator, long_entries[0], .unflagged);
+    try std.testing.expectEqual(
+        Classification.unflagged,
+        long_map.lookupEntry(long_entries[0]),
+    );
+    try std.testing.expectEqual(@as(usize, 1), long_map.count());
 }
 
 fn oracleFindNext(

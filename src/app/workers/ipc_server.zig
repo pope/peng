@@ -245,6 +245,12 @@ test "acceptIpcConnections - accepts command and exits cleanly on wakeup" {
         .alloc = allocator,
         .io_ctx = io,
     }});
+    var joined = false;
+    defer if (!joined) {
+        workers.exiting.store(true, .release);
+        ipc.wakeSocketListener(io, sock_path);
+        thread.join();
+    };
 
     // 1. Send a real command while exiting == false and wait for it to queue
     var client = try address.connect(io);
@@ -259,15 +265,25 @@ test "acceptIpcConnections - accepts command and exits cleanly on wakeup" {
         for (batch.items) |*e| e.deinitQueueItem(allocator, io);
         batch.deinit(allocator);
     }
+    const deadline = std.Io.Clock.awake.now(io).addDuration(
+        .fromMilliseconds(2000),
+    );
     while (batch.items.len == 0) {
         workers.event_queue.drain(io, &batch);
-        if (batch.items.len == 0) std.Thread.yield() catch {};
+        if (batch.items.len == 0) {
+            const now_ns = std.Io.Clock.awake.now(io).nanoseconds;
+            if (now_ns >= deadline.nanoseconds) {
+                return error.TestTimeoutWaitingForIpcCommand;
+            }
+            std.Thread.yield() catch {};
+        }
     }
 
     // 2. Signal exiting = true and wake the blocking server.accept(io)
     workers.exiting.store(true, .release);
     ipc.wakeSocketListener(io, sock_path);
     thread.join();
+    joined = true;
 
     try std.testing.expectEqual(@as(usize, 1), batch.items.len);
     try std.testing.expectEqualStrings(

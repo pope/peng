@@ -978,14 +978,14 @@ test "UploadStagingBuffer - capacity growth and clean deinit" {
     try std.testing.expect(staging.transfer == .unallocated);
     try std.testing.expect(staging.storage == .unallocated);
 
-    graphics.initSdlCore(true) catch return;
+    graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer graphics.quitSdlCore();
 
     const dev_opt = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
         true,
     );
-    const dev = dev_opt orelse return;
+    const dev = dev_opt orelse return error.SkipZigTest;
     defer dev.destroy();
 
     // Initial allocation should be at least 4MB aligned to 4KB
@@ -1028,21 +1028,21 @@ test "UploadStagingBuffer - capacity growth and clean deinit" {
 }
 
 test "uploadSurfaceToGpu - staging buffer reuse across consecutive uploads" {
-    graphics.initSdlCore(true) catch return;
+    graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer graphics.quitSdlCore();
 
     const dev_opt = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
         true,
     );
-    const dev = dev_opt orelse return;
+    const dev = dev_opt orelse return error.SkipZigTest;
     defer dev.destroy();
 
     var staging = UploadStagingBuffer{};
     defer staging.deinit(dev);
 
     const surf1 = sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
-        return;
+        return error.SurfaceCreateFailed;
     defer surf1.destroy();
 
     const io = std.Io.Threaded.global_single_threaded.io();
@@ -1060,7 +1060,7 @@ test "uploadSurfaceToGpu - staging buffer reuse across consecutive uploads" {
 
     // Second upload should reuse staging transfer buffer without reallocating
     const surf2 = sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse
-        return;
+        return error.SurfaceCreateFailed;
     defer surf2.destroy();
 
     const res2 = uploadSurfaceToGpu(io, dev, surf2, null, &staging);
@@ -1131,23 +1131,23 @@ test "computeFallbackScaleDims and stageSurfaceToRgba32 downscale safely" {
 
 test "computeTextureVramBytes - reports 4bpp RGBA8 footprint with mipmaps" {
     try std.testing.expectEqual(
-        @as(usize, 100 * 50 * 4),
+        @as(usize, 20_000),
         computeTextureVramBytes(100, 50, 1),
     );
     try std.testing.expectEqual(
-        @as(usize, (100 * 50 * 4 * 4) / 3),
+        @as(usize, 26_666),
         computeTextureVramBytes(100, 50, 8),
     );
 }
 
 test "uploadSurfaceToGpu - compute pipeline unpacks RGB24 and BGR24 pixels" {
-    graphics.initSdlCore(true) catch return;
+    graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer graphics.quitSdlCore();
 
     const dev = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
         false,
-    ) orelse return;
+    ) orelse return error.SkipZigTest;
     defer dev.destroy();
 
     const comp_code_spv = @embedFile("shaders/unpack_rgb.spv");
@@ -1304,14 +1304,14 @@ test "UploadStagingBuffer.decayTimeoutMs reports remaining cooldown" {
 
 test "UploadStagingBuffer.maybeShrinkIdle keeps warm and decays oversized" {
     const decay_ms = UploadStagingBuffer.IDLE_DECAY_MS;
-    graphics.initSdlCore(true) catch return;
+    graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer graphics.quitSdlCore();
 
     const dev_opt = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
         true,
     );
-    const dev = dev_opt orelse return;
+    const dev = dev_opt orelse return error.SkipZigTest;
     defer dev.destroy();
 
     var staging = UploadStagingBuffer{};
@@ -1378,14 +1378,14 @@ test "UploadStagingBuffer.maybeShrinkIdle keeps warm and decays oversized" {
 
 test "UploadStagingBuffer.maybeShrinkIdle decays oversized storage only" {
     const decay_ms = UploadStagingBuffer.IDLE_DECAY_MS;
-    graphics.initSdlCore(true) catch return;
+    graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer graphics.quitSdlCore();
 
     const dev_opt = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
         true,
     );
-    const dev = dev_opt orelse return;
+    const dev = dev_opt orelse return error.SkipZigTest;
     defer dev.destroy();
 
     var staging = UploadStagingBuffer{};

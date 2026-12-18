@@ -67,7 +67,7 @@ pub fn crc32Chunk(chunk_type: *const [4]u8, data: []const u8) u32 {
 }
 
 test "zlibCompressAlloc roundtrips via std.compress.flate.Decompress" {
-    if (!available) return;
+    if (!available) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const phrase = "Peng libdeflate roundtrip payload! ";
     var sample: [phrase.len * 16]u8 = undefined;
@@ -92,7 +92,7 @@ test "zlibCompressAlloc roundtrips via std.compress.flate.Decompress" {
 }
 
 test "crc32Chunk matches std.hash.Crc32" {
-    if (!available) return;
+    if (!available) return error.SkipZigTest;
     const data = "Hello, PNG chunk CRC!";
     var expected = std.hash.Crc32.init();
     expected.update("IDAT");

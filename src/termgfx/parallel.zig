@@ -70,35 +70,70 @@ pub fn parallelRanges(
 test "parallelRanges covers all indices exactly once for inline and fan-out" {
     const io = std.testing.io;
     const Ctx = struct {
-        out: []u32,
+        hits: []std.atomic.Value(u32),
+        worker_hits: []std.atomic.Value(u32),
         fn fill(
             self: @This(),
             worker_idx: usize,
             start: usize,
             end: usize,
         ) void {
+            _ = self.worker_hits[worker_idx].fetchAdd(1, .monotonic);
             for (start..end) |i| {
-                self.out[i] = @intCast(i * 10 + worker_idx);
+                _ = self.hits[i].fetchAdd(1, .monotonic);
             }
         }
     };
 
-    // Inline path (total_items <= min_chunk).
-    var small: [8]u32 = @splat(0);
-    parallelRanges(io, small.len, 16, 4, Ctx{ .out = &small }, Ctx.fill);
-    for (small, 0..) |v, i| {
-        try std.testing.expectEqual(@as(u32, @intCast(i * 10)), v);
+    // Inline path (total_items <= min_chunk): only worker 0 executes.
+    var small_hits: [8]std.atomic.Value(u32) = @splat(.init(0));
+    var small_workers: [4]std.atomic.Value(u32) = @splat(.init(0));
+    parallelRanges(
+        io,
+        small_hits.len,
+        16,
+        4,
+        Ctx{ .hits = &small_hits, .worker_hits = &small_workers },
+        Ctx.fill,
+    );
+    for (&small_hits) |*h| {
+        try std.testing.expectEqual(@as(u32, 1), h.load(.monotonic));
+    }
+    try std.testing.expectEqual(@as(u32, 1), small_workers[0].load(.monotonic));
+    for (small_workers[1..]) |*w| {
+        try std.testing.expectEqual(@as(u32, 0), w.load(.monotonic));
     }
 
     // Parallel fan-out with uneven remainder (103 items across 4 workers).
-    var big: [103]u32 = @splat(0xFFFF_FFFF);
-    parallelRanges(io, big.len, 10, 4, Ctx{ .out = &big }, Ctx.fill);
-    for (big, 0..) |v, i| {
-        try std.testing.expectEqual(@as(u32, @intCast(i)), v / 10);
-        try std.testing.expect(v % 10 < 4);
+    var big_hits: [103]std.atomic.Value(u32) = @splat(.init(0));
+    var big_workers: [4]std.atomic.Value(u32) = @splat(.init(0));
+    parallelRanges(
+        io,
+        big_hits.len,
+        10,
+        4,
+        Ctx{ .hits = &big_hits, .worker_hits = &big_workers },
+        Ctx.fill,
+    );
+    for (&big_hits) |*h| {
+        try std.testing.expectEqual(@as(u32, 1), h.load(.monotonic));
+    }
+    for (&big_workers) |*w| {
+        try std.testing.expectEqual(@as(u32, 1), w.load(.monotonic));
     }
 
     // Zero items is a safe no-op.
-    var empty: [0]u32 = .{};
-    parallelRanges(io, 0, 1, 4, Ctx{ .out = &empty }, Ctx.fill);
+    var empty_hits: [0]std.atomic.Value(u32) = .{};
+    var empty_workers: [4]std.atomic.Value(u32) = @splat(.init(0));
+    parallelRanges(
+        io,
+        0,
+        1,
+        4,
+        Ctx{ .hits = &empty_hits, .worker_hits = &empty_workers },
+        Ctx.fill,
+    );
+    for (&empty_workers) |*w| {
+        try std.testing.expectEqual(@as(u32, 0), w.load(.monotonic));
+    }
 }

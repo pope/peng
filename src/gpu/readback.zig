@@ -822,10 +822,10 @@ pub fn saveReadbackToPng(
 }
 
 test "OffscreenTarget reuses handle and downloadTexture reads clear color" {
-    graphics.initSdlCore(true) catch return;
+    graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer graphics.quitSdlCore();
 
-    const dev = graphics.createGpuDevice(false) catch return;
+    const dev = graphics.createGpuDevice(false) catch return error.SkipZigTest;
     defer dev.destroy();
 
     var target: graphics.OffscreenTarget = .unallocated;

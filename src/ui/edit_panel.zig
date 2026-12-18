@@ -5,6 +5,7 @@
 
 const geom = @import("geom");
 const intents = @import("intents");
+const palette = @import("palette");
 const renderer = @import("renderer.zig");
 const state = @import("state");
 const std = @import("std");
@@ -456,54 +457,86 @@ pub fn renderEditPanel(
     interaction.edit_content_h = total_content_h;
 }
 
-test "floating slider knob commands are clipped by scroll container scissor" {
+test "renderEditPanel emits balanced panel and scroll scissors" {
     const allocator = std.testing.allocator;
-    var list = renderer.UiDrawList{ .allocator = allocator };
-    defer list.commands.deinit(allocator);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const frame_alloc = arena.allocator();
 
-    const data = text_utils.MeasureTextUserData{};
-    const scroll_rect = FRect{
-        .x = 16,
-        .y = 81,
-        .w = CONTENT_WIDTH,
-        .h = 400,
-    };
+    var pal_state = try palette.PaletteState.init(allocator);
+    defer pal_state.deinit(allocator);
 
     var interaction_inst: state.InteractionState = .{};
+    interaction_inst.beginFrameLayout();
 
-    try list.pushScissor(scroll_rect);
-    try renderSlider(
+    var vp = state.ViewportParams{};
+    vp.edits.set(.brightness, 0.5);
+    const model = UiViewModel{
+        .is_fullscreen = false,
+        .is_loading_files = false,
+        .overlays = .{},
+        .viewport = vp,
+        .palette = &pal_state,
+    };
+
+    var list = UiDrawList{ .allocator = frame_alloc };
+    const panel_rect = FRect{ .x = 720, .y = 0, .w = PANEL_WIDTH, .h = 360 };
+    const data = MeasureTextUserData{};
+    try renderEditPanel(
         &interaction_inst,
         &list,
-        .brightness,
-        0.5,
-        "+50%",
+        model,
+        panel_rect,
         1.0,
-        false,
-        16.0,
-        100.0,
-        scroll_rect,
+        frame_alloc,
         &data,
     );
-    try list.popScissor();
 
-    var scissor_start_count: u32 = 0;
-    var scissor_end_count: u32 = 0;
-    var has_commands_inside = false;
-
+    var depth: i32 = 0;
+    var max_depth: i32 = 0;
+    var scissor_starts: u32 = 0;
+    var scroll_scissor_rect: ?FRect = null;
+    var cmds_in_scroll: u32 = 0;
     for (list.commands.items) |cmd| {
         switch (cmd.payload) {
-            .scissor_start => scissor_start_count += 1,
-            .scissor_end => scissor_end_count += 1,
-            else => {
-                if (scissor_start_count > scissor_end_count) {
-                    has_commands_inside = true;
-                }
+            .scissor_start => {
+                depth += 1;
+                scissor_starts += 1;
+                max_depth = @max(max_depth, depth);
+                if (depth == 2) scroll_scissor_rect = cmd.rect;
+            },
+            .scissor_end => depth -= 1,
+            .rectangle,
+            .border,
+            .text,
+            .text_runs,
+            .image,
+            .atlas_preview,
+            .close_icon,
+            => {
+                if (depth == 2) cmds_in_scroll += 1;
             },
         }
     }
 
-    try std.testing.expect(has_commands_inside);
-    try std.testing.expect(scissor_start_count > 0);
-    try std.testing.expectEqual(scissor_start_count, scissor_end_count);
+    try std.testing.expectEqual(@as(i32, 0), depth);
+    try std.testing.expectEqual(@as(i32, 2), max_depth);
+    try std.testing.expectEqual(@as(u32, 2), scissor_starts);
+    try std.testing.expect(cmds_in_scroll > 0);
+    try std.testing.expect(interaction_inst.edit_content_h > panel_rect.h);
+    try std.testing.expectEqual(
+        panel_rect,
+        interaction_inst.edit_panel.?.panel,
+    );
+
+    // Scroll scissor stays strictly inside panel_rect, and recorded slider
+    // hit rects remain clipped within the scroll scissor vertically.
+    const sc = scroll_scissor_rect.?;
+    try std.testing.expect(sc.y > panel_rect.y);
+    try std.testing.expect(sc.y + sc.h <= panel_rect.y + panel_rect.h + 0.01);
+    const br_track =
+        interaction_inst.sliders[@backingInt(EditParam.brightness)].?.track;
+    try std.testing.expect(br_track.w > 0.0 and br_track.h > 0.0);
+    try std.testing.expect(br_track.y >= sc.y - 0.01);
+    try std.testing.expect(br_track.y + br_track.h <= sc.y + sc.h + 0.01);
 }

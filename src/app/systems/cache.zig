@@ -983,27 +983,40 @@ test "checkPairPromotion - does not spawn while slot is decoding or promoting" {
         state.workers.active_decode_threads.load(.acquire),
     );
 
-    // 2. While already promoting, checkPairPromotion must also not spawn again.
+    // 2. While already `.promoting_gpu` (even with `.idle` inflight, RAW
+    // metadata, downscaled preview, and zoom > 1.0), checkPairPromotion must
+    // still not spawn a duplicate promotion worker.
+    state.cache.releaseJob(ticket0.job_id);
+    entry0.inflight = .idle;
+    entry0.metadata.raw_metadata = RawMetadata.init(6000.0, 4000.0);
+    entry0.metadata.full_dims = .{ .w = 6000.0, .h = 4000.0 };
+    state.viewer.viewport.mode = .manual;
+    state.viewer.viewport.zoom_factor = .init(2.0);
+    const staged_surf =
+        sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     entry0.resident.asset = .{
-        .loaded_gpu = .{
-            .gpu_texture = undefined,
-            .upload_id = .none,
-            .w = 100,
-            .h = 100,
-            .size_bytes = 100,
-            .ingest = .{ .memory_size_bytes = 200 },
+        .promoting_gpu = .{
+            .active = .{
+                .gpu_texture = undefined,
+                .upload_id = .none,
+                .w = 100.0,
+                .h = 100.0,
+                .size_bytes = 100,
+                .ingest = .{ .memory_size_bytes = 200 },
+            },
+            .staged = .{
+                .cpu = .{
+                    .surface = staged_surf,
+                    .w = 64.0,
+                    .h = 64.0,
+                    .size_bytes = 64 * 64 * 4,
+                },
+            },
         },
     };
     checkPairPromotion(&state, key0, 1000);
-    switch (entry0.inflight) {
-        .decoding => |dec| try std.testing.expectEqual(
-            PairStreamTarget.standalone_jpeg,
-            dec.target,
-        ),
-        .idle, .queued_decode, .uploading => {
-            return error.TestExpectedDecoding;
-        },
-    }
+    try std.testing.expect(entry0.inflight.isIdle());
     try std.testing.expectEqual(
         @as(usize, 0),
         state.workers.active_decode_threads.load(.acquire),

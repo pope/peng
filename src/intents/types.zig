@@ -749,15 +749,18 @@ test "ParamSpec - clamp and snap behavior around defaults" {
         try std.testing.expectEqual(spec.max, spec.clamp(spec.max + 10.0));
         try std.testing.expectEqual(spec.default, spec.clamp(spec.default));
 
-        // Snap near default
-        const near_def = spec.default + spec.snap_radius * 0.5;
+        // Snap near default on whichever side stays in bounds (important for
+        // contrast_blend where default == max == 1.0).
+        const dir: f32 = if (spec.default + spec.snap_radius * 1.5 <= spec.max)
+            1.0
+        else
+            -1.0;
+        const near_def = spec.default + dir * spec.snap_radius * 0.5;
         try std.testing.expectEqual(spec.default, spec.snap(near_def));
 
-        // Beyond snap radius, does not snap to default
-        const far_def = spec.default + spec.snap_radius * 1.5;
-        if (far_def <= spec.max) {
-            try std.testing.expect(spec.snap(far_def) != spec.default);
-        }
+        // Beyond snap radius, returns the exact unsnapped value.
+        const far_def = spec.default + dir * spec.snap_radius * 1.5;
+        try std.testing.expectEqual(far_def, spec.snap(far_def));
 
         // NaN and Inf clamp to default
         try std.testing.expectEqual(

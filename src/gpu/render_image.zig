@@ -228,14 +228,14 @@ pub fn appendImageCommand(
 }
 
 test "appendImageCommand emits rotated batches and preserves TextureRef" {
-    graphics.initSdlCore(true) catch return;
+    graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer graphics.quitSdlCore();
 
     const dev_opt = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
         true,
     );
-    const dev = dev_opt orelse return;
+    const dev = dev_opt orelse return error.SkipZigTest;
     defer dev.destroy();
 
     const tex_info = sdl.gpu.TextureCreateInfo{
@@ -244,9 +244,11 @@ test "appendImageCommand emits rotated batches and preserves TextureRef" {
         .width = 1,
         .height = 1,
     };
-    const tex_a = dev.createTexture(&tex_info) orelse return;
+    const tex_a = dev.createTexture(&tex_info) orelse
+        return error.TextureCreationFailed;
     defer dev.releaseTexture(tex_a);
-    const tex_b = dev.createTexture(&tex_info) orelse return;
+    const tex_b = dev.createTexture(&tex_info) orelse
+        return error.TextureCreationFailed;
     defer dev.releaseTexture(tex_b);
     try std.testing.expect(!tex_a.eql(tex_b));
 

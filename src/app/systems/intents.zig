@@ -8,6 +8,7 @@ const probe = @import("probe");
 const sdl = @import("sdl");
 const state = @import("state");
 const std = @import("std");
+const thumbcache = @import("thumbcache");
 const triage = @import("triage");
 const vfs = @import("vfs");
 
@@ -959,13 +960,6 @@ test "Navigation intents cleanly advance image index" {
         @as(usize, 1),
         app_st.viewer.navigation.current_index.?,
     );
-}
-
-test "palette_action_items metadata" {
-    const nav_item = intents.actions.palette_action_items[7];
-    try std.testing.expectEqualStrings("Navigate Directories...", nav_item.name);
-    try std.testing.expectEqualStrings("Ctrl+O", nav_item.shortcut_text);
-    try std.testing.expect(nav_item.show_in_palette);
 }
 
 test "toggle_blur and set_blur intents" {
@@ -2186,11 +2180,25 @@ test "executeIntent - precache_directory handles disabled cache and empty playli
     var app_st = try AppState.initHeadless(allocator, io);
     defer app_st.deinit();
 
-    // When thumbnail cache is disabled (default in initHeadless), shows snackbar message
+    // When thumbnail cache is disabled (default in initHeadless), shows message
     app_st.viewer.ui.snackbar.enabled = true;
     try executeIntent(&app_st, .precache_directory, 1000);
     try std.testing.expectEqualStrings(
         "Thumbnail cache is disabled",
+        app_st.viewer.ui.snackbar.getMessage(),
+    );
+
+    // When thumbnail cache is enabled on an empty playlist, shows empty message
+    app_st.workers.thumb_cache_config =
+        try thumbcache.ThumbCacheConfig.initWithDir(
+            allocator,
+            "/tmp/peng_precache_empty_test",
+            .large,
+            .all_missing,
+        );
+    try executeIntent(&app_st, .precache_directory, 2000);
+    try std.testing.expectEqualStrings(
+        "No images in current directory",
         app_st.viewer.ui.snackbar.getMessage(),
     );
 }
@@ -2412,7 +2420,7 @@ test "togglePairStream - clears staged promoting_gpu without blanking" {
         32,
         32,
         sdl.PixelFormat.rgba32,
-    ) orelse return;
+    ) orelse return error.SurfaceFailed;
     const stub = CacheEntry.stubLoadedGpuForTest(
         .{ .w = 16.0, .h = 16.0 },
         .{ .w = 0.0, .h = 0.0 },

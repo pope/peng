@@ -441,7 +441,7 @@ fn handleIntentCommand(
 }
 
 test "sysExecuteIpcCommands - drains pending commands and mutates state" {
-    if (builtin.os.tag == .windows) return;
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
@@ -486,7 +486,7 @@ test "sysExecuteIpcCommands - drains pending commands and mutates state" {
 }
 
 test "sysExecuteIpcCommands - multiple queued commands and adjust command" {
-    if (builtin.os.tag == .windows) return;
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
@@ -532,7 +532,7 @@ test "sysExecuteIpcCommands - multiple queued commands and adjust command" {
 }
 
 test "sysExecuteIpcCommands - reactive wait_load barrier waits until ready" {
-    if (builtin.os.tag == .windows) return;
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
@@ -606,7 +606,7 @@ test "sysExecuteIpcCommands - reactive wait_load barrier waits until ready" {
 }
 
 test "sysExecuteIpcCommands - set_palette frame_allocator OOM replies error" {
-    if (builtin.os.tag == .windows) return;
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     const prev_level = std.testing.log_level;
     std.testing.log_level = .err;
     defer std.testing.log_level = prev_level;
@@ -664,7 +664,7 @@ test "sysExecuteIpcCommands - set_palette frame_allocator OOM replies error" {
 }
 
 test "sysExecuteIpcCommands - screenshot spaces and swapchain miss error" {
-    if (builtin.os.tag == .windows) return;
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     const prev_level = std.testing.log_level;
     std.testing.log_level = .err;
     defer std.testing.log_level = prev_level;
@@ -722,7 +722,7 @@ test "sysExecuteIpcCommands - screenshot spaces and swapchain miss error" {
 }
 
 test "sysExecuteIpcCommands - open command dupes into arena and rejects error" {
-    if (builtin.os.tag == .windows) return;
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
@@ -823,7 +823,7 @@ test "sysExecuteIpcCommands - open command dupes into arena and rejects error" {
 }
 
 test "sysExecuteIpcCommands - selections and clear_selections JSON workflow" {
-    if (builtin.os.tag == .windows) return;
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
@@ -951,7 +951,7 @@ test "sysExecuteIpcCommands - selections and clear_selections JSON workflow" {
 }
 
 test "sysExecuteIpcCommands - rejects navigation when hidden (WindowHidden)" {
-    if (builtin.os.tag == .windows) return;
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
@@ -998,7 +998,7 @@ test "sysExecuteIpcCommands - rejects navigation when hidden (WindowHidden)" {
 }
 
 test "sysExecuteIpcCommands - preview while hidden and bare open window" {
-    if (builtin.os.tag == .windows) return;
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);

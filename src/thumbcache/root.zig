@@ -1720,6 +1720,62 @@ test "splicePngTextChunks and parsePngThumbnailMetadata roundtrip before IDAT" {
     try std.testing.expectEqualStrings(png_signature, spliced[0..8]);
     try std.testing.expectEqualStrings("IHDR", spliced[12..16]);
 
+    // Walk every PNG chunk to verify CRC-32s, tEXt-before-IDAT ordering,
+    // required Freedesktop metadata keys, and intact IDAT/IEND tail.
+    var pos: usize = 8;
+    var saw_idat = false;
+    var saw_iend = false;
+    var saw_software = false;
+    var saw_uri = false;
+    var saw_mtime = false;
+    var saw_size = false;
+    var saw_mime = false;
+    while (pos + 12 <= spliced.len) {
+        const chunk_len = std.mem.readInt(u32, spliced[pos..][0..4], .big);
+        const chunk_type = spliced[pos + 4 ..][0..4];
+        const data_start = pos + 8;
+        const data_end = data_start + chunk_len;
+        const crc_stored = std.mem.readInt(
+            u32,
+            spliced[data_end..][0..4],
+            .big,
+        );
+        var crc_calc = std.hash.Crc32.init();
+        crc_calc.update(spliced[pos + 4 .. data_end]);
+        try std.testing.expectEqual(crc_calc.final(), crc_stored);
+
+        if (std.mem.eql(u8, chunk_type, "tEXt")) {
+            try std.testing.expect(!saw_idat);
+            const payload = spliced[data_start..data_end];
+            const nul = std.mem.findScalar(u8, payload, 0).?;
+            const key = payload[0..nul];
+            const val = payload[nul + 1 ..];
+            if (std.mem.eql(u8, key, "Software")) {
+                saw_software = val.len > 0;
+            } else if (std.mem.eql(u8, key, "Thumb::URI")) {
+                try std.testing.expectEqualStrings(meta.uri, val);
+                saw_uri = true;
+            } else if (std.mem.eql(u8, key, "Thumb::MTime")) {
+                try std.testing.expectEqualStrings("1712345678", val);
+                saw_mtime = true;
+            } else if (std.mem.eql(u8, key, "Thumb::Size")) {
+                try std.testing.expectEqualStrings("1048576", val);
+                saw_size = true;
+            } else if (std.mem.eql(u8, key, "Thumb::Mimetype")) {
+                try std.testing.expectEqualStrings("image/jpeg", val);
+                saw_mime = true;
+            }
+        } else if (std.mem.eql(u8, chunk_type, "IDAT")) {
+            saw_idat = true;
+        } else if (std.mem.eql(u8, chunk_type, "IEND")) {
+            saw_iend = true;
+        }
+        pos = data_end + 4;
+    }
+    try std.testing.expectEqual(spliced.len, pos);
+    try std.testing.expect(saw_software and saw_uri and saw_mtime);
+    try std.testing.expect(saw_size and saw_mime and saw_idat and saw_iend);
+
     const parsed = parsePngThumbnailMetadata(spliced) orelse
         return error.MetadataNotFound;
 

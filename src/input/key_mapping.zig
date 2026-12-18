@@ -886,6 +886,17 @@ test "updateDirectionalPan custom PanMetrics and invalid-input fallbacks" {
         fallback.?.dy,
         0.01,
     );
+    // Releasing the key must finish the tap using the fallback TAP_DISTANCE.
+    var fallback_total: f32 = fallback.?.dy;
+    for (0..30) |_| {
+        const step = updateDirectionalPan(&ctrl, .{}, &empty_keys, bad, 16.0);
+        if (step) |s| fallback_total += s.dy;
+    }
+    try std.testing.expectApproxEqAbs(
+        state.PanController.TAP_DISTANCE,
+        fallback_total,
+        0.01,
+    );
 
     // +Inf dt_ms returns null safely
     ctrl.reset();

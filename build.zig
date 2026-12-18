@@ -612,7 +612,12 @@ pub fn build(b: *std.Build) void {
     };
 
     const unit_test_specs = [_]UnitTestSpec{
-        .{ .module = sdl_module },
+        .{
+            .module = sdl_module,
+            .step_name = "test-sdl",
+            .step_desc = "Run sdl tests",
+            .needs_cwd = true,
+        },
         .{
             .module = gpu_module,
             .step_name = "test-gpu",

@@ -1886,15 +1886,15 @@ test "StaticInitPayload packs fullscreen quad and 4-byte aligned white pixel" {
 }
 
 test "RenderResources.snapshotMetrics combines pass and atlas telemetry" {
-    initSdlCore(true) catch return;
+    initSdlCore(true) catch return error.SkipZigTest;
     defer quitSdlCore();
 
-    const dev = createGpuDevice(false) catch return;
+    const dev = createGpuDevice(false) catch return error.SkipZigTest;
     defer dev.destroy();
 
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
-    var gpu_res = initGpuResources(io, dev, .headless, 1.0) catch return;
+    var gpu_res = try initGpuResources(io, dev, .headless, 1.0);
     defer gpu_res.deinit(allocator);
 
     gpu_res.metrics.last_ui_vertex_count = 360;
@@ -1954,7 +1954,9 @@ test "isHeadlessVideoDriverSpec accepts only headless driver lists" {
 }
 
 test "configureHeadlessVideoDriver overrides windowed hints but keeps dummy" {
-    if (builtin.os.tag == .macos or builtin.os.tag == .windows) return;
+    if (builtin.os.tag == .macos or builtin.os.tag == .windows) {
+        return error.SkipZigTest;
+    }
     defer _ = sdl.hint.reset("SDL_VIDEO_DRIVER");
 
     // Simulate an exported desktop env var (`SDL_VIDEODRIVER=wayland`), which
@@ -2002,10 +2004,10 @@ test "configureHeadlessVideoDriver overrides windowed hints but keeps dummy" {
 }
 
 test "TextCache.acquireGlyphUpload sub-allocates, cycles per frame, and grows" {
-    initSdlCore(true) catch return;
+    initSdlCore(true) catch return error.SkipZigTest;
     defer quitSdlCore();
 
-    const dev = createGpuDevice(true) catch return;
+    const dev = createGpuDevice(true) catch return error.SkipZigTest;
     defer dev.destroy();
 
     const alloc = std.testing.allocator;

@@ -187,12 +187,17 @@ pub const MediaEntry = union(enum) {
             .filesystem => |f| .{
                 .filesystem = .{ .path = try allocator.dupe(u8, f.path) },
             },
-            .archive_entry => |a| .{
-                .archive_entry = .{
-                    .archive_path = try allocator.dupe(u8, a.archive_path),
-                    .entry_name = try allocator.dupe(u8, a.entry_name),
-                    .seek_info = a.seek_info,
-                },
+            .archive_entry => |a| blk: {
+                const archive_path = try allocator.dupe(u8, a.archive_path);
+                errdefer allocator.free(archive_path);
+                const entry_name = try allocator.dupe(u8, a.entry_name);
+                break :blk .{
+                    .archive_entry = .{
+                        .archive_path = archive_path,
+                        .entry_name = entry_name,
+                        .seek_info = a.seek_info,
+                    },
+                };
             },
             .pair => |p| blk: {
                 const raw = try allocator.dupe(u8, p.raw_path);
@@ -389,4 +394,87 @@ pub fn isJpegExtension(ext: []const u8) bool {
 pub fn isJpegFile(filename: []const u8) bool {
     if (isAppleDouble(filename)) return false;
     return isJpegExtension(std.Io.Dir.path.extension(filename));
+}
+
+test "MediaEntry.dupe handles all variants without leaking on OOM" {
+    const TestCase = struct {
+        fn run(allocator: std.mem.Allocator) !void {
+            const samples = [_]MediaEntry{
+                .{ .filesystem = .{ .path = "/photos/a.jpg" } },
+                .{
+                    .archive_entry = .{
+                        .archive_path = "/books/vol1.cbz",
+                        .entry_name = "ch01/001.jpg",
+                        .seek_info = .{
+                            .indexed = .{
+                                .header_zip_offset = 64,
+                                .file_offset = 128,
+                                .uncompressed_size = 1024,
+                                .compression_method = .deflate,
+                            },
+                        },
+                    },
+                },
+                .{
+                    .pair = .{
+                        .raw_path = "/photos/DSC0001.ARW",
+                        .jpeg_path = "/photos/DSC0001.JPG",
+                    },
+                },
+            };
+            for (samples) |sample| {
+                const duped = try sample.dupe(allocator);
+                defer duped.deinit(allocator);
+                switch (sample) {
+                    .filesystem => |f| switch (duped) {
+                        .filesystem => |df| {
+                            try std.testing.expectEqualStrings(f.path, df.path);
+                        },
+                        .archive_entry, .pair => {
+                            return error.TestUnexpectedVariant;
+                        },
+                    },
+                    .archive_entry => |a| switch (duped) {
+                        .archive_entry => |da| {
+                            try std.testing.expectEqualStrings(
+                                a.archive_path,
+                                da.archive_path,
+                            );
+                            try std.testing.expectEqualStrings(
+                                a.entry_name,
+                                da.entry_name,
+                            );
+                            try std.testing.expectEqual(
+                                a.seek_info,
+                                da.seek_info,
+                            );
+                        },
+                        .filesystem, .pair => {
+                            return error.TestUnexpectedVariant;
+                        },
+                    },
+                    .pair => |p| switch (duped) {
+                        .pair => |dp| {
+                            try std.testing.expectEqualStrings(
+                                p.raw_path,
+                                dp.raw_path,
+                            );
+                            try std.testing.expectEqualStrings(
+                                p.jpeg_path,
+                                dp.jpeg_path,
+                            );
+                        },
+                        .filesystem, .archive_entry => {
+                            return error.TestUnexpectedVariant;
+                        },
+                    },
+                }
+            }
+        }
+    };
+    try std.testing.checkAllAllocationFailures(
+        std.testing.allocator,
+        TestCase.run,
+        .{},
+    );
 }

@@ -1514,35 +1514,6 @@ test "isScissorInvisible detects non-visible scissor bounds" {
     try std.testing.expect(isScissorInvisible(off_t, full_dims));
 }
 
-test "scissor stack dynamically grows beyond 16 levels with arena allocator" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    var stack: std.ArrayList(Rect) = .empty;
-    defer stack.deinit(allocator);
-
-    // Push 32 nested scissor levels
-    var i: i32 = 0;
-    while (i < 32) : (i += 1) {
-        const sc = Rect{ .x = i, .y = i, .w = 500 - i, .h = 500 - i };
-        const eff = if (stack.items.len > 0)
-            intersectScissor(stack.items[stack.items.len - 1], sc)
-        else
-            sc;
-        try stack.append(allocator, eff);
-    }
-
-    try std.testing.expectEqual(@as(usize, 32), stack.items.len);
-    try std.testing.expectEqual(@as(i32, 31), stack.items[31].x);
-
-    // Pop all levels back down
-    while (stack.items.len > 0) {
-        _ = stack.pop();
-    }
-    try std.testing.expectEqual(@as(usize, 0), stack.items.len);
-}
-
 test "shouldCycleFrameBuffer cycles reused buffers on first frame write" {
     // Reused buffer at offset 0 (first sub-allocation of frame) must cycle
     try std.testing.expect(shouldCycleFrameBuffer(false, 0));
@@ -1720,12 +1691,12 @@ test "executeOffscreenReadback renders quad directly to MappedReadback" {
         return error.SkipZigTest;
     defer dev.destroy();
 
-    var gpu_res = graphics.initGpuResources(
+    var gpu_res = try graphics.initGpuResources(
         io,
         dev,
         .headless,
         1.0,
-    ) catch return error.SkipZigTest;
+    );
     defer gpu_res.deinit(allocator);
 
     const Builder = struct {

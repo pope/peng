@@ -2168,10 +2168,10 @@ test "AppState - promoting_gpu marks slide loading and hideWindow clears it" {
     const id0 = state.viewer.navigation.getIdAt(0).?;
 
     const up_surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-        return;
+        return error.SurfaceFailed;
     const th_surf = sdl.Surface.create(8, 8, sdl.PixelFormat.rgba32) orelse {
         up_surf.destroy();
-        return;
+        return error.SurfaceFailed;
     };
     const stub = CacheEntry.stubLoadedGpuForTest(
         .{ .w = 16.0, .h = 16.0 },
@@ -2218,7 +2218,7 @@ test "AppState - promoting_gpu marks slide loading and hideWindow clears it" {
 
     // Re-stage .promoting_gpu and verify hideWindow frees all staged surfaces
     const up_surf2 = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-        return;
+        return error.SurfaceFailed;
     state.cache.get(key0).?.resident.asset = .{
         .promoting_gpu = .{
             .active = active_gpu,
@@ -2659,15 +2659,22 @@ test "AppState.computeFrameWaitStrategy paces motion and sleeps slideshow" {
         state.computeFrameWaitStrategy(1024.0, 768.0, false, false, 1300),
     );
     state.viewer.navigation.slideshow = .inactive;
+}
 
-    // 4. Visible GPU window with active animation uses .poll so swapchain VSync
-    // paces native 120Hz/144Hz/240Hz displays without an 8ms CPU sleep
-    gpu.graphics.initSdlCore(true) catch return;
+test "AppState.computeFrameWaitStrategy polls visible GPU window on motion" {
+    const allocator = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var state = try AppState.initHeadless(allocator, io);
+    defer state.deinit();
+
+    // Visible GPU window with active animation uses .poll so swapchain VSync
+    // paces native 120Hz/144Hz/240Hz displays without an 8ms CPU sleep.
+    gpu.graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer gpu.graphics.quitSdlCore();
     const setup = gpu.graphics.initGraphicsAndWindow(
         "wait-strategy-test",
         .{ .headless = true, .debug_mode = false },
-    ) catch return;
+    ) catch return error.SkipZigTest;
     defer {
         setup.gpu_device.destroy();
         setup.window.destroy();

@@ -425,6 +425,25 @@ test "precacheFileThumbnail and precachePathsParallel valid thumbnails" {
     try std.testing.expectEqual(@as(i32, 170), loaded.surface.h());
     try std.testing.expectEqual(@as(f32, 1024.0), loaded.source_dims.?.w);
     try std.testing.expectEqual(@as(f32, 682.0), loaded.source_dims.?.h);
+
+    // Parallel precache across an already-valid image and a new image
+    const batch = [_][]const u8{
+        test_img,
+        "testfiles/images/001_1_1024x682.jpg",
+    };
+    const stats = thumbcache.precachePathsParallel(
+        allocator,
+        io,
+        enabled_cfg,
+        &batch,
+        2,
+        .{},
+        encodeBytesToThumbnailPng,
+    );
+    try std.testing.expectEqual(@as(usize, 2), stats.total_files);
+    try std.testing.expectEqual(@as(usize, 1), stats.already_valid);
+    try std.testing.expectEqual(@as(usize, 1), stats.written);
+    try std.testing.expectEqual(@as(usize, 0), stats.failed);
 }
 
 test "scaleAndOrientSurface - identity, rgba32 conversion, and invalid dims" {

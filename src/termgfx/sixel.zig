@@ -1201,12 +1201,19 @@ test "writeSixelPreview premultiplies translucent alpha across SIMD and tail" {
     const w: u32 = 9;
     const h: u32 = 1;
     var pixels: [w * h * 4]u8 = undefined;
-    var i: usize = 0;
-    while (i < pixels.len) : (i += 4) {
-        pixels[i + 0] = 255;
-        pixels[i + 1] = 0;
-        pixels[i + 2] = 0;
-        pixels[i + 3] = 128;
+    // Opaque red at x=0 competes along the same RGB axis against translucent
+    // red (a=128 -> premultiplied 50% red) across both the SIMD lane (x=1..7)
+    // and scalar tail (x=8). If either path skips premultiplication, those
+    // pixels snap to the 100% red palette entry instead of 50% red.
+    pixels[0] = 255;
+    pixels[1] = 0;
+    pixels[2] = 0;
+    pixels[3] = 255;
+    for (1..w) |x| {
+        pixels[x * 4 + 0] = 255;
+        pixels[x * 4 + 1] = 0;
+        pixels[x * 4 + 2] = 0;
+        pixels[x * 4 + 3] = 128;
     }
 
     var aw = std.Io.Writer.Allocating.init(allocator);
@@ -1223,10 +1230,82 @@ test "writeSixelPreview premultiplies translucent alpha across SIMD and tail" {
             .h = h,
         },
     );
-    try std.testing.expectEqualStrings(
-        "\x1bP0;1;0q\"1;1;9;1#0;2;50;0;0#0!9@\x1b\\",
-        aw.written(),
-    );
+    const out = aw.written();
+    try std.testing.expect(std.mem.startsWith(u8, out, "\x1bP0;1;0q\"1;1;9;1"));
+    try std.testing.expect(std.mem.endsWith(u8, out, "\x1b\\"));
+
+    // Parse palette definitions and decode the 9-pixel band so every column's
+    // final RGB percentage is verified directly.
+    var pal_pct: [4][3]u8 = @splat(.{ 0, 0, 0 });
+    var row_pct: [w][3]u8 = @splat(.{ 0, 0, 0 });
+    var i: usize = std.mem.findScalar(u8, out, 'q').? + 1;
+    var cur_color: usize = 0;
+    var cur_x: usize = 0;
+    while (i < out.len and out[i] != '\x1b') {
+        switch (out[i]) {
+            '"' => {
+                i += 1;
+                while (i < out.len and
+                    (std.ascii.isDigit(out[i]) or out[i] == ';')) : (i += 1)
+                {}
+            },
+            '#' => {
+                i += 1;
+                var idx: usize = 0;
+                while (i < out.len and std.ascii.isDigit(out[i])) : (i += 1) {
+                    idx = idx * 10 + (out[i] - '0');
+                }
+                cur_color = idx;
+                if (i < out.len and out[i] == ';') {
+                    var nums: [4]u8 = @splat(0);
+                    for (0..4) |n_i| {
+                        i += 1; // skip ';'
+                        var v: u16 = 0;
+                        while (i < out.len and
+                            std.ascii.isDigit(out[i])) : (i += 1)
+                        {
+                            v = v * 10 + (out[i] - '0');
+                        }
+                        nums[n_i] = @intCast(v);
+                    }
+                    pal_pct[idx] = .{ nums[1], nums[2], nums[3] };
+                }
+            },
+            '$' => {
+                cur_x = 0;
+                i += 1;
+            },
+            '!' => {
+                i += 1;
+                var rep: usize = 0;
+                while (i < out.len and std.ascii.isDigit(out[i])) : (i += 1) {
+                    rep = rep * 10 + (out[i] - '0');
+                }
+                const ch = out[i];
+                i += 1;
+                for (0..rep) |_| {
+                    if (((ch - 63) & 1) != 0) {
+                        row_pct[cur_x] = pal_pct[cur_color];
+                    }
+                    cur_x += 1;
+                }
+            },
+            else => {
+                const ch = out[i];
+                i += 1;
+                if (ch >= 63 and ch <= 126) {
+                    if (((ch - 63) & 1) != 0) {
+                        row_pct[cur_x] = pal_pct[cur_color];
+                    }
+                    cur_x += 1;
+                }
+            },
+        }
+    }
+    try std.testing.expectEqual([3]u8{ 100, 0, 0 }, row_pct[0]);
+    for (1..w) |x| {
+        try std.testing.expectEqual([3]u8{ 50, 0, 0 }, row_pct[x]);
+    }
 }
 
 test "writeSixelPreview overdraw RLE decodes bit-for-bit losslessly" {

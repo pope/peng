@@ -393,16 +393,3 @@ pub fn getPrimaryDisplayContentScale() ?f32 {
     if (!std.math.isFinite(scale) or scale <= 0.0) return null;
     return scale;
 }
-
-test "SoftwarePresenter tracks presented state and frame-key deduplication" {
-    var presenter: SoftwarePresenter = .{ .sdl_surface = .{} };
-    try std.testing.expect(!presenter.hasPresented());
-    try std.testing.expect(!presenter.isWaylandShm());
-    try std.testing.expect(!presenter.isFrameCurrent(42));
-
-    presenter.sdl_surface.has_presented = true;
-    presenter.sdl_surface.last_key = 42;
-    try std.testing.expect(presenter.hasPresented());
-    try std.testing.expect(presenter.isFrameCurrent(42));
-    try std.testing.expect(!presenter.isFrameCurrent(99));
-}

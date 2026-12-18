@@ -679,24 +679,40 @@ test "drainWorkerEvents - directory_scan_result and ipc_command" {
         }),
     });
 
-    const cmd_str = try allocator.dupe(u8, "next");
-    const cmd_data = try allocator.create(ipc.IpcCommandData);
-    cmd_data.* = .{ .command = cmd_str, .client_stream = undefined };
-    try state.workers.event_queue.push(allocator, io, .{ .ipc_command = cmd_data });
+    {
+        const cmd_str = try allocator.dupe(u8, "next");
+        errdefer allocator.free(cmd_str);
+        const cmd_data = try allocator.create(ipc.IpcCommandData);
+        errdefer allocator.destroy(cmd_data);
+        cmd_data.* = .{ .command = cmd_str, .client_stream = undefined };
+        try state.workers.event_queue.push(allocator, io, .{
+            .ipc_command = cmd_data,
+        });
+    }
+
+    // Clear dummy `client_stream = undefined` before `state.deinit()` runs.
+    defer {
+        while (state.pending_ipc_commands.pop()) |popped_cmd| {
+            allocator.free(popped_cmd.command);
+            allocator.destroy(popped_cmd);
+        }
+    }
 
     const processed = drainWorkerEvents(&state, 5000);
     try std.testing.expect(processed);
     try std.testing.expectEqual(@as(usize, 2), state.viewer.navigation.count());
-    try std.testing.expectEqual(@as(?usize, 1), state.viewer.navigation.current_index);
+    try std.testing.expectEqual(
+        @as(?usize, 1),
+        state.viewer.navigation.current_index,
+    );
     try std.testing.expectEqual(
         ScrollCadence{ .single_step = 5000 },
         state.viewer.navigation.cadence,
     );
-    try std.testing.expectEqual(@as(usize, 1), state.pending_ipc_commands.items.len);
-
-    const popped_cmd = state.pending_ipc_commands.pop().?;
-    allocator.free(popped_cmd.command);
-    allocator.destroy(popped_cmd);
+    try std.testing.expectEqual(
+        @as(usize, 1),
+        state.pending_ipc_commands.items.len,
+    );
 }
 
 test "drainWorkerEvents - directory_scan_result is_dir trims excess capacity" {
@@ -1523,8 +1539,11 @@ test "drainWorkerEvents - ignores thumb_decoded when slot is already loaded" {
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
     defer state.deinit();
+    // Enable GPU staging so only `already_loaded` suppresses `.staged_cpu`.
+    state.gpu_state = .deferred;
 
-    const main_surf = sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32).?;
+    const main_surf = sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     const id0 = MediaId.fromU32(1);
     const ticket0 = state.cache.allocJob().?;
     const key0 = try state.cache.appendSlot(allocator, id0, .{
@@ -1544,17 +1563,13 @@ test "drainWorkerEvents - ignores thumb_decoded when slot is already loaded" {
                     },
                 },
             },
-            .thumbnail = .{ .unloaded = .{
-                .w = 16.0,
-                .h = 16.0,
-                .upload_time_ms = 0.0,
-                .dct_snapped = false,
-            } },
+            .thumbnail = .none,
         },
     });
     const entry = state.cache.get(key0).?;
 
-    const thumb_surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32).?;
+    const thumb_surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     try state.workers.event_queue.push(allocator, io, .{
         .thumb_decoded = .init(key0, ticket0.epoch, .{
             .surface = thumb_surf,
@@ -1568,7 +1583,7 @@ test "drainWorkerEvents - ignores thumb_decoded when slot is already loaded" {
     });
 
     try std.testing.expect(drainWorkerEvents(&state, 1000));
-    // Metadata updates while thumbnail stays .unloaded and surface is freed
+    // Metadata updates while `.none` becomes `.unloaded` (never `.staged_cpu`).
     try std.testing.expectEqual(
         PhysicalDims{ .w = 6000.0, .h = 4000.0 },
         entry.metadata.full_dims.?,
@@ -1577,7 +1592,15 @@ test "drainWorkerEvents - ignores thumb_decoded when slot is already loaded" {
         Orientation.rotate_90,
         entry.metadata.orientation,
     );
-    try std.testing.expect(entry.resident.thumbnail == .unloaded);
+    switch (entry.resident.thumbnail) {
+        .unloaded => |info| {
+            try std.testing.expectEqual(@as(f32, 16.0), info.w);
+            try std.testing.expectEqual(@as(f32, 16.0), info.h);
+        },
+        .none, .pending, .staged_cpu, .not_available, .loaded => {
+            return error.TestExpectedUnloadedThumb;
+        },
+    }
 }
 
 test "DirectoryScanResultEvent - Preserves MediaId for initial target file" {
@@ -1670,6 +1693,7 @@ test "drainWorkerEvents - skips thumbnail upload when image_decoded is in same b
     const io = std.Io.Threaded.global_single_threaded.io();
     var state = try AppState.initHeadless(allocator, io);
     defer state.deinit();
+    state.gpu_state = .deferred;
 
     _ = try state.viewer.navigation.appendEntry(
         allocator,
@@ -1685,10 +1709,63 @@ test "drainWorkerEvents - skips thumbnail upload when image_decoded is in same b
     });
     const entry = state.cache.get(key0).?;
 
-    const thumb_surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32).?;
-    const full_surf = sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32).?;
+    // Verify `hasSubsequentImageDecoded` distinguishes matching vs stale keys.
+    const batch_probe = [_]events.BackgroundEvent{
+        .{
+            .image_decoded = .init(key0, ticket0.epoch, .{
+                .surface = null,
+                .w = 64.0,
+                .h = 64.0,
+                .size_bytes = 0,
+                .mime_type = "image/jpeg",
+                .orientation = .normal,
+                .raw_metadata = .none,
+                .decode = .{},
+            }),
+        },
+    };
+    try std.testing.expect(
+        hasSubsequentImageDecoded(&batch_probe, key0, ticket0.epoch),
+    );
+    try std.testing.expect(
+        !hasSubsequentImageDecoded(&batch_probe, key0, ticket0.epoch +% 1),
+    );
+    try std.testing.expect(
+        !hasSubsequentImageDecoded(
+            &batch_probe,
+            state.cache.activeKey(MediaId.fromU32(99)),
+            ticket0.epoch,
+        ),
+    );
 
-    // Push both thumb_decoded and image_decoded in same batch
+    // Direct guard check: `skip_staging = true` keeps surface unowned (false)
+    // and records `.unloaded` metadata rather than staging `.staged_cpu`.
+    const skipped_surf =
+        sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
+    defer skipped_surf.destroy();
+    const kept = handleExifThumbnailEvent(&state, key0, .{
+        .surface = skipped_surf,
+        .w = 16.0,
+        .h = 16.0,
+        .source_dims = .{ .w = 64.0, .h = 64.0 },
+        .orientation = .normal,
+        .thumb_only = false,
+        .dct_snapped = false,
+    }, true, true);
+    try std.testing.expect(!kept);
+    try std.testing.expect(entry.resident.thumbnail == .unloaded);
+
+    // Reset thumbnail and verify the full `drainWorkerEvents` same-batch path.
+    entry.resident.thumbnail = .none;
+    const thumb_surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
+    const full_surf =
+        sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse {
+            thumb_surf.destroy();
+            return error.SurfaceFailed;
+        };
+
     try state.workers.event_queue.push(allocator, io, .{
         .thumb_decoded = .init(key0, ticket0.epoch, .{
             .surface = thumb_surf,
@@ -1714,12 +1791,13 @@ test "drainWorkerEvents - skips thumbnail upload when image_decoded is in same b
     });
 
     try std.testing.expect(drainWorkerEvents(&state, 1000));
-
-    // Thumbnail upload was skipped, so entry.thumbnail is not .loaded
-    try std.testing.expect(entry.resident.thumbnail != .loaded);
-    // Full image is loaded
+    switch (entry.resident.thumbnail) {
+        .unloaded => |info| try std.testing.expectEqual(@as(f32, 16.0), info.w),
+        .none, .pending, .staged_cpu, .not_available, .loaded => {
+            return error.TestExpectedUnloadedThumb;
+        },
+    }
     try std.testing.expect(entry.resident.asset == .loaded_cpu);
-    // thumb_crossfade animation is NOT active
     try std.testing.expect(!state.viewer.animations.isActive(.thumb_crossfade));
 }
 
@@ -1770,7 +1848,7 @@ test "handleImageDecodedEvent - keeps loaded_gpu and stages promoting_gpu" {
 
     // Promotion finishes decoding on CPU for slide 1
     const promo_surf = sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse
-        return;
+        return error.SurfaceFailed;
     var decoded = events.ImageDecodedPayload{
         .surface = promo_surf,
         .w = 32.0,

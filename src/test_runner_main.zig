@@ -421,7 +421,13 @@ fn verifyServerModeAndAutoSpawn(
     base_env: *const std.process.Environ.Map,
     runner_pid: u32,
 ) !void {
-    if (builtin.os.tag == .windows) return;
+    if (builtin.os.tag == .windows) {
+        std.log.info(
+            "Skipping resident --server / peng-msg --spawn tests on Windows",
+            .{},
+        );
+        return;
+    }
 
     var xdg_buf: [128]u8 = undefined;
     const xdg_dir = try std.mem.print(
@@ -438,8 +444,7 @@ fn verifyServerModeAndAutoSpawn(
 
     try std.Io.Dir.createDirPath(std.Io.Dir.cwd(), io, xdg_dir);
     defer {
-        std.Io.Dir.deleteFile(std.Io.Dir.cwd(), io, default_sock) catch {};
-        std.Io.Dir.deleteDir(std.Io.Dir.cwd(), io, xdg_dir) catch {};
+        std.Io.Dir.deleteTree(std.Io.Dir.cwd(), io, xdg_dir) catch {};
     }
 
     var env = try base_env.clone(gpa);
@@ -610,6 +615,21 @@ fn verifyServerModeAndAutoSpawn(
         defer parsed.deinit();
         if (!parsed.value.ok) return error.ServerQuitFailed;
     }
+
+    // Wait briefly for the detached server to unlink its socket before tearing
+    // down `xdg_dir`.
+    const quit_deadline = std.Io.Clock.awake.now(io).addDuration(
+        .fromMilliseconds(500),
+    );
+    while (std.Io.Clock.awake.now(io).nanoseconds < quit_deadline.nanoseconds) {
+        _ = std.Io.Dir.statFile(
+            std.Io.Dir.cwd(),
+            io,
+            default_sock,
+            .{},
+        ) catch break;
+        std.Io.sleep(io, .fromMilliseconds(10), .awake) catch break;
+    }
 }
 
 /// Visual regression and integration test harness runner that executes automated
@@ -666,6 +686,24 @@ pub fn main(init: std.process.Init) !void {
         "/tmp/peng-test-{d}.sock",
         .{runner_pid},
     );
+    var custom_lock_buf: [140]u8 = undefined;
+    const requested_lock_path = try std.mem.print(
+        &custom_lock_buf,
+        "{s}.lock",
+        .{requested_sock_path},
+    );
+    defer {
+        std.Io.Dir.deleteFile(
+            std.Io.Dir.cwd(),
+            init.io,
+            requested_sock_path,
+        ) catch {};
+        std.Io.Dir.deleteFile(
+            std.Io.Dir.cwd(),
+            init.io,
+            requested_lock_path,
+        ) catch {};
+    }
 
     // Spawn peng in headless mode with an explicit --socket path
     var child = try std.process.spawn(init.io, .{

@@ -1755,7 +1755,7 @@ test "resolveDefaultSocketPath - XDG_RUNTIME_DIR, UID fallback, missing env" {
 }
 
 test "readLineTimeout - success and timeout" {
-    if (builtin.os.tag == .windows) return;
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
 
     const io = std.Io.Threaded.global_single_threaded.io();
     var tmp = std.testing.tmpDir(.{});

@@ -4,6 +4,7 @@
 //! text measurement, overlay panels, and 2-pass UI render pipelines.
 
 const hash = @import("hash.zig");
+const widgets = @import("widgets.zig");
 
 /// Image adjustment and EXIF metadata editing panels.
 pub const edit_panel = @import("edit_panel.zig");
@@ -48,4 +49,5 @@ test {
     _ = text_utils;
     _ = theme;
     _ = view_model;
+    _ = widgets;
 }

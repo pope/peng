@@ -1319,6 +1319,7 @@ test "FrameEncoder encodes Kitty direct PNG, notifies, and recycles staging" {
     const h: u32 = 4;
     const pitch: u32 = w * 4;
     const buf = try enc.acquireStagingBuf(@as(usize, pitch) * h);
+    const staging_ptr = buf.ptr;
     @memset(buf, 0xFF);
 
     const crop: ImageCellCrop = .{
@@ -1375,6 +1376,17 @@ test "FrameEncoder encodes Kitty direct PNG, notifies, and recycles staging" {
                     k.format,
                 );
                 try std.testing.expect(k.b64.items.len > 0);
+                const dec_len =
+                    try std.base64.standard.Decoder.calcSizeForSlice(
+                        k.b64.items,
+                    );
+                const png = try gpa.alloc(u8, dec_len);
+                defer gpa.free(png);
+                try std.base64.standard.Decoder.decode(png, k.b64.items);
+                try std.testing.expectEqualStrings(
+                    "\x89PNG\r\n\x1a\n",
+                    png[0..8],
+                );
             },
             .vaxis_kitty_transfer, .post_render => {
                 return error.UnexpectedPayload;
@@ -1395,6 +1407,7 @@ test "FrameEncoder encodes Kitty direct PNG, notifies, and recycles staging" {
 
     // Staging buffer was recycled and can be reacquired without reallocating.
     const buf2 = try enc.acquireStagingBuf(@as(usize, pitch) * h);
+    try std.testing.expectEqual(staging_ptr, buf2.ptr);
     gpa.free(buf2);
 
     // Two-slot pool retains two distinct buffers across back-to-back recycles.

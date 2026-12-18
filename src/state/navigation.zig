@@ -691,10 +691,10 @@ test "NavigationState - SIMD skipping and popcount across large list" {
     var nav = try NavigationState.init(allocator);
     defer nav.deinit(allocator);
 
-    // Populate 100 entries
-    var buf: [32]u8 = undefined;
+    // Populate 100 distinct entries owned by `directory_arena`
+    const dir_alloc = nav.directory_arena.allocator();
     for (0..100) |i| {
-        const path = try std.mem.print(&buf, "img_{d}.jpg", .{i});
+        const path = try dir_alloc.print("img_{d}.jpg", .{i});
         _ = try nav.appendEntry(
             allocator,
             .{ .filesystem = .{ .path = path } },
@@ -709,6 +709,7 @@ test "NavigationState - SIMD skipping and popcount across large list" {
     _ = try nav.markCurrentPick(allocator);
     nav.current_index = 80;
     _ = try nav.markCurrentPick(allocator);
+    try std.testing.expectEqual(@as(usize, 3), nav.triage.count());
 
     _ = nav.setViewMode(.picks);
     try std.testing.expectEqual(@as(usize, 3), nav.getVisibleCount());

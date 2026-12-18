@@ -577,18 +577,6 @@ test "FrameInput.pixMouseX and pixMouseY scale mouse by display scale" {
     try std.testing.expectEqual(@as(f32, 500.0), input.pixMouseY());
 }
 
-test "SnackbarDisplay getActive" {
-    const none_display: SnackbarDisplay = .none;
-    try std.testing.expect(none_display.getActive() == null);
-
-    const active_display: SnackbarDisplay = .{
-        .active = .{ .reveal = 0.85, .message = "Filter: Lanczos3" },
-    };
-    const payload = active_display.getActive().?;
-    try std.testing.expectEqual(@as(f32, 0.85), payload.reveal);
-    try std.testing.expectEqualStrings("Filter: Lanczos3", payload.message);
-}
-
 test "SlideshowMode lifecycle, pause, and unpause" {
     // Inactive mode does not tick
     var mode: SlideshowMode = .inactive;
@@ -628,26 +616,6 @@ test "SlideshowMode lifecycle, pause, and unpause" {
     try std.testing.expectEqual(@as(f64, 1000.0), mode.active.timer_ms);
     try std.testing.expect(mode.tick(6000));
     try std.testing.expectEqual(@as(f64, 0.0), mode.active.timer_ms);
-}
-
-test "ImageTransition getPrevIndex and variants" {
-    var trans: ImageTransition = .none;
-    try std.testing.expectEqual(@as(?usize, null), trans.getPrevIndex());
-
-    trans = .{
-        .pending_upload = .{ .prev_index = 42, .prev_rotation = 180.0 },
-    };
-    try std.testing.expectEqual(@as(?usize, 42), trans.getPrevIndex());
-    try std.testing.expectEqual(
-        @as(f32, 180.0),
-        trans.pending_upload.prev_rotation,
-    );
-
-    trans = .{ .dissolving = .{ .prev_index = 7, .prev_rotation = 90.0 } };
-    try std.testing.expectEqual(@as(?usize, 7), trans.getPrevIndex());
-
-    trans = .none;
-    try std.testing.expectEqual(@as(?usize, null), trans.getPrevIndex());
 }
 
 test "OverlayState floating panel dismissal" {

@@ -1006,45 +1006,71 @@ pub const ipc_commands = blk: {
     break :blk list;
 };
 
-test "actions registry projections" {
+test "actions registry projections match source table without collisions" {
     const testing = std.testing;
 
-    // Palette count: 73 previous + 2 zoom step actions = 75
-    try testing.expectEqual(@as(usize, 75), palette_action_items.len);
-
-    // Exact index preservation
-    try testing.expectEqualStrings(
-        "Navigate Directories...",
-        palette_action_items[7].name,
-    );
-    try testing.expectEqualStrings(
-        "Ctrl+O",
-        palette_action_items[7].shortcut_text,
-    );
-
-    // Shortcuts: 61 previous - Shift+I on stats + Shift+I/O zoom step = 62
-    try testing.expectEqual(@as(usize, 62), flat_shortcuts.len);
-    var total_sc: usize = 0;
-    for (palette_action_items) |item| {
-        total_sc += item.shortcuts.len;
+    // 1. Structural projection counts match source `actions` table (no silent
+    // drops of palette entries or shortcuts missing an intent).
+    var expected_palette: usize = 0;
+    var expected_shortcuts: usize = 0;
+    var expected_cli: usize = 0;
+    var expected_ipc: usize = 0;
+    for (actions) |a| {
+        if (a.show_in_palette) {
+            try testing.expect(a.intent != null);
+            expected_palette += 1;
+        }
+        if (a.shortcuts.len > 0) {
+            try testing.expect(a.intent != null);
+            expected_shortcuts += a.shortcuts.len;
+        }
+        expected_cli += a.cli.len;
+        if (a.ipc != null) expected_ipc += 1;
     }
-    try testing.expectEqual(total_sc, flat_shortcuts.len);
+    try testing.expectEqual(expected_palette, palette_action_items.len);
+    try testing.expectEqual(expected_shortcuts, flat_shortcuts.len);
+    try testing.expectEqual(expected_cli, action_cli_options.len);
+    try testing.expectEqual(expected_ipc, ipc_commands.len);
 
-    // CLI options projection: 5 previous + 2 raw/jpeg options = 7
-    try testing.expectEqual(@as(usize, 7), action_cli_options.len);
-    try testing.expectEqual(OptionId.blur, action_cli_options[0].id);
-    try testing.expectEqual(OptionId.no_blur, action_cli_options[1].id);
-    try testing.expectEqual(OptionId.title, action_cli_options[2].id);
-    try testing.expectEqual(OptionId.windowless, action_cli_options[3].id);
-    try testing.expectEqual(OptionId.stack_raw_jpeg, action_cli_options[4].id);
-    try testing.expectEqual(
-        OptionId.no_stack_raw_jpeg,
-        action_cli_options[5].id,
-    );
-    try testing.expectEqual(OptionId.scale, action_cli_options[6].id);
+    // 2. Shortcut (key, mod) pairs are unique so linear scans never shadow.
+    for (flat_shortcuts, 0..) |s1, i| {
+        for (flat_shortcuts[i + 1 ..]) |s2| {
+            try testing.expect(!(s1.key == s2.key and s1.mod.eql(s2.mod)));
+        }
+    }
 
-    // IPC commands projection: 37 previous - 1 debug verb = 36
-    try testing.expectEqual(@as(usize, 36), ipc_commands.len);
+    // 3. CLI option IDs and long flags are unique.
+    for (action_cli_options, 0..) |o1, i| {
+        for (action_cli_options[i + 1 ..]) |o2| {
+            try testing.expect(o1.id != o2.id);
+            try testing.expect(!std.mem.eql(u8, o1.long, o2.long));
+        }
+    }
+
+    // 4. IPC command names are unique.
+    for (ipc_commands, 0..) |c1, i| {
+        for (ipc_commands[i + 1 ..]) |c2| {
+            try testing.expect(!std.mem.eql(u8, c1.name, c2.name));
+        }
+    }
+
+    // 5. Every EditParam has a prompt action entry.
+    for (std.meta.tags(types.EditParam)) |param| {
+        const expected_intent: AppIntent = .{
+            .set_palette = .{
+                .mode = .{
+                    .prompt = .{ .edit_param = param },
+                },
+            },
+        };
+        var found = false;
+        for (edit_param_prompt_actions) |entry| {
+            if (std.meta.eql(entry.intent, expected_intent)) {
+                found = true;
+            }
+        }
+        try testing.expect(found);
+    }
 }
 
 test "actions registry invariants and consistency" {

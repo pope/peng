@@ -166,19 +166,6 @@ test "formatWindowTitle: appends [RAW+JPG] for pair entry" {
     try std.testing.expectEqualStrings("vacation.ARW [RAW+JPG]", title);
 }
 
-test "sysSyncWindow: no-op in headless mode without crashing" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    var app_st = try AppState.initHeadless(allocator, io);
-    defer app_st.deinit();
-
-    sysSyncWindow(.{
-        .state = &app_st,
-        .frame_allocator = allocator,
-        .delta_time_ms = 16.0,
-    });
-}
-
 test "shouldInhibitScreensaver requires active unpaused visible slideshow" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();

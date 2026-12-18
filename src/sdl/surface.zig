@@ -919,7 +919,8 @@ inline fn transpose4x4U32(
 }
 
 test "Surface.isRowBlack and isColBlack - RGB24" {
-    const surf = Surface.create(20, 20, PixelFormat.rgb24) orelse return;
+    const surf = Surface.create(20, 20, PixelFormat.rgb24) orelse
+        return error.SurfaceFailed;
     defer surf.destroy();
 
     const pitch: usize = @intCast(surf.pitch());
@@ -969,7 +970,8 @@ test "Surface.isRowBlack and isColBlack - RGB24" {
 }
 
 test "Surface.isRowBlack and isColBlack - RGBA32 ignores alpha channel" {
-    const surf = Surface.create(16, 16, PixelFormat.rgba32) orelse return;
+    const surf = Surface.create(16, 16, PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     defer surf.destroy();
 
     const pitch: usize = @intCast(surf.pitch());
@@ -1004,7 +1006,8 @@ test "Surface.isRowBlack and isColBlack - RGBA32 ignores alpha channel" {
 }
 
 test "Surface.isRowBlack and isColBlack - XRGB8888 ignores unused padding byte" {
-    const surf = Surface.create(16, 16, PixelFormat.xrgb8888) orelse return;
+    const surf = Surface.create(16, 16, PixelFormat.xrgb8888) orelse
+        return error.SurfaceFailed;
     defer surf.destroy();
 
     const pitch: usize = @intCast(surf.pitch());
@@ -1017,7 +1020,8 @@ test "Surface.isRowBlack and isColBlack - XRGB8888 ignores unused padding byte" 
     }
 
     // Now clear only the color components (using SDL_MapRGB or bitwise mask)
-    const details = c.SDL_GetPixelFormatDetails(surf.ptr.format) orelse return;
+    const details = c.SDL_GetPixelFormatDetails(surf.ptr.format) orelse
+        return error.FormatDetailsFailed;
     const color_mask_u32 = details.*.Rmask | details.*.Gmask | details.*.Bmask;
     const color_mask_4: [4]u8 = std.mem.toBytes(color_mask_u32);
 
@@ -1048,7 +1052,8 @@ test "Surface.isRowBlack and isColBlack - XRGB8888 ignores unused padding byte" 
 
 test "Surface.encodePngAlloc and rotateOrthogonal roundtrip" {
     const allocator = std.testing.allocator;
-    const surf = Surface.create(4, 2, PixelFormat.rgba32) orelse return;
+    const surf = Surface.create(4, 2, PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     defer surf.destroy();
 
     const pitch: usize = @intCast(surf.pitch());
@@ -1081,7 +1086,8 @@ test "Surface.encodePngAlloc and rotateOrthogonal roundtrip" {
 }
 
 test "Surface.scaleUvRectRgba32 resamples UV rect and guards invalid inputs" {
-    const src = Surface.create(4, 4, PixelFormat.rgba32) orelse return;
+    const src = Surface.create(4, 4, PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     defer src.destroy();
 
     const pitch: usize = @intCast(src.pitch());
@@ -1427,7 +1433,8 @@ fn loadJpegTurbo(
 
 test "Surface.scaleRgba32Smooth box-averages RGB24 and 4x downscales" {
     // Create a 4x4 RGB24 checkerboard of 0 and 200
-    const surf = Surface.create(4, 4, PixelFormat.rgb24) orelse return;
+    const surf = Surface.create(4, 4, PixelFormat.rgb24) orelse
+        return error.SurfaceFailed;
     defer surf.destroy();
 
     const pitch: usize = @intCast(surf.pitch());

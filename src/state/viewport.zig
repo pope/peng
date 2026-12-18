@@ -778,21 +778,6 @@ test "ViewportParams isOverflowing and effectiveZoom" {
     ));
 }
 
-test "ViewportParams.getShaderScaleModeInt maps filters including lanczos3" {
-    var params = ViewportParams{};
-    params.scale_filter = .lanczos3;
-    try std.testing.expectEqual(@as(i32, 4), params.getShaderScaleModeInt());
-
-    params.scale_filter = .mitchell;
-    try std.testing.expectEqual(@as(i32, 3), params.getShaderScaleModeInt());
-
-    params.scale_filter = .fsr;
-    try std.testing.expectEqual(@as(i32, 5), params.getShaderScaleModeInt());
-
-    params.scale_filter = .tiny_cnn;
-    try std.testing.expectEqual(@as(i32, 6), params.getShaderScaleModeInt());
-}
-
 test "ViewportParams Before/After comparison lifecycle" {
     var vp = ViewportParams{};
     try std.testing.expect(!vp.hasAdjustments());

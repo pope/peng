@@ -232,19 +232,36 @@ test "AdaptiveQuality uses hysteresis and resets to full on image change" {
     aq.onImageChanged();
     try std.testing.expectEqual(Quality.full, aq.currentQuality(520));
 
-    // Mid-band (16 ms) preserves prefer_interactive until <= 14 ms.
-    aq.recordFullFrameMs(16.0);
+    // Drive EMA strictly inside the (14, 18] hysteresis band: 3 x 15 ms from
+    // 25 ms yields EMA = 17.74625 ms, preserving prefer_interactive.
+    for (0..3) |_| aq.recordFullFrameMs(15.0);
+    const ema_mid = switch (aq.budget) {
+        .calibrated => |c| c.ema_ms,
+        .uncalibrated => return error.TestExpectedCalibrated,
+    };
+    try std.testing.expect(ema_mid > 14.0 and ema_mid <= 18.0);
     aq.onViewportChanged(600);
     try std.testing.expectEqual(Quality.interactive, aq.currentQuality(610));
 
+    // Non-finite / negative samples are ignored while interactive (EMA intact).
+    aq.recordFullFrameMs(std.math.nan(f64));
+    aq.recordFullFrameMs(std.math.inf(f64));
+    aq.recordFullFrameMs(-5.0);
+    const ema_after_bad = switch (aq.budget) {
+        .calibrated => |c| c.ema_ms,
+        .uncalibrated => return error.TestExpectedCalibrated,
+    };
+    try std.testing.expectEqual(ema_mid, ema_after_bad);
+    try std.testing.expectEqual(Quality.interactive, aq.currentQuality(615));
+
     // Sustained fast frames drop EMA below exit_interactive_ms (14 ms).
     for (0..8) |_| aq.recordFullFrameMs(8.0);
+    const ema_fast = switch (aq.budget) {
+        .calibrated => |c| c.ema_ms,
+        .uncalibrated => return error.TestExpectedCalibrated,
+    };
+    try std.testing.expect(ema_fast <= 14.0);
     try std.testing.expectEqual(Quality.full, aq.currentQuality(620));
-
-    // Non-finite / negative samples are ignored.
-    aq.recordFullFrameMs(std.math.nan(f64));
-    aq.recordFullFrameMs(-5.0);
-    try std.testing.expectEqual(Quality.full, aq.currentQuality(630));
 }
 
 test "AdaptiveQuality.statsSnapshot reports all telemetry states" {

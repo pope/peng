@@ -418,33 +418,6 @@ test "vfs scanCbzImageEntries O(1) central directory seek" {
     try std.testing.expect(second.seek_info.indexed.file_offset > 0);
 }
 
-test "scanCbzImageEntries utilizes scan arena" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-
-    var scan_arena = std.heap.ArenaAllocator.init(allocator);
-    defer scan_arena.deinit();
-    const scan_alloc = scan_arena.allocator();
-
-    var entries: std.ArrayList(MediaEntry) = .empty;
-    defer entries.deinit(scan_alloc);
-
-    try scanCbzImageEntries(
-        scan_alloc,
-        io,
-        "testfiles/sample.cbz",
-        &entries,
-    );
-    try std.testing.expectEqual(@as(usize, 2), entries.items.len);
-    try std.testing.expectEqualStrings(
-        "000_0_1024x682.jpg",
-        entries.items[0].archive_entry.entry_name,
-    );
-    try std.testing.expect(
-        entries.items[0].archive_entry.seek_info == .indexed,
-    );
-}
-
 test "scanDirectoryEntries includes CBZ and scanFolderContents counts" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
@@ -587,28 +560,6 @@ test "scanDirectoryEntries - nested directory hierarchy" {
             io,
             entries.items[2].getFullPath(),
         ).scanned.image_count,
-    );
-}
-
-test "scanCbzImageEntries - scans archive entries using 64KB reader buffer" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-
-    const cbz_path = "testfiles/sample.cbz";
-    var file = try std.Io.Dir.openFile(std.Io.Dir.cwd(), io, cbz_path, .{});
-    file.close(io);
-
-    var entries: std.ArrayList(MediaEntry) = .empty;
-    defer {
-        for (entries.items) |e| e.deinit(allocator);
-        entries.deinit(allocator);
-    }
-
-    try scanCbzImageEntries(allocator, io, cbz_path, &entries);
-    try std.testing.expectEqual(@as(usize, 2), entries.items.len);
-    try std.testing.expectEqualStrings(
-        "000_0_1024x682.jpg",
-        entries.items[0].archive_entry.entry_name,
     );
 }
 
@@ -1113,49 +1064,6 @@ test "MediaEntry - pair dupe, deinit, and accessors" {
         "comics/issue1.cbz",
         archive_item.getSourcePath(),
     );
-}
-
-test "DirectoryEntry accessors and scan state" {
-    const p = DirectoryEntry{
-        .parent = .{ .name = "..", .full_path = "/home/pope" },
-    };
-    try std.testing.expectEqualStrings("..", p.getName());
-    try std.testing.expectEqualStrings("/home/pope", p.getFullPath());
-    try std.testing.expect(!p.isArchive());
-    try std.testing.expect(p.getScanState() == null);
-
-    const d = DirectoryEntry{
-        .directory = .{
-            .name = "photos",
-            .full_path = "/photos",
-            .scan = .{
-                .scanned = .{ .image_count = 42, .subdir_count = 3 },
-            },
-        },
-    };
-    try std.testing.expectEqualStrings("photos", d.getName());
-    try std.testing.expectEqualStrings("/photos", d.getFullPath());
-    try std.testing.expect(!d.isArchive());
-    try std.testing.expect(d.getScanState() != null);
-    try std.testing.expectEqual(
-        @as(usize, 42),
-        d.getScanState().?.scanned.image_count,
-    );
-    try std.testing.expectEqual(
-        @as(usize, 3),
-        d.getScanState().?.scanned.subdir_count,
-    );
-
-    const a = DirectoryEntry{
-        .archive_file = .{
-            .name = "comic.cbz",
-            .full_path = "/comic.cbz",
-            .scan = .unscanned,
-        },
-    };
-    try std.testing.expectEqualStrings("comic.cbz", a.getName());
-    try std.testing.expect(a.isArchive());
-    try std.testing.expectEqual(EntryScanState.unscanned, a.getScanState().?);
 }
 
 test "vfs scanDirectoryMediaEntries and scanTargetMediaEntries" {

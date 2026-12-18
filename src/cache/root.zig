@@ -1537,7 +1537,8 @@ test "hasUnreadyPrefetchSlots" {
     try std.testing.expect(cache.hasUnreadyPrefetchSlots(mock_nav, n5, true));
 
     // One slot is loaded_cpu: unready if has_gpu=true, ready if has_gpu=false
-    const surf = sdl.Surface.create(1, 1, sdl.PixelFormat.rgba32) orelse return;
+    const surf = sdl.Surface.create(1, 1, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     cache.setInFlight(cache.activeKey(mock_nav.getIdAt(2).?), .idle);
     try std.testing.expectEqual(@as(u16, 0), cache.job_alloc_mask);
     cache.setResidentAsset(cache.activeKey(mock_nav.getIdAt(2).?), .{
@@ -1631,14 +1632,14 @@ test "ImageCache - atomic generation advance and activeKey" {
 
 test "detectThumbnailDctPadding - matching aspect ratio returns false" {
     const surf = sdl.Surface.create(160, 120, sdl.PixelFormat.rgb24) orelse
-        return;
+        return error.SurfaceFailed;
     defer surf.destroy();
     try std.testing.expect(!detectThumbnailDctPadding(surf, 1600.0, 1200.0));
 }
 
 test "detectThumbnailDctPadding - invalid dimensions return false" {
     const surf = sdl.Surface.create(160, 120, sdl.PixelFormat.rgb24) orelse
-        return;
+        return error.SurfaceFailed;
     defer surf.destroy();
     try std.testing.expect(!detectThumbnailDctPadding(surf, 0.0, 1200.0));
     try std.testing.expect(!detectThumbnailDctPadding(surf, 1600.0, 0.0));
@@ -1646,7 +1647,7 @@ test "detectThumbnailDctPadding - invalid dimensions return false" {
 
 test "detectThumbnailDctPadding - detects 8px DCT block snapping" {
     const surf = sdl.Surface.create(160, 120, sdl.PixelFormat.rgb24) orelse
-        return;
+        return error.SurfaceFailed;
     defer surf.destroy();
 
     // Fill rows 0..7 and 112..119 with black (0), rows 8..111 with bright (200)
@@ -1667,7 +1668,7 @@ test "detectThumbnailDctPadding - detects 8px DCT block snapping" {
 
 test "detectThumbnailDctPadding - false when row 7 has active image pixels" {
     const surf = sdl.Surface.create(160, 120, sdl.PixelFormat.rgb24) orelse
-        return;
+        return error.SurfaceFailed;
     defer surf.destroy();
 
     // Active image begins at row 7 (e.g. theoretical 6.67px pad in Sony ARW)
@@ -1686,7 +1687,7 @@ test "detectThumbnailDctPadding - false when row 7 has active image pixels" {
 
 test "detectThumbnailDctPadding - solid black background returns false" {
     const surf = sdl.Surface.create(160, 120, sdl.PixelFormat.rgb24) orelse
-        return;
+        return error.SurfaceFailed;
     defer surf.destroy();
 
     // Entire surface is pure black (e.g. astrophotography / black backdrop)
@@ -1941,7 +1942,8 @@ test "CacheResident - deinit cleans up both thumbnail and primary textures" {
     try std.testing.expectEqual(ResidentAsset.none, resident.asset);
 
     // 2. Populated loaded_cpu asset destroys underlying surface on deinit
-    const surf = sdl.Surface.create(1, 1, sdl.PixelFormat.rgba32) orelse return;
+    const surf = sdl.Surface.create(1, 1, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     var cpu_resident = CacheResident{
         .thumbnail = .none,
         .asset = .{
@@ -1990,7 +1992,7 @@ test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
 
     // Staged .promoting_gpu marks cache as having pending GPU uploads
     const upload_surf = sdl.Surface.create(8, 8, sdl.PixelFormat.rgba32) orelse
-        return;
+        return error.SurfaceFailed;
     cache.setResidentAsset(key0, .{
         .promoting_gpu = .{
             .active = active_gpu,
@@ -2011,7 +2013,7 @@ test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
     // Staged .staged_cpu thumbnail also marks cache as having pending uploads
     cache.setResidentAsset(key0, .{ .loaded_gpu = active_gpu }, null);
     const thumb_surf = sdl.Surface.create(4, 4, sdl.PixelFormat.rgba32) orelse
-        return;
+        return error.SurfaceFailed;
     cache.get(key0).?.resident.thumbnail = .{
         .staged_cpu = .{
             .surface = thumb_surf,
@@ -2023,7 +2025,7 @@ test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
 
     // Re-staging .promoting_gpu and clearing cache destroys staged surfaces
     const promo_surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-        return;
+        return error.SurfaceFailed;
     cache.setResidentAsset(key0, .{
         .promoting_gpu = .{
             .active = active_gpu,
@@ -2042,7 +2044,7 @@ test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
 
     // Failed slot with stranded staged_cpu must not report pending/unready
     const fail_thumb = sdl.Surface.create(4, 4, sdl.PixelFormat.rgba32) orelse
-        return;
+        return error.SurfaceFailed;
     _ = try cache.appendSlot(allocator, id0, .{
         .resident = .{
             .asset = .failed,

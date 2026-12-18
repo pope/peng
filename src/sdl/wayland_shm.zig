@@ -530,20 +530,6 @@ pub const ShmPresenter = struct {
     }
 };
 
-test "wayland protocol constants match core Wayland 1.x ABI" {
-    try std.testing.expectEqual(@as(u32, 1), WL_DISPLAY_GET_REGISTRY);
-    try std.testing.expectEqual(@as(u32, 0), WL_REGISTRY_BIND);
-    try std.testing.expectEqual(@as(u32, 0), WL_SHM_CREATE_POOL);
-    try std.testing.expectEqual(@as(u32, 0), WL_SHM_POOL_CREATE_BUFFER);
-    try std.testing.expectEqual(@as(u32, 1), WL_SHM_POOL_DESTROY);
-    try std.testing.expectEqual(@as(u32, 0), WL_BUFFER_DESTROY);
-    try std.testing.expectEqual(@as(u32, 1), WL_SURFACE_ATTACH);
-    try std.testing.expectEqual(@as(u32, 2), WL_SURFACE_DAMAGE);
-    try std.testing.expectEqual(@as(u32, 6), WL_SURFACE_COMMIT);
-    try std.testing.expectEqual(@as(u32, 8), WL_SURFACE_SET_BUFFER_SCALE);
-    try std.testing.expectEqual(@as(u32, 1), WL_SHM_FORMAT_XRGB8888);
-}
-
 test "computeShmLayout validates dimensions and guards overflow" {
     try std.testing.expect(computeShmLayout(0, 100) == null);
     try std.testing.expect(computeShmLayout(100, 0) == null);

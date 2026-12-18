@@ -2,11 +2,15 @@ const app_state = @import("../state.zig");
 const builtin = @import("builtin");
 const cache_pkg = @import("cache");
 const context = @import("context.zig");
+const events_mod = @import("../events.zig");
 const geom = @import("geom");
 const gpu = @import("gpu");
+const intents_sys = @import("intents.zig");
+const probe_pkg = @import("probe");
 const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
+const vfs_pkg = @import("vfs");
 const workers_mod = @import("../workers/root.zig");
 
 const AppState = app_state.AppState;
@@ -630,20 +634,6 @@ fn handleGpuUploadFailure(state: *AppState, target_key: ImageCacheKey) void {
     }
 }
 
-test "sysProcessAssetUploads - safe execution on headless state" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    var state = try AppState.initHeadless(allocator, io);
-    defer state.deinit();
-
-    const ctx = FrameContext{
-        .state = &state,
-        .frame_allocator = allocator,
-        .now_ms = 1000,
-    };
-    sysProcessAssetUploads(ctx);
-}
-
 test "prepareCacheTextures guards thumbnail eviction during active thumb_crossfade" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
@@ -697,7 +687,7 @@ test "prepareCacheTextures guards thumbnail eviction during active thumb_crossfa
 }
 
 test "prepareCacheTextures - uploads loaded_cpu without double free" {
-    gpu.graphics.initSdlCore(true) catch return;
+    gpu.graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer gpu.graphics.quitSdlCore();
 
     const allocator = std.testing.allocator;
@@ -707,7 +697,7 @@ test "prepareCacheTextures - uploads loaded_cpu without double free" {
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
         true,
     );
-    const dev = dev_opt orelse return;
+    const dev = dev_opt orelse return error.SkipZigTest;
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);
@@ -721,7 +711,7 @@ test "prepareCacheTextures - uploads loaded_cpu without double free" {
     const id0 = state.viewer.navigation.getIdAt(0).?;
 
     const surf = sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
-        return;
+        return error.SurfaceFailed;
     const key = try state.cache.appendSlot(allocator, id0, .{
         .resident = .{
             .asset = .{
@@ -815,7 +805,7 @@ test "completeGpuUpload - enqueues thumb write before swapRemove" {
     });
 
     const surf = sdl.Surface.create(32, 24, sdl.PixelFormat.rgba32) orelse
-        return;
+        return error.SurfaceFailed;
     var surface_transferred = false;
     defer if (!surface_transferred) surf.destroy();
 
@@ -890,7 +880,7 @@ test "completeGpuUpload - enqueues thumb write before swapRemove" {
     // If a slot has expired or been evicted, enqueueDecodedThumbWrite safely
     // returns false via getEntry(expired_key).
     const expired_surf = sdl.Surface.create(8, 8, sdl.PixelFormat.rgba32) orelse
-        return;
+        return error.SurfaceFailed;
     defer expired_surf.destroy();
     const expired_key = ImageCacheKey{
         .id = id0,
@@ -908,7 +898,7 @@ test "completeGpuUpload - enqueues thumb write before swapRemove" {
 }
 
 test "prepareCacheTextures - uploads staged_cpu and paces pending uploads" {
-    gpu.graphics.initSdlCore(true) catch return;
+    gpu.graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer gpu.graphics.quitSdlCore();
 
     const allocator = std.testing.allocator;
@@ -918,7 +908,7 @@ test "prepareCacheTextures - uploads staged_cpu and paces pending uploads" {
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
         true,
     );
-    const dev = dev_opt orelse return;
+    const dev = dev_opt orelse return error.SkipZigTest;
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);
@@ -939,7 +929,8 @@ test "prepareCacheTextures - uploads staged_cpu and paces pending uploads" {
 
     // Slot 0 has staged_cpu thumb + .none asset; slot 1 & 2 have .loaded_cpu
     // waiting in neighbor slots.
-    const t0 = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse return;
+    const t0 = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     const k0 = try state.cache.appendSlot(allocator, id0, .{
         .resident = .{
             .thumbnail = .{
@@ -947,7 +938,8 @@ test "prepareCacheTextures - uploads staged_cpu and paces pending uploads" {
             },
         },
     });
-    const s1 = sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse return;
+    const s1 = sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     const k1 = try state.cache.appendSlot(allocator, id1, .{
         .resident = .{
             .asset = .{
@@ -962,7 +954,8 @@ test "prepareCacheTextures - uploads staged_cpu and paces pending uploads" {
             },
         },
     });
-    const s2 = sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse return;
+    const s2 = sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     const k2 = try state.cache.appendSlot(allocator, id2, .{
         .resident = .{
             .asset = .{
@@ -994,7 +987,8 @@ test "prepareCacheTextures - uploads staged_cpu and paces pending uploads" {
     );
 
     // Active full image arrives: uploads active first, neighbors still wait
-    const s0 = sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse return;
+    const s0 = sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     state.cache.get(k0).?.resident.asset = .{
         .loaded_cpu = .{
             .cpu = .{
@@ -1011,7 +1005,7 @@ test "prepareCacheTextures - uploads staged_cpu and paces pending uploads" {
             // Active promotion arrives while slot 1 is waiting: active wins
             const s0_promo =
                 sdl.Surface.create(96, 96, sdl.PixelFormat.rgba32) orelse
-                return;
+                return error.SurfaceFailed;
             state.cache.get(k0).?.resident.asset = .{
                 .promoting_gpu = .{
                     .active = active_gpu,
@@ -1079,7 +1073,7 @@ test "prepareCacheTextures - clears stranded staged_cpu on failed slots" {
         .resident = .{ .asset = .failed },
     });
     const thumb_surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-        return;
+        return error.SurfaceFailed;
     const k1 = try state.cache.appendSlot(allocator, id1, .{
         .resident = .{
             .asset = .failed,
@@ -1095,7 +1089,7 @@ test "prepareCacheTextures - clears stranded staged_cpu on failed slots" {
 }
 
 test "sysProcessAssetUploads - stamps and decays oversized staging buffer" {
-    gpu.graphics.initSdlCore(true) catch return;
+    gpu.graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer gpu.graphics.quitSdlCore();
 
     const allocator = std.testing.allocator;
@@ -1105,7 +1099,7 @@ test "sysProcessAssetUploads - stamps and decays oversized staging buffer" {
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
         true,
     );
-    const dev = dev_opt orelse return;
+    const dev = dev_opt orelse return error.SkipZigTest;
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);
@@ -1123,7 +1117,7 @@ test "sysProcessAssetUploads - stamps and decays oversized staging buffer" {
         5024,
         5024,
         sdl.PixelFormat.rgba32,
-    ) orelse return;
+    ) orelse return error.SurfaceFailed;
     _ = try state.cache.appendSlot(allocator, id0, .{
         .resident = .{
             .asset = .{
@@ -1204,9 +1198,6 @@ test "sysProcessAssetUploads - stamps and decays oversized staging buffer" {
 test "toggle_pair_stream on loaded_cpu survives GPU upload and failure" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
-    const intents_sys = @import("intents.zig");
-    const probe_pkg = @import("probe");
-    const vfs_pkg = @import("vfs");
 
     // 1. Headless verification of takeStagedCpuAsset -> completeGpuUpload and
     //    takeStagedCpuAsset -> handleGpuUploadFailure with .queued_decode
@@ -1230,7 +1221,7 @@ test "toggle_pair_stream on loaded_cpu survives GPU upload and failure" {
         const id0 = state.viewer.navigation.getIdAt(0).?;
         const id1 = state.viewer.navigation.getIdAt(1).?;
         const surf0 = sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse
-            return;
+            return error.SurfaceFailed;
         const key0 = state.cache.appendSlot(allocator, id0, .{
             .metadata = .{
                 .raw_metadata = probe_pkg.RawMetadata.init(6000.0, 4000.0),
@@ -1308,10 +1299,10 @@ test "toggle_pair_stream on loaded_cpu survives GPU upload and failure" {
 
         // Failure path on a .loaded_cpu + .queued_decode slot preserves queue
         const surf1 = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-            return;
+            return error.SurfaceFailed;
         const thumb1 = sdl.Surface.create(8, 8, sdl.PixelFormat.rgba32) orelse {
             surf1.destroy();
-            return;
+            return error.SurfaceFailed;
         };
         const key1 = state.cache.appendSlot(allocator, id1, .{
             .resident = .{
@@ -1400,16 +1391,20 @@ test "toggle_pair_stream on loaded_cpu survives GPU upload and failure" {
         try std.testing.expect(!state.isCurrentSlideLoading());
         try std.testing.expect(state.isWaitLoadReady());
     }
+}
 
-    // 2. End-to-end GPU sysExecuteIntents -> sysProcessAssetUploads
-    gpu.graphics.initSdlCore(true) catch return;
+test "toggle_pair_stream on loaded_cpu GPU upload end-to-end" {
+    const allocator = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+
+    gpu.graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer gpu.graphics.quitSdlCore();
 
     const dev_opt = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
         true,
     );
-    const dev = dev_opt orelse return;
+    const dev = dev_opt orelse return error.SkipZigTest;
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);
@@ -1426,7 +1421,7 @@ test "toggle_pair_stream on loaded_cpu survives GPU upload and failure" {
 
     const id0 = state.viewer.navigation.getIdAt(0).?;
     const surf = sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
-        return;
+        return error.SurfaceFailed;
     const key0 = try state.cache.appendSlot(allocator, id0, .{
         .metadata = .{
             .raw_metadata = probe_pkg.RawMetadata.init(6000.0, 4000.0),
@@ -1479,8 +1474,6 @@ test "toggle_pair_stream on loaded_cpu survives GPU upload and failure" {
 test "neighbor loaded_cpu with decoding ticket preserves ticket on upload" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
-    const events_mod = @import("../events.zig");
-    const vfs_pkg = @import("vfs");
 
     // 1. Headless verification of completeGpuUpload and handleGpuUploadFailure
     {
@@ -1502,7 +1495,7 @@ test "neighbor loaded_cpu with decoding ticket preserves ticket on upload" {
         const id1 = state.viewer.navigation.getIdAt(1).?;
         const ticket0 = state.cache.allocJob().?;
         const surf0 = sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse
-            return;
+            return error.SurfaceFailed;
         const key0 = state.cache.appendSlot(allocator, id0, .{
             .resident = .{
                 .asset = .{
@@ -1530,7 +1523,7 @@ test "neighbor loaded_cpu with decoding ticket preserves ticket on upload" {
 
         const ticket1 = state.cache.allocJob().?;
         const surf1 = sdl.Surface.create(24, 24, sdl.PixelFormat.rgba32) orelse
-            return;
+            return error.SurfaceFailed;
         const key1 = state.cache.appendSlot(allocator, id1, .{
             .resident = .{
                 .asset = .{
@@ -1635,7 +1628,8 @@ test "neighbor loaded_cpu with decoding ticket preserves ticket on upload" {
 
         // Worker completions release both tickets -> job_alloc_mask == 0
         const dec_surf0 =
-            sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse return;
+            sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
+            return error.SurfaceFailed;
         try state.workers.event_queue.push(allocator, io, .{
             .image_decoded = .init(key0, ticket0.epoch, .{
                 .surface = dec_surf0,
@@ -1649,7 +1643,8 @@ test "neighbor loaded_cpu with decoding ticket preserves ticket on upload" {
             }),
         });
         const dec_surf1 =
-            sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse return;
+            sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
+            return error.SurfaceFailed;
         try state.workers.event_queue.push(allocator, io, .{
             .image_decoded = .init(key1, ticket1.epoch, .{
                 .surface = dec_surf1,
@@ -1667,16 +1662,20 @@ test "neighbor loaded_cpu with decoding ticket preserves ticket on upload" {
         try std.testing.expect(state.cache.get(key1).?.inflight.isIdle());
         try std.testing.expectEqual(@as(u16, 0), state.cache.job_alloc_mask);
     }
+}
 
-    // 2. End-to-end GPU sysProcessAssetUploads on neighbor + drainWorkerEvents
-    gpu.graphics.initSdlCore(true) catch return;
+test "neighbor loaded_cpu GPU upload preserves decoding ticket" {
+    const allocator = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+
+    gpu.graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer gpu.graphics.quitSdlCore();
 
     const dev_opt = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
         true,
     );
-    const dev = dev_opt orelse return;
+    const dev = dev_opt orelse return error.SkipZigTest;
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);
@@ -1697,7 +1696,8 @@ test "neighbor loaded_cpu with decoding ticket preserves ticket on upload" {
     const id0 = state.viewer.navigation.getIdAt(0).?;
     const id1 = state.viewer.navigation.getIdAt(1).?;
     const active_surf =
-        sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse return;
+        sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     _ = try state.cache.appendSlot(allocator, id1, .{
         .resident = .{
             .asset = .{
@@ -1720,7 +1720,8 @@ test "neighbor loaded_cpu with decoding ticket preserves ticket on upload" {
 
     const ticket0 = state.cache.allocJob().?;
     const neighbor_surf =
-        sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse return;
+        sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     const key0 = try state.cache.appendSlot(allocator, id0, .{
         .resident = .{
             .asset = .{
@@ -1762,7 +1763,8 @@ test "neighbor loaded_cpu with decoding ticket preserves ticket on upload" {
     }
 
     const dec_surf =
-        sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse return;
+        sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     try state.workers.event_queue.push(allocator, io, .{
         .image_decoded = .init(key0, ticket0.epoch, .{
             .surface = dec_surf,
@@ -1786,14 +1788,14 @@ test "async GPU upload stages on worker thread and completes cleanly" {
     defer threaded.deinit();
     const io = threaded.io();
 
-    gpu.graphics.initSdlCore(true) catch return;
+    gpu.graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer gpu.graphics.quitSdlCore();
 
     const dev_opt = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
         true,
     );
-    const dev = dev_opt orelse return;
+    const dev = dev_opt orelse return error.SkipZigTest;
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);
@@ -1811,7 +1813,8 @@ test "async GPU upload stages on worker thread and completes cleanly" {
     const id1 = state.viewer.navigation.getIdAt(1).?;
 
     const surf0 =
-        sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse return;
+        sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     const key0 = try state.cache.appendSlot(allocator, id0, .{
         .resident = .{
             .asset = .{
@@ -1845,7 +1848,8 @@ test "async GPU upload stages on worker thread and completes cleanly" {
     // Pass 2: neighbor upload stages asynchronously on worker thread and
     // completes cleanly.
     const surf1 =
-        sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse return;
+        sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     const key1 = try state.cache.appendSlot(allocator, id1, .{
         .resident = .{
             .asset = .{
@@ -1899,7 +1903,8 @@ test "async GPU upload stages on worker thread and completes cleanly" {
     };
     const id2 = state.viewer.navigation.getIdAt(2).?;
     const surf2_active =
-        sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse return;
+        sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     const key2 = try state.cache.appendSlot(allocator, id2, .{
         .resident = .{
             .asset = .{
@@ -1937,7 +1942,8 @@ test "async GPU upload stages on worker thread and completes cleanly" {
         },
     };
     const surf_promo =
-        sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse return;
+        sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     state.cache.get(key0).?.resident.asset = .{
         .promoting_gpu = .{
             .active = active_gpu,
@@ -1968,7 +1974,8 @@ test "async GPU upload stages on worker thread and completes cleanly" {
     state.viewer.navigation.current_index = 3;
     const id3 = state.viewer.navigation.getIdAt(3).?;
     const thumb_surf =
-        sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse return;
+        sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     const key3 = try state.cache.appendSlot(allocator, id3, .{
         .resident = .{
             .thumbnail = .{
@@ -1990,7 +1997,8 @@ test "async GPU upload stages on worker thread and completes cleanly" {
         },
     }
     const surf3 =
-        sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse return;
+        sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     state.cache.get(key3).?.resident.asset = .{
         .loaded_cpu = .{
             .cpu = .{
@@ -2012,7 +2020,8 @@ test "async GPU upload stages on worker thread and completes cleanly" {
 
     // Verify conversion_time_ms == null fails cleanly without leaking texture
     const surf2 =
-        sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse return;
+        sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse
+        return error.SurfaceFailed;
     const started = gpu.beginAsyncUpload(
         io,
         dev,

@@ -817,18 +817,37 @@ test "probeRawFileHeader - Fuji RAF and TIFF RAW file streaming" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    // 1. Fuji RAF file
-    var raf_buf: [256]u8 = @splat(0);
+    // 1. Fuji RAF file with metadata (off=128) and preview JPEG (off=192)
+    // placed strictly past `header_slice = raf_buf[0..100]` to force disk I/O.
+    var raf_buf: [320]u8 = @splat(0);
     @memcpy(raf_buf[0..8], "FUJIFILM");
-    std.mem.writeInt(u32, raf_buf[84..88], 128, .big);
-    std.mem.writeInt(u32, raf_buf[88..92], 64, .big);
-    std.mem.writeInt(u32, raf_buf[92..96], 64, .big);
-    std.mem.writeInt(u32, raf_buf[96..100], 24, .big);
-    std.mem.writeInt(u32, raf_buf[64..68], 1, .big);
-    std.mem.writeInt(u16, raf_buf[68..70], 0x0111, .big);
-    std.mem.writeInt(u16, raf_buf[70..72], 4, .big);
-    std.mem.writeInt(u16, raf_buf[72..74], 4000, .big);
-    std.mem.writeInt(u16, raf_buf[74..76], 6000, .big);
+    std.mem.writeInt(u32, raf_buf[84..88], 192, .big); // preview JPEG offset
+    std.mem.writeInt(u32, raf_buf[88..92], 96, .big); // preview JPEG length
+    std.mem.writeInt(u32, raf_buf[92..96], 128, .big); // metadata offset (>100)
+    std.mem.writeInt(u32, raf_buf[96..100], 24, .big); // metadata length
+    // Metadata block at offset 128 (outside header_slice)
+    std.mem.writeInt(u32, raf_buf[128..132], 1, .big);
+    std.mem.writeInt(u16, raf_buf[132..134], 0x0111, .big);
+    std.mem.writeInt(u16, raf_buf[134..136], 4, .big);
+    std.mem.writeInt(u16, raf_buf[136..138], 4000, .big);
+    std.mem.writeInt(u16, raf_buf[138..140], 6000, .big);
+    // Minimal JPEG with APP1 EXIF Orientation=6 (.rotate_90) at offset 192
+    const p = raf_buf[192..];
+    p[0] = 0xFF;
+    p[1] = 0xD8; // SOI
+    p[2] = 0xFF;
+    p[3] = 0xE1; // APP1
+    std.mem.writeInt(u16, p[4..6], 34, .big);
+    @memcpy(p[6..12], "Exif\x00\x00");
+    p[12] = 'I';
+    p[13] = 'I';
+    std.mem.writeInt(u16, p[14..16], 0x002A, .little);
+    std.mem.writeInt(u32, p[16..20], 8, .little);
+    std.mem.writeInt(u16, p[20..22], 1, .little);
+    std.mem.writeInt(u16, p[22..24], 0x0112, .little);
+    std.mem.writeInt(u16, p[24..26], 3, .little);
+    std.mem.writeInt(u32, p[26..30], 1, .little);
+    std.mem.writeInt(u16, p[30..32], 6, .little);
 
     var raf_file = try tmp.dir.createFile(
         io,
@@ -847,40 +866,44 @@ test "probeRawFileHeader - Fuji RAF and TIFF RAW file streaming" {
         "image/x-fuji-raf",
     );
     try std.testing.expect(raf_res.preview != null);
-    try std.testing.expectEqual(@as(u64, 128), raf_res.preview.?.file_offset);
-    try std.testing.expectEqual(@as(u32, 64), raf_res.preview.?.length);
+    try std.testing.expectEqual(@as(u64, 192), raf_res.preview.?.file_offset);
+    try std.testing.expectEqual(@as(u32, 96), raf_res.preview.?.length);
     try std.testing.expectEqual(@as(f32, 6000.0), raf_res.sensor_dims.?.w);
     try std.testing.expectEqual(@as(f32, 4000.0), raf_res.sensor_dims.?.h);
+    try std.testing.expectEqual(Orientation.rotate_90, raf_res.orientation);
 
-    // 2. TIFF RAW file
-    var tiff_buf: [128]u8 = @splat(0);
+    // 2. TIFF RAW file with IFD0 at offset 128 strictly past `header_slice`
+    // (`tiff_buf[0..64]`), forcing disk streaming in `readTiffSource`.
+    var tiff_buf: [256]u8 = @splat(0);
     tiff_buf[0] = 'I';
     tiff_buf[1] = 'I';
     std.mem.writeInt(u16, tiff_buf[2..4], 0x002A, .little);
-    std.mem.writeInt(u32, tiff_buf[4..8], 8, .little);
-    std.mem.writeInt(u16, tiff_buf[8..10], 3, .little);
-    std.mem.writeInt(u16, tiff_buf[10..12], 0x0100, .little);
-    std.mem.writeInt(u16, tiff_buf[12..14], 4, .little);
-    std.mem.writeInt(u32, tiff_buf[14..18], 1, .little);
-    std.mem.writeInt(u32, tiff_buf[18..22], 7952, .little);
-    std.mem.writeInt(u16, tiff_buf[22..24], 0x0101, .little);
-    std.mem.writeInt(u16, tiff_buf[24..26], 4, .little);
-    std.mem.writeInt(u32, tiff_buf[26..30], 1, .little);
-    std.mem.writeInt(u32, tiff_buf[30..34], 5304, .little);
-    std.mem.writeInt(u16, tiff_buf[34..36], 0x0112, .little);
-    std.mem.writeInt(u16, tiff_buf[36..38], 3, .little);
-    std.mem.writeInt(u32, tiff_buf[38..42], 1, .little);
-    std.mem.writeInt(u16, tiff_buf[42..44], 6, .little);
-    std.mem.writeInt(u32, tiff_buf[46..50], 50, .little);
-    std.mem.writeInt(u16, tiff_buf[50..52], 2, .little);
-    std.mem.writeInt(u16, tiff_buf[52..54], 0x0201, .little);
-    std.mem.writeInt(u16, tiff_buf[54..56], 4, .little);
-    std.mem.writeInt(u32, tiff_buf[56..60], 1, .little);
-    std.mem.writeInt(u32, tiff_buf[60..64], 1000, .little);
-    std.mem.writeInt(u16, tiff_buf[64..66], 0x0202, .little);
-    std.mem.writeInt(u16, tiff_buf[66..68], 4, .little);
-    std.mem.writeInt(u32, tiff_buf[68..72], 1, .little);
-    std.mem.writeInt(u32, tiff_buf[72..76], 120000, .little);
+    std.mem.writeInt(u32, tiff_buf[4..8], 128, .little);
+    const ifd0 = tiff_buf[128..];
+    std.mem.writeInt(u16, ifd0[0..2], 3, .little);
+    std.mem.writeInt(u16, ifd0[2..4], 0x0100, .little);
+    std.mem.writeInt(u16, ifd0[4..6], 4, .little);
+    std.mem.writeInt(u32, ifd0[6..10], 1, .little);
+    std.mem.writeInt(u32, ifd0[10..14], 7952, .little);
+    std.mem.writeInt(u16, ifd0[14..16], 0x0101, .little);
+    std.mem.writeInt(u16, ifd0[16..18], 4, .little);
+    std.mem.writeInt(u32, ifd0[18..22], 1, .little);
+    std.mem.writeInt(u32, ifd0[22..26], 5304, .little);
+    std.mem.writeInt(u16, ifd0[26..28], 0x0112, .little);
+    std.mem.writeInt(u16, ifd0[28..30], 3, .little);
+    std.mem.writeInt(u32, ifd0[30..34], 1, .little);
+    std.mem.writeInt(u16, ifd0[34..36], 6, .little);
+    std.mem.writeInt(u32, ifd0[38..42], 176, .little);
+    const ifd1 = tiff_buf[176..];
+    std.mem.writeInt(u16, ifd1[0..2], 2, .little);
+    std.mem.writeInt(u16, ifd1[2..4], 0x0201, .little);
+    std.mem.writeInt(u16, ifd1[4..6], 4, .little);
+    std.mem.writeInt(u32, ifd1[6..10], 1, .little);
+    std.mem.writeInt(u32, ifd1[10..14], 1000, .little);
+    std.mem.writeInt(u16, ifd1[14..16], 0x0202, .little);
+    std.mem.writeInt(u16, ifd1[16..18], 4, .little);
+    std.mem.writeInt(u32, ifd1[18..22], 1, .little);
+    std.mem.writeInt(u32, ifd1[22..26], 120000, .little);
 
     var tiff_file = try tmp.dir.createFile(
         io,
@@ -895,7 +918,7 @@ test "probeRawFileHeader - Fuji RAF and TIFF RAW file streaming" {
         io,
         &tiff_file,
         tiff_buf.len,
-        &tiff_buf,
+        tiff_buf[0..64],
         "image/x-sony-arw",
     );
     try std.testing.expect(tiff_res.preview != null);
