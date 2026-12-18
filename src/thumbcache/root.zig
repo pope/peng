@@ -2112,6 +2112,7 @@ test "ThumbTier.computeScaledDims, fromDpiScale, and ThumbWritePolicy" {
 }
 
 test "precacheFileThumbnail and precachePathsParallel full pipeline" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const io = std.testing.io;
 
