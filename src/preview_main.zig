@@ -56,8 +56,12 @@ pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
 
-    var parsed = app_config.cli.parsePreviewArgs(init, gpa) catch {
-        std.process.exit(1);
+    var parsed = app_config.cli.parsePreviewArgs(
+        init,
+        gpa,
+    ) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => std.process.exit(1),
     };
     defer parsed.deinit(gpa);
 

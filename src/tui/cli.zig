@@ -4,6 +4,7 @@
 //! infobar placement, scaling/filter presets, slideshow interval, RAW+JPEG
 //! stacking toggle, and optional debug log file redirection.
 
+const builtin = @import("builtin");
 const canvas = @import("canvas.zig");
 const intents = @import("intents");
 const state = @import("state");
@@ -12,12 +13,17 @@ const termgfx = @import("termgfx");
 const thumbcache = @import("thumbcache");
 
 const CompressionMode = termgfx.CompressionMode;
+const FlagToken = intents.FlagToken;
 const InfobarPosition = canvas.InfobarPosition;
 const ProtocolMode = termgfx.ProtocolMode;
 const SlideshowMode = state.SlideshowMode;
 const TextureScaleMode = intents.TextureScaleMode;
 const ThumbCacheMode = thumbcache.ThumbCacheMode;
 const ZoomPreset = intents.ZoomPreset;
+const filter_modes_string = intents.filter_modes_string;
+const protocol_modes_string = termgfx.protocol_modes_string;
+const scale_modes_string = intents.scale_modes_string;
+const thumb_cache_modes_string = thumbcache.thumb_cache_modes_string;
 
 /// Parsed command-line options for `peng-tui`.
 pub const TuiCliArgs = struct {
@@ -50,6 +56,31 @@ pub fn parseInfobarPosition(str: []const u8) ?InfobarPosition {
     return null;
 }
 
+fn rejectInlineValue(tok: FlagToken) !void {
+    if (tok.inline_value != null) {
+        if (!builtin.is_test) {
+            std.log.err("Flag {s} does not take a value.", .{tok.name});
+        }
+        return error.UnexpectedFlagValue;
+    }
+}
+
+fn nextSliceValue(
+    tok: FlagToken,
+    args: []const []const u8,
+    i: *usize,
+) ![]const u8 {
+    if (tok.inline_value) |v| return v;
+    if (i.* + 1 >= args.len) {
+        if (!builtin.is_test) {
+            std.log.err("Missing value for {s} flag.", .{tok.name});
+        }
+        return error.MissingArgument;
+    }
+    i.* += 1;
+    return args[i.*];
+}
+
 /// Parses a slice of CLI arguments (excluding `argv[0]`) into `TuiCliArgs`.
 /// Owned strings (`path`, `log_file`) are duplicated with `allocator`.
 pub fn parseArgs(
@@ -71,70 +102,145 @@ pub fn parseArgs(
         }
         if (std.mem.eql(u8, arg, "--")) {
             positional_only = true;
-        } else if (std.mem.eql(u8, arg, "-h") or
-            std.mem.eql(u8, arg, "--help"))
-        {
+            continue;
+        }
+        const tok = FlagToken.split(arg);
+        if (tok.is("-h") or tok.is("--help")) {
+            try rejectInlineValue(tok);
             result.help = true;
             return result;
-        } else if (std.mem.eql(u8, arg, "--protocol")) {
-            i += 1;
-            if (i >= args.len) return error.MissingArgument;
-            result.protocol = ProtocolMode.parse(args[i]) orelse
+        } else if (tok.is("--protocol")) {
+            const val = try nextSliceValue(tok, args, &i);
+            result.protocol = ProtocolMode.parse(val) orelse {
+                if (!builtin.is_test) {
+                    std.log.err(
+                        "Unknown protocol: {s}. Valid: {s}.",
+                        .{ val, protocol_modes_string },
+                    );
+                }
                 return error.InvalidProtocol;
-        } else if (std.mem.eql(u8, arg, "--compress")) {
-            i += 1;
-            if (i >= args.len) return error.MissingArgument;
-            result.compress = CompressionMode.parse(args[i]) orelse
+            };
+        } else if (tok.is("--compress")) {
+            const val = try nextSliceValue(tok, args, &i);
+            result.compress = CompressionMode.parse(val) orelse {
+                if (!builtin.is_test) {
+                    std.log.err(
+                        "Unknown compress mode: {s}. " ++
+                            "Valid: auto, always, never.",
+                        .{val},
+                    );
+                }
                 return error.InvalidCompressMode;
-        } else if (std.mem.eql(u8, arg, "--infobar")) {
-            i += 1;
-            if (i >= args.len) return error.MissingArgument;
-            result.infobar = parseInfobarPosition(args[i]) orelse
+            };
+        } else if (tok.is("--infobar")) {
+            const val = try nextSliceValue(tok, args, &i);
+            result.infobar = parseInfobarPosition(val) orelse {
+                if (!builtin.is_test) {
+                    std.log.err(
+                        "Unknown infobar position: {s}. " ++
+                            "Valid: bottom, top, none.",
+                        .{val},
+                    );
+                }
                 return error.InvalidInfobar;
-        } else if (std.mem.eql(u8, arg, "-s") or
-            std.mem.eql(u8, arg, "--scale"))
-        {
-            i += 1;
-            if (i >= args.len) return error.MissingArgument;
-            result.default_scale = ZoomPreset.parse(args[i]) orelse
+            };
+        } else if (tok.is("-s") or tok.is("--scale")) {
+            const val = try nextSliceValue(tok, args, &i);
+            result.default_scale = ZoomPreset.parse(val) orelse {
+                if (!builtin.is_test) {
+                    std.log.err(
+                        "Unknown scale mode: {s}. Valid: {s}.",
+                        .{ val, scale_modes_string },
+                    );
+                }
                 return error.InvalidScale;
-        } else if (std.mem.eql(u8, arg, "--filter")) {
-            i += 1;
-            if (i >= args.len) return error.MissingArgument;
+            };
+        } else if (tok.is("--filter")) {
+            const val = try nextSliceValue(tok, args, &i);
             result.scale_filter = std.meta.stringToEnum(
                 TextureScaleMode,
-                args[i],
-            ) orelse return error.InvalidFilter;
-        } else if (std.mem.eql(u8, arg, "--slideshow")) {
-            i += 1;
-            if (i >= args.len) return error.MissingArgument;
-            const secs = std.fmt.parseFloat(f32, args[i]) catch
+                val,
+            ) orelse {
+                if (!builtin.is_test) {
+                    std.log.err(
+                        "Unknown filter mode: {s}. Valid: {s}.",
+                        .{ val, filter_modes_string },
+                    );
+                }
+                return error.InvalidFilter;
+            };
+        } else if (tok.is("--slideshow")) {
+            const val = try nextSliceValue(tok, args, &i);
+            const secs = std.fmt.parseFloat(f32, val) catch {
+                if (!builtin.is_test) {
+                    std.log.err(
+                        "Invalid --slideshow interval: {s}. " ++
+                            "Expected {d:.1}-{d:.0} seconds.",
+                        .{
+                            val,
+                            SlideshowMode.MIN_INTERVAL_S,
+                            SlideshowMode.MAX_INTERVAL_S,
+                        },
+                    );
+                }
                 return error.InvalidSlideshowInterval;
+            };
             if (!std.math.isFinite(secs) or
                 secs < SlideshowMode.MIN_INTERVAL_S or
                 secs > SlideshowMode.MAX_INTERVAL_S)
             {
+                if (!builtin.is_test) {
+                    std.log.err(
+                        "Invalid --slideshow interval: {s}. " ++
+                            "Expected {d:.1}-{d:.0} seconds.",
+                        .{
+                            val,
+                            SlideshowMode.MIN_INTERVAL_S,
+                            SlideshowMode.MAX_INTERVAL_S,
+                        },
+                    );
+                }
                 return error.InvalidSlideshowInterval;
             }
             result.slideshow_interval_s = secs;
-        } else if (std.mem.eql(u8, arg, "--stack-raw-jpeg")) {
+        } else if (tok.is("--stack-raw-jpeg")) {
+            try rejectInlineValue(tok);
             result.stack_raw_jpeg = true;
-        } else if (std.mem.eql(u8, arg, "--no-stack-raw-jpeg")) {
+        } else if (tok.is("--no-stack-raw-jpeg")) {
+            try rejectInlineValue(tok);
             result.stack_raw_jpeg = false;
-        } else if (std.mem.eql(u8, arg, "--thumb-cache")) {
-            i += 1;
-            if (i >= args.len) return error.MissingArgument;
-            result.thumb_cache = ThumbCacheMode.parse(args[i]) orelse
+        } else if (tok.is("--thumb-cache")) {
+            const val = try nextSliceValue(tok, args, &i);
+            result.thumb_cache = ThumbCacheMode.parse(val) orelse {
+                if (!builtin.is_test) {
+                    std.log.err(
+                        "Unknown thumb-cache mode: {s}. Valid: {s}.",
+                        .{ val, thumb_cache_modes_string },
+                    );
+                }
                 return error.InvalidThumbCacheMode;
-        } else if (std.mem.eql(u8, arg, "--no-thumb-cache")) {
+            };
+        } else if (tok.is("--no-thumb-cache")) {
+            try rejectInlineValue(tok);
             result.thumb_cache = .off;
-        } else if (std.mem.eql(u8, arg, "--log-file")) {
-            i += 1;
-            if (i >= args.len) return error.MissingArgument;
-            const next = try allocator.dupe(u8, args[i]);
+        } else if (tok.is("--log-file")) {
+            const val = try nextSliceValue(tok, args, &i);
+            if (val.len == 0) {
+                if (!builtin.is_test) {
+                    std.log.err("Empty value for --log-file flag.", .{});
+                }
+                return error.InvalidLogFile;
+            }
+            const next = try allocator.dupe(u8, val);
             if (result.log_file) |old| allocator.free(old);
             result.log_file = next;
-        } else if (std.mem.startsWith(u8, arg, "-")) {
+        } else if (FlagToken.isFlag(arg)) {
+            if (!builtin.is_test) {
+                std.log.err(
+                    "Unknown flag: {s}. Use --help for usage.",
+                    .{arg},
+                );
+            }
             return error.UnknownFlag;
         } else if (result.path == null) {
             result.path = try allocator.dupe(u8, arg);
@@ -343,4 +449,58 @@ test "parseArgs supports -- end-of-options separator" {
     defer trailing.deinit(allocator);
     try std.testing.expectEqual(InfobarPosition.none, trailing.infobar);
     try std.testing.expect(trailing.path == null);
+}
+
+test "parseArgs supports --flag=value, bare -, and rejects bad inline values" {
+    const allocator = std.testing.allocator;
+    const raw = [_][]const u8{
+        "--protocol=kitty",
+        "--compress=never",
+        "--infobar=top",
+        "--scale=fill",
+        "--filter=mitchell",
+        "--slideshow=3.5",
+        "--thumb-cache=missing",
+        "--log-file=/tmp/tui=debug.log",
+        "-",
+    };
+    var parsed = try parseArgs(allocator, &raw);
+    defer parsed.deinit(allocator);
+
+    try std.testing.expectEqual(ProtocolMode.kitty, parsed.protocol);
+    try std.testing.expectEqual(CompressionMode.never, parsed.compress);
+    try std.testing.expectEqual(InfobarPosition.top, parsed.infobar);
+    try std.testing.expectEqual(ZoomPreset.crop, parsed.default_scale);
+    try std.testing.expectEqual(
+        TextureScaleMode.mitchell,
+        parsed.scale_filter,
+    );
+    try std.testing.expectEqual(@as(?f32, 3.5), parsed.slideshow_interval_s);
+    try std.testing.expectEqual(ThumbCacheMode.missing, parsed.thumb_cache);
+    try std.testing.expectEqualStrings(
+        "/tmp/tui=debug.log",
+        parsed.log_file.?,
+    );
+    try std.testing.expectEqualStrings("-", parsed.path.?);
+
+    try std.testing.expectError(
+        error.UnexpectedFlagValue,
+        parseArgs(allocator, &.{"--no-thumb-cache=1"}),
+    );
+    try std.testing.expectError(
+        error.UnexpectedFlagValue,
+        parseArgs(allocator, &.{"--help=1"}),
+    );
+    try std.testing.expectError(
+        error.InvalidProtocol,
+        parseArgs(allocator, &.{ "--protocol=", "kitty" }),
+    );
+    try std.testing.expectError(
+        error.InvalidLogFile,
+        parseArgs(allocator, &.{"--log-file="}),
+    );
+    try std.testing.expectError(
+        error.UnknownFlag,
+        parseArgs(allocator, &.{"-s=fit"}),
+    );
 }

@@ -72,6 +72,10 @@ Inspect modified hunks against:
    instanced SDF UI quads, HiDPI `LogicalDims`/`PhysicalDims` wrappers,
    `computeFrameWaitStrategy`, crossfade snap-and-cut, progressive aspect
    stability, and `image.frag.glsl` invariants.
+6. **[`05_cli_and_ipc_parsing.md`](../rules/05_cli_and_ipc_parsing.md)**:
+   `intents.FlagToken` `--flag=value`/boolean validation, lossless argv-to-IPC
+   round-tripping, `--`/unknown-flag/positional guards, and leak-free
+   parse-error exits.
 
 Report concise, file-linked findings with severity, evidence tier, and concrete
 consequence.

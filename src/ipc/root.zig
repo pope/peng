@@ -4,6 +4,7 @@ const intents = @import("intents");
 const std = @import("std");
 const triage = @import("triage");
 
+const FlagToken = intents.FlagToken;
 const PhysicalPoint = geom.PhysicalPoint;
 const PositiveDimsU32 = geom.PositiveDimsU32;
 const TextureScaleMode = intents.TextureScaleMode;
@@ -776,9 +777,9 @@ pub const IpcCommand = union(enum) {
                 rest = std.mem.trim(u8, probe, " \t\r\n");
                 break;
             }
-            if (std.mem.eql(u8, tok, "--clear") or
-                std.mem.eql(u8, tok, "-c"))
-            {
+            const flag = FlagToken.split(tok);
+            if (flag.is("--clear") or flag.is("-c")) {
+                if (flag.inline_value != null) return error.InvalidArgument;
                 rest = std.mem.trim(u8, probe, " \t\r\n");
                 continue;
             }
@@ -790,8 +791,9 @@ pub const IpcCommand = union(enum) {
                 }
                 break;
             }
-            if (std.mem.eql(u8, tok, "--size")) {
-                const val = nextPreviewToken(&probe) orelse
+            if (flag.is("--size")) {
+                const val = flag.inline_value orelse
+                    nextPreviewToken(&probe) orelse
                     return error.MissingArgument;
                 max_dims = PositiveDimsU32.parseWxH(val, 4096) orelse
                     return error.InvalidArgument;
@@ -799,8 +801,9 @@ pub const IpcCommand = union(enum) {
                 rest = std.mem.trim(u8, probe, " \t\r\n");
                 continue;
             }
-            if (std.mem.eql(u8, tok, "--format")) {
-                const val = nextPreviewToken(&probe) orelse
+            if (flag.is("--format")) {
+                const val = flag.inline_value orelse
+                    nextPreviewToken(&probe) orelse
                     return error.MissingArgument;
                 if (std.mem.eql(u8, val, "rgba")) {
                     format = .rgba;
@@ -812,10 +815,9 @@ pub const IpcCommand = union(enum) {
                 rest = std.mem.trim(u8, probe, " \t\r\n");
                 continue;
             }
-            if (std.mem.eql(u8, tok, "--output") or
-                std.mem.eql(u8, tok, "-o"))
-            {
-                const val = nextPreviewToken(&probe) orelse
+            if (flag.is("--output") or flag.is("-o")) {
+                const val = flag.inline_value orelse
+                    nextPreviewToken(&probe) orelse
                     return error.MissingArgument;
                 if (val.len == 0 or
                     std.mem.findAny(u8, val, "\r\n\"") != null)
@@ -829,6 +831,7 @@ pub const IpcCommand = union(enum) {
                 rest = std.mem.trim(u8, probe, " \t\r\n");
                 continue;
             }
+            if (FlagToken.isFlag(tok)) return error.InvalidArgument;
             break;
         }
 
@@ -1931,6 +1934,44 @@ test "ipc - Parser supports preview --size, --format, and --output" {
         "100 200 photo.jpg",
         cmd_num.preview.path,
     );
+
+    // Inline `--flag=value` syntax and unexpected value on `--clear=...`
+    const cmd_eq = try IpcCommand.parse(
+        "preview --format=encoded --size=320x240 --output=/tmp/out.jpg " ++
+            "/tmp/a.jpg",
+    );
+    try std.testing.expectEqual(PreviewFormat.encoded, cmd_eq.preview.format);
+    try std.testing.expectEqual(@as(u32, 320), cmd_eq.preview.max_dims.w);
+    try std.testing.expectEqual(@as(u32, 240), cmd_eq.preview.max_dims.h);
+    try std.testing.expectEqualStrings(
+        "/tmp/out.jpg",
+        cmd_eq.preview.output_path.?,
+    );
+    try std.testing.expectEqualStrings("/tmp/a.jpg", cmd_eq.preview.path);
+    try std.testing.expectError(
+        error.InvalidArgument,
+        IpcCommand.parse("preview --clear=1 /tmp/a.jpg"),
+    );
+    try std.testing.expectError(
+        error.InvalidArgument,
+        IpcCommand.parse("preview --output= /tmp/a.jpg"),
+    );
+    try std.testing.expectError(
+        error.InvalidArgument,
+        IpcCommand.parse("preview --bogus /tmp/a.jpg"),
+    );
+    try std.testing.expectError(
+        error.InvalidArgument,
+        IpcCommand.parse("preview -c=1 /tmp/a.jpg"),
+    );
+    try std.testing.expectError(
+        error.InvalidArgument,
+        IpcCommand.parse("preview -o=/tmp/out.jpg /tmp/a.jpg"),
+    );
+    const cmd_dash = try IpcCommand.parse("preview -- -photo.jpg");
+    try std.testing.expectEqualStrings("-photo.jpg", cmd_dash.preview.path);
+    const cmd_bare = try IpcCommand.parse("preview -");
+    try std.testing.expectEqualStrings("-", cmd_bare.preview.path);
 }
 
 fn fuzzIpcParsers(_: void, smith: *std.testing.Smith) !void {

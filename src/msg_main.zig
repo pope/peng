@@ -1,12 +1,14 @@
 const app_config = @import("config");
 const builtin = @import("builtin");
 const geom = @import("geom");
+const intents = @import("intents");
 const ipc = @import("ipc");
 const std = @import("std");
 const termgfx = @import("termgfx");
 
 const CellDims = termgfx.CellDims;
 const CellPixelSize = termgfx.CellPixelSize;
+const FlagToken = intents.FlagToken;
 const PositiveDimsU32 = geom.PositiveDimsU32;
 const PreviewSize = termgfx.PreviewSize;
 const ProtocolMode = termgfx.ProtocolMode;
@@ -122,12 +124,18 @@ fn resolveOutputPathAlloc(
     return std.Io.Dir.path.join(gpa, &.{ dir_buf[0..dir_len], base });
 }
 
-fn preparePreviewCommand(
+fn nextPreviewArg(args: []const []const u8, i: *usize) ?[]const u8 {
+    if (i.* + 1 >= args.len) return null;
+    i.* += 1;
+    return args[i.*];
+}
+
+fn preparePreviewCommandArgs(
     gpa: std.mem.Allocator,
     io: std.Io,
     environ_map: *const std.process.Environ.Map,
     cmd: []const u8,
-    raw_rest: []const u8,
+    args: []const []const u8,
     command_ptr: *[]u8,
 ) !PreviewClientMode {
     var clear_first = ipc.isPreviewClearVerb(cmd);
@@ -139,34 +147,36 @@ fn preparePreviewCommand(
     var positional: std.ArrayList([]const u8) = .empty;
     defer positional.deinit(gpa);
 
-    var rest = std.mem.trim(u8, raw_rest, " \t\r\n");
-    while (rest.len > 0) {
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const tok = args[i];
         if (saw_end_of_options) {
-            try positional.append(gpa, rest);
-            break;
+            try positional.append(gpa, tok);
+            continue;
         }
-        var probe = rest;
-        const tok = ipc.nextPreviewToken(&probe) orelse break;
         if (std.mem.eql(u8, tok, "--")) {
             saw_end_of_options = true;
-            rest = std.mem.trim(u8, probe, " \t\r\n");
             continue;
         }
-        if (std.mem.eql(u8, tok, "--clear") or std.mem.eql(u8, tok, "-c")) {
-            clear_first = true;
-            rest = std.mem.trim(u8, probe, " \t\r\n");
-            continue;
-        }
-        if (positional.items.len == 0 and std.mem.eql(u8, tok, "clear")) {
-            const after = std.mem.trim(u8, probe, " \t\r\n");
-            if (after.len > 0) {
-                clear_first = true;
-                rest = after;
-                continue;
+        const flag = FlagToken.split(tok);
+        if (flag.is("--clear") or flag.is("-c")) {
+            if (flag.inline_value != null) {
+                std.log.err("Flag {s} does not take a value.", .{flag.name});
+                return error.InvalidPreviewArgs;
             }
+            clear_first = true;
+            continue;
         }
-        if (std.mem.eql(u8, tok, "--size")) {
-            const val = ipc.nextPreviewToken(&probe) orelse {
+        if (positional.items.len == 0 and
+            std.mem.eql(u8, tok, "clear") and
+            i + 1 < args.len)
+        {
+            clear_first = true;
+            continue;
+        }
+        if (flag.is("--size")) {
+            const val = flag.inline_value orelse
+                nextPreviewArg(args, &i) orelse {
                 std.log.err("Missing value for --size.", .{});
                 return error.InvalidPreviewArgs;
             };
@@ -175,11 +185,11 @@ fn preparePreviewCommand(
                 return error.InvalidPreviewArgs;
             };
             size = size.withPixels(dims);
-            rest = std.mem.trim(u8, probe, " \t\r\n");
             continue;
         }
-        if (std.mem.eql(u8, tok, "--cells")) {
-            const val = ipc.nextPreviewToken(&probe) orelse {
+        if (flag.is("--cells")) {
+            const val = flag.inline_value orelse
+                nextPreviewArg(args, &i) orelse {
                 std.log.err("Missing value for --cells.", .{});
                 return error.InvalidPreviewArgs;
             };
@@ -191,11 +201,11 @@ fn preparePreviewCommand(
                 return error.InvalidPreviewArgs;
             };
             size = size.withCells(.{ .cols = dims.w, .rows = dims.h });
-            rest = std.mem.trim(u8, probe, " \t\r\n");
             continue;
         }
-        if (std.mem.eql(u8, tok, "--protocol")) {
-            const val = ipc.nextPreviewToken(&probe) orelse {
+        if (flag.is("--protocol")) {
+            const val = flag.inline_value orelse
+                nextPreviewArg(args, &i) orelse {
                 std.log.err("Missing value for --protocol.", .{});
                 return error.InvalidPreviewArgs;
             };
@@ -206,11 +216,11 @@ fn preparePreviewCommand(
                 );
                 return error.InvalidPreviewArgs;
             };
-            rest = std.mem.trim(u8, probe, " \t\r\n");
             continue;
         }
-        if (std.mem.eql(u8, tok, "--output") or std.mem.eql(u8, tok, "-o")) {
-            const val = ipc.nextPreviewToken(&probe) orelse {
+        if (flag.is("--output") or flag.is("-o")) {
+            const val = flag.inline_value orelse
+                nextPreviewArg(args, &i) orelse {
                 std.log.err("Missing value for --output.", .{});
                 return error.InvalidPreviewArgs;
             };
@@ -221,11 +231,13 @@ fn preparePreviewCommand(
                 return error.InvalidPreviewArgs;
             }
             output_path = val;
-            rest = std.mem.trim(u8, probe, " \t\r\n");
             continue;
         }
+        if (FlagToken.isFlag(tok)) {
+            std.log.err("Unknown preview flag: {s}", .{tok});
+            return error.InvalidPreviewArgs;
+        }
         try positional.append(gpa, tok);
-        rest = std.mem.trim(u8, probe, " \t\r\n");
     }
 
     if (positional.items.len == 0) {
@@ -293,6 +305,10 @@ fn preparePreviewCommand(
         positional.items[path_start..],
     );
     defer gpa.free(joined_src);
+    if (joined_src.len == 0) {
+        std.log.err("Missing image path for preview command.", .{});
+        return error.InvalidPreviewArgs;
+    }
     if (std.mem.findAny(u8, joined_src, "\r\n") != null) {
         std.log.err("Invalid newline in preview image path.", .{});
         return error.InvalidPreviewArgs;
@@ -351,20 +367,78 @@ fn prepareCommand(
     gpa: std.mem.Allocator,
     io: std.Io,
     environ_map: *const std.process.Environ.Map,
-    command_ptr: *[]u8,
+    send_args: *app_config.cli.ParsedIpcArgs.Send,
 ) !PreviewClientMode {
-    var rest = std.mem.trim(u8, command_ptr.*, " \t\r\n");
-    const cmd = ipc.nextPreviewToken(&rest) orelse return .none;
-    if (ipc.isPreviewVerb(cmd)) {
-        return preparePreviewCommand(
+    const raw_args = send_args.command_args;
+    if (raw_args.len == 0) return .none;
+
+    if (ipc.isPreviewVerb(raw_args[0])) {
+        return preparePreviewCommandArgs(
             gpa,
             io,
             environ_map,
-            cmd,
-            rest,
-            command_ptr,
+            raw_args[0],
+            raw_args[1..],
+            &send_args.command,
         );
     }
+
+    // Support composite first-arg shell invocations such as
+    // `peng-msg "preview --size=160x120 photo.jpg"` or
+    // `peng-msg "preview --clear" photo.jpg`.
+    {
+        var single_rest = std.mem.trim(u8, raw_args[0], " \t\r\n");
+        if (ipc.nextPreviewToken(&single_rest)) |single_cmd| {
+            if (ipc.isPreviewVerb(single_cmd)) {
+                if (std.mem.findAny(u8, raw_args[0], "\r\n") != null) {
+                    std.log.err("Invalid newline in preview command.", .{});
+                    return error.InvalidPreviewArgs;
+                }
+                var split_args: std.ArrayList([]const u8) = .empty;
+                defer split_args.deinit(gpa);
+                var expect_value = false;
+                var cursor = std.mem.trim(u8, single_rest, " \t");
+                while (cursor.len > 0) {
+                    var probe = cursor;
+                    const tok = ipc.nextPreviewToken(&probe) orelse break;
+                    try split_args.append(gpa, tok);
+                    cursor = std.mem.trim(u8, probe, " \t");
+                    if (expect_value) {
+                        expect_value = false;
+                        continue;
+                    }
+                    if (std.mem.eql(u8, tok, "--")) {
+                        if (cursor.len > 0) {
+                            try split_args.append(gpa, cursor);
+                        }
+                        break;
+                    }
+                    const flag = FlagToken.split(tok);
+                    if (flag.inline_value == null and
+                        (flag.is("--size") or
+                            flag.is("--cells") or
+                            flag.is("--protocol") or
+                            flag.is("--output") or
+                            flag.is("-o")))
+                    {
+                        expect_value = true;
+                    }
+                }
+                try split_args.appendSlice(gpa, raw_args[1..]);
+                return preparePreviewCommandArgs(
+                    gpa,
+                    io,
+                    environ_map,
+                    single_cmd,
+                    split_args.items,
+                    &send_args.command,
+                );
+            }
+        }
+    }
+
+    var rest = std.mem.trim(u8, send_args.command, " \t\r\n");
+    const cmd = ipc.nextPreviewToken(&rest) orelse return .none;
     if (std.mem.eql(u8, cmd, "open")) {
         const p = std.mem.trim(u8, rest, " \t\r\n");
         if (p.len == 0 or std.Io.Dir.path.isAbsolute(p)) return .none;
@@ -379,8 +453,8 @@ fn prepareCommand(
             "open {s}\n",
             .{real_buf[0..real_len]},
         ) catch return .none;
-        gpa.free(command_ptr.*);
-        command_ptr.* = rewritten;
+        gpa.free(send_args.command);
+        send_args.command = rewritten;
     }
     return .none;
 }
@@ -593,6 +667,7 @@ pub fn main(init: std.process.Init) !void {
     const argv0 = argv0_it.next();
 
     var parsed = app_config.cli.parseIpcCommandLineArgs(init, gpa) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
         if (err == error.MissingCommand) {
             app_config.cli.printIpcHelp(io);
         }
@@ -600,7 +675,7 @@ pub fn main(init: std.process.Init) !void {
     };
     defer parsed.deinit(gpa);
 
-    var send_args = switch (parsed) {
+    const send_args = switch (parsed) {
         .help => {
             app_config.cli.printIpcHelp(io);
             return;
@@ -632,9 +707,10 @@ pub fn main(init: std.process.Init) !void {
         gpa,
         io,
         init.environ_map,
-        &send_args.command,
-    ) catch {
-        std.process.exit(1);
+        send_args,
+    ) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => std.process.exit(1),
     };
 
     const address = std.Io.net.UnixAddress.init(socket_path) catch |err| {

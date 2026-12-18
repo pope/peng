@@ -475,6 +475,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "config", .module = config_module },
                 .{ .name = "geom", .module = geom_module },
+                .{ .name = "intents", .module = intents_module },
                 .{ .name = "ipc", .module = ipc_module },
                 .{ .name = "termgfx", .module = termgfx_module },
             },
@@ -580,6 +581,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{
+                .{ .name = "intents", .module = intents_module },
                 .{ .name = "ipc", .module = ipc_module },
                 .{ .name = "sdl", .module = sdl_module },
             },

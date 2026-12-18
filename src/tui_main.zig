@@ -1317,9 +1317,24 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
 
     var cli = parseProcessArgs(init) catch |err| {
-        std.log.err("Invalid arguments ({s}). Use --help for usage.", .{
-            @errorName(err),
-        });
+        switch (err) {
+            error.MissingArgument,
+            error.UnexpectedFlagValue,
+            error.UnknownFlag,
+            error.InvalidProtocol,
+            error.InvalidCompressMode,
+            error.InvalidInfobar,
+            error.InvalidScale,
+            error.InvalidFilter,
+            error.InvalidSlideshowInterval,
+            error.InvalidThumbCacheMode,
+            error.InvalidLogFile,
+            => {},
+            else => std.log.err(
+                "Failed to parse arguments ({s}).",
+                .{@errorName(err)},
+            ),
+        }
         std.process.exit(1);
     };
     defer cli.deinit(gpa);

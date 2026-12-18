@@ -164,6 +164,7 @@ ______________________________________________________________________
   - [`02_concurrency_and_architecture.md`](.agents/rules/02_concurrency_and_architecture.md)
   - [`03_c_abi_and_module_hygiene.md`](.agents/rules/03_c_abi_and_module_hygiene.md)
   - [`04_ui_rendering_and_performance.md`](.agents/rules/04_ui_rendering_and_performance.md)
+  - [`05_cli_and_ipc_parsing.md`](.agents/rules/05_cli_and_ipc_parsing.md)
 - **Procedural Skills (`.agents/skills/`)**:
   - [`zig-gui-practices`](.agents/skills/zig-gui-practices/SKILL.md) &
     [`zig-gui-animations`](.agents/skills/zig-gui-animations/SKILL.md)

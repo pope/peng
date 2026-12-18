@@ -5,15 +5,16 @@ const std = @import("std");
 const termgfx = @import("termgfx");
 const thumbcache = @import("thumbcache");
 
+const FlagToken = intents.FlagToken;
 const PositiveDimsU32 = geom.PositiveDimsU32;
 const PreviewSize = termgfx.PreviewSize;
 const ProtocolMode = termgfx.ProtocolMode;
 const ThumbCacheMode = thumbcache.ThumbCacheMode;
 const ThumbTier = thumbcache.ThumbTier;
+const ZoomPreset = intents.ZoomPreset;
 const protocol_modes_string = termgfx.protocol_modes_string;
 const thumb_cache_modes_string = thumbcache.thumb_cache_modes_string;
 const thumb_tiers_string = thumbcache.thumb_tiers_string;
-const ZoomPreset = intents.ZoomPreset;
 
 /// Startup process flags that configure runtime initialization (not runtime actions).
 pub const process_flags = [_]intents.CliOption{
@@ -350,17 +351,21 @@ pub const ParsedIpcArgs = union(enum) {
     pub const Send = struct {
         socket_path: ?[]u8 = null,
         command: []u8,
+        command_args: []const []const u8,
         spawn: bool = false,
         idle_timeout_sec: ?u64 = null,
         test_mode: bool = false,
 
-        /// Frees allocated memory for the socket path and command string.
+        /// Frees allocated memory for the socket path, command string, and
+        /// command argument slices.
         pub fn deinit(self: *Send, gpa: std.mem.Allocator) void {
             if (self.socket_path) |p| {
                 gpa.free(p);
                 self.socket_path = null;
             }
             gpa.free(self.command);
+            for (self.command_args) |arg| gpa.free(arg);
+            gpa.free(self.command_args);
         }
     };
 
@@ -396,6 +401,15 @@ const max_socket_path_len: usize = 104;
 
 fn isValidSocketPath(val: []const u8) bool {
     return val.len > 0 and val.len < max_socket_path_len;
+}
+
+fn rejectInlineValue(tok: FlagToken) !void {
+    if (tok.inline_value != null) {
+        if (!builtin.is_test) {
+            std.log.err("Flag {s} does not take a value.", .{tok.name});
+        }
+        return error.UnexpectedFlagValue;
+    }
 }
 
 /// Parses a `<W>x<H>` or `<W>X<H>` positive dimension string.
@@ -452,7 +466,9 @@ pub fn parseArgsIterator(args_it: anytype, gpa: std.mem.Allocator) !ParsedArgs {
             continue;
         }
         if (!end_of_options) {
-            if (findOptionFor(arg, .main)) |opt| {
+            const tok = FlagToken.split(arg);
+            if (findOptionFor(tok.name, .main)) |opt| {
+                if (!opt.takesValue()) try rejectInlineValue(tok);
                 switch (opt.id) {
                     .help => help = true,
                     .test_mode => test_mode = true,
@@ -468,7 +484,7 @@ pub fn parseArgsIterator(args_it: anytype, gpa: std.mem.Allocator) !ParsedArgs {
                         }
                     },
                     .idle_timeout => {
-                        const val = args_it.next() orelse {
+                        const val = tok.nextValue(args_it) orelse {
                             if (!builtin.is_test) {
                                 std.log.err(
                                     "Missing value for --idle-timeout flag.",
@@ -493,7 +509,7 @@ pub fn parseArgsIterator(args_it: anytype, gpa: std.mem.Allocator) !ParsedArgs {
                         .pid_socket, .default_socket, .custom_socket => {},
                     },
                     .socket => {
-                        const val = args_it.next() orelse {
+                        const val = tok.nextValue(args_it) orelse {
                             if (!builtin.is_test) {
                                 std.log.err(
                                     "Missing value for --socket flag.",
@@ -511,8 +527,9 @@ pub fn parseArgsIterator(args_it: anytype, gpa: std.mem.Allocator) !ParsedArgs {
                             }
                             return error.InvalidSocketPath;
                         }
+                        const duped = try gpa.dupe(u8, val);
                         ipc_mode.deinit(gpa);
-                        ipc_mode = .{ .custom_socket = try gpa.dupe(u8, val) };
+                        ipc_mode = .{ .custom_socket = duped };
                     },
                     .spawn => unreachable,
                     .blur => enable_blur = true,
@@ -523,7 +540,7 @@ pub fn parseArgsIterator(args_it: anytype, gpa: std.mem.Allocator) !ParsedArgs {
                     .no_stack_raw_jpeg => stack_raw_jpeg = false,
                     .no_thumb_cache => thumb_cache = .off,
                     .thumb_cache => {
-                        const val = args_it.next() orelse {
+                        const val = tok.nextValue(args_it) orelse {
                             if (!builtin.is_test) {
                                 std.log.err(
                                     "Missing value for --thumb-cache flag.",
@@ -546,7 +563,7 @@ pub fn parseArgsIterator(args_it: anytype, gpa: std.mem.Allocator) !ParsedArgs {
                         }
                     },
                     .thumb_size => {
-                        const val = args_it.next() orelse {
+                        const val = tok.nextValue(args_it) orelse {
                             if (!builtin.is_test) {
                                 std.log.err(
                                     "Missing value for --thumb-size flag.",
@@ -569,7 +586,7 @@ pub fn parseArgsIterator(args_it: anytype, gpa: std.mem.Allocator) !ParsedArgs {
                         }
                     },
                     .scale => {
-                        const val = args_it.next() orelse {
+                        const val = tok.nextValue(args_it) orelse {
                             if (!builtin.is_test) {
                                 std.log.err(
                                     "Missing value for --scale flag.",
@@ -592,7 +609,7 @@ pub fn parseArgsIterator(args_it: anytype, gpa: std.mem.Allocator) !ParsedArgs {
                     },
                 }
                 continue;
-            } else if (arg.len > 1 and arg[0] == '-') {
+            } else if (FlagToken.isFlag(arg)) {
                 if (!builtin.is_test) {
                     std.log.err(
                         "Unknown flag: {s}. Use --help for usage information.",
@@ -657,13 +674,18 @@ pub fn parseIpcArgsIterator(
     var command_buf: std.ArrayList(u8) = .empty;
     defer command_buf.deinit(gpa);
 
+    var command_args: std.ArrayList([]const u8) = .empty;
+    errdefer {
+        for (command_args.items) |item| gpa.free(item);
+        command_args.deinit(gpa);
+    }
+
     var spawn = false;
     var idle_timeout_sec: ?u64 = null;
     var test_mode = false;
     var help = false;
     var end_of_options = false;
     var in_command = false;
-    var quote_next_arg = false;
 
     while (args_it.next()) |arg| {
         if (!in_command and !end_of_options and std.mem.eql(u8, arg, "--")) {
@@ -671,12 +693,14 @@ pub fn parseIpcArgsIterator(
             continue;
         }
         if (!in_command and !end_of_options) {
-            if (findOptionFor(arg, .ipc)) |opt| {
+            const tok = FlagToken.split(arg);
+            if (findOptionFor(tok.name, .ipc)) |opt| {
+                if (!opt.takesValue()) try rejectInlineValue(tok);
                 switch (opt.id) {
                     .help => help = true,
                     .spawn => spawn = true,
                     .idle_timeout => {
-                        const val = args_it.next() orelse {
+                        const val = tok.nextValue(args_it) orelse {
                             if (!builtin.is_test) {
                                 std.log.err(
                                     "Missing value for --idle-timeout flag.",
@@ -698,7 +722,7 @@ pub fn parseIpcArgsIterator(
                     },
                     .test_mode => test_mode = true,
                     .socket => {
-                        const val = args_it.next() orelse {
+                        const val = tok.nextValue(args_it) orelse {
                             if (!builtin.is_test) {
                                 std.log.err(
                                     "Missing value for --socket flag.",
@@ -716,8 +740,9 @@ pub fn parseIpcArgsIterator(
                             }
                             return error.InvalidSocketPath;
                         }
+                        const duped = try gpa.dupe(u8, val);
                         if (socket_path) |old| gpa.free(old);
-                        socket_path = try gpa.dupe(u8, val);
+                        socket_path = duped;
                     },
                     .scale,
                     .blur,
@@ -736,7 +761,7 @@ pub fn parseIpcArgsIterator(
                     => unreachable,
                 }
                 continue;
-            } else if (arg.len > 1 and arg[0] == '-') {
+            } else if (FlagToken.isFlag(arg)) {
                 if (!builtin.is_test) {
                     std.log.err(
                         "Unknown flag: {s}. Use --help for usage information.",
@@ -762,34 +787,34 @@ pub fn parseIpcArgsIterator(
         if (command_buf.items.len > 0) {
             try command_buf.append(gpa, ' ');
         }
-        const needs_quote = quote_next_arg and
-            (arg.len == 0 or std.mem.findAny(u8, arg, " \t") != null) and
-            !(arg.len >= 2 and arg[0] == '"' and arg[arg.len - 1] == '"');
-        if (needs_quote) {
-            try command_buf.append(gpa, '"');
-            try command_buf.appendSlice(gpa, arg);
-            try command_buf.append(gpa, '"');
-        } else {
-            try command_buf.appendSlice(gpa, arg);
-        }
-        quote_next_arg = std.mem.eql(u8, arg, "-o") or
-            std.mem.eql(u8, arg, "--output");
+        try command_buf.appendSlice(gpa, arg);
+
+        const duped_arg = try gpa.dupe(u8, arg);
+        errdefer gpa.free(duped_arg);
+        try command_args.append(gpa, duped_arg);
     }
 
     if (help) {
         if (socket_path) |p| gpa.free(p);
+        for (command_args.items) |item| gpa.free(item);
+        command_args.deinit(gpa);
         return .help;
     }
 
-    if (command_buf.items.len == 0) {
+    if (command_args.items.len == 0 or command_buf.items.len == 0) {
         return error.MissingCommand;
     }
     try command_buf.append(gpa, '\n');
 
+    const owned_command = try command_buf.toOwnedSlice(gpa);
+    errdefer gpa.free(owned_command);
+    const owned_args = try command_args.toOwnedSlice(gpa);
+
     return .{
         .send = .{
             .socket_path = socket_path,
-            .command = try command_buf.toOwnedSlice(gpa),
+            .command = owned_command,
+            .command_args = owned_args,
             .spawn = spawn,
             .idle_timeout_sec = idle_timeout_sec,
             .test_mode = test_mode,
@@ -890,17 +915,16 @@ fn parsePreviewArgsIterator(
             end_of_options = true;
             continue;
         }
-        if (!end_of_options and arg.len > 1 and arg[0] == '-') {
-            if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+        if (!end_of_options and FlagToken.isFlag(arg)) {
+            const tok = FlagToken.split(arg);
+            if (tok.is("-h") or tok.is("--help")) {
+                try rejectInlineValue(tok);
                 help = true;
-            } else if (std.mem.eql(u8, arg, "-c") or
-                std.mem.eql(u8, arg, "--clear"))
-            {
+            } else if (tok.is("-c") or tok.is("--clear")) {
+                try rejectInlineValue(tok);
                 clear_first = true;
-            } else if (std.mem.eql(u8, arg, "-o") or
-                std.mem.eql(u8, arg, "--output"))
-            {
-                const val = args_it.next() orelse {
+            } else if (tok.is("-o") or tok.is("--output")) {
+                const val = tok.nextValue(args_it) orelse {
                     if (!builtin.is_test) {
                         std.log.err("Missing value for --output flag.", .{});
                     }
@@ -915,10 +939,11 @@ fn parsePreviewArgsIterator(
                 const duped = try gpa.dupe(u8, val);
                 if (output_path) |old| gpa.free(old);
                 output_path = duped;
-            } else if (std.mem.eql(u8, arg, "--no-thumb-cache")) {
+            } else if (tok.is("--no-thumb-cache")) {
+                try rejectInlineValue(tok);
                 thumb_cache = .off;
-            } else if (std.mem.eql(u8, arg, "--protocol")) {
-                const val = args_it.next() orelse {
+            } else if (tok.is("--protocol")) {
+                const val = tok.nextValue(args_it) orelse {
                     if (!builtin.is_test) {
                         std.log.err("Missing value for --protocol flag.", .{});
                     }
@@ -933,8 +958,8 @@ fn parsePreviewArgsIterator(
                     }
                     return error.InvalidProtocol;
                 };
-            } else if (std.mem.eql(u8, arg, "--cells")) {
-                const val = args_it.next() orelse {
+            } else if (tok.is("--cells")) {
+                const val = tok.nextValue(args_it) orelse {
                     if (!builtin.is_test) {
                         std.log.err("Missing value for --cells flag.", .{});
                     }
@@ -950,8 +975,8 @@ fn parsePreviewArgsIterator(
                     return error.InvalidPreviewSize;
                 };
                 size = size.withCells(.{ .cols = dims.w, .rows = dims.h });
-            } else if (std.mem.eql(u8, arg, "--size")) {
-                const val = args_it.next() orelse {
+            } else if (tok.is("--size")) {
+                const val = tok.nextValue(args_it) orelse {
                     if (!builtin.is_test) {
                         std.log.err("Missing value for --size flag.", .{});
                     }
@@ -967,8 +992,8 @@ fn parsePreviewArgsIterator(
                     return error.InvalidPreviewSize;
                 };
                 size = size.withPixels(dims);
-            } else if (std.mem.eql(u8, arg, "--thumb-cache")) {
-                const val = args_it.next() orelse {
+            } else if (tok.is("--thumb-cache")) {
+                const val = tok.nextValue(args_it) orelse {
                     if (!builtin.is_test) {
                         std.log.err(
                             "Missing value for --thumb-cache flag.",
@@ -1092,7 +1117,7 @@ pub fn printPrecacheHelp(io: std.Io) void {
             "(default PATH: '.').\n\n" ++
             "Options:\n" ++
             "  -h, --help                Show this help message and exit\n" ++
-            "  -r, --recursive           Recursively scan subdirectories\n" ++
+            "  -r, -R, --recursive       Recursively scan subdirectories\n" ++
             "      --thumb-cache <MODE>  " ++
             "XDG thumbnail write policy (all, missing)\n" ++
             "      --thumb-size <TIER>   Override XDG thumbnail write tier (" ++
@@ -1117,16 +1142,19 @@ fn parsePrecacheArgsIterator(
             end_of_options = true;
             continue;
         }
-        if (!end_of_options and arg.len > 1 and arg[0] == '-') {
-            if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+        if (!end_of_options and FlagToken.isFlag(arg)) {
+            const tok = FlagToken.split(arg);
+            if (tok.is("-h") or tok.is("--help")) {
+                try rejectInlineValue(tok);
                 help = true;
-            } else if (std.mem.eql(u8, arg, "-r") or
-                std.mem.eql(u8, arg, "-R") or
-                std.mem.eql(u8, arg, "--recursive"))
+            } else if (tok.is("-r") or
+                tok.is("-R") or
+                tok.is("--recursive"))
             {
+                try rejectInlineValue(tok);
                 recursive = true;
-            } else if (std.mem.eql(u8, arg, "--thumb-cache")) {
-                const val = args_it.next() orelse {
+            } else if (tok.is("--thumb-cache")) {
+                const val = tok.nextValue(args_it) orelse {
                     if (!builtin.is_test) {
                         std.log.err(
                             "Missing value for --thumb-cache flag.",
@@ -1158,8 +1186,8 @@ fn parsePrecacheArgsIterator(
                         return error.InvalidThumbCacheMode;
                     },
                 }
-            } else if (std.mem.eql(u8, arg, "--thumb-size")) {
-                const val = args_it.next() orelse {
+            } else if (tok.is("--thumb-size")) {
+                const val = tok.nextValue(args_it) orelse {
                     if (!builtin.is_test) {
                         std.log.err(
                             "Missing value for --thumb-size flag.",
@@ -2088,9 +2116,16 @@ test "parseDurationSeconds and --idle-timeout parsing" {
         var parsed = try parseIpcArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
         try testing.expectEqual(@as(?u64, 0), parsed.send.idle_timeout_sec);
+        try testing.expectEqual(@as(usize, 4), parsed.send.command_args.len);
+        try testing.expectEqualStrings("preview", parsed.send.command_args[0]);
+        try testing.expectEqualStrings("-o", parsed.send.command_args[1]);
         try testing.expectEqualStrings(
-            "preview -o \"/tmp/my dir/out.jpg\" photo.jpg\n",
-            parsed.send.command,
+            "/tmp/my dir/out.jpg",
+            parsed.send.command_args[2],
+        );
+        try testing.expectEqualStrings(
+            "photo.jpg",
+            parsed.send.command_args[3],
         );
     }
 }
@@ -2156,6 +2191,241 @@ test "parsePreviewArgsIterator tracks PreviewSize with --cells" {
                 },
             },
             parsed.size,
+        );
+    }
+}
+
+test "all config CLI parsers support --flag=value and reject invalid forms" {
+    const testing = std.testing;
+
+    // 1. peng: value flags, aliases, paths containing `=`, boolean rejection
+    {
+        var it = SliceIterator{
+            .slice = &[_][]const u8{
+                "--scale=fit",
+                "--ipc-socket=/tmp/a=b.sock",
+                "--idle-timeout=5m",
+                "--thumb-cache=read-only",
+                "--thumb-size=x-large",
+                "photo.jpg",
+            },
+        };
+        var parsed = try parseArgsIterator(&it, testing.allocator);
+        defer parsed.deinit(testing.allocator);
+        try testing.expectEqual(ZoomPreset.full, parsed.default_scale);
+        try testing.expectEqualStrings(
+            "/tmp/a=b.sock",
+            parsed.ipc_mode.customPath().?,
+        );
+        try testing.expectEqual(@as(u64, 300), parsed.idle_timeout_sec);
+        try testing.expectEqual(ThumbCacheMode.read_only, parsed.thumb_cache);
+        try testing.expectEqual(ThumbTier.x_large, parsed.thumb_size.?);
+        try testing.expectEqualStrings("photo.jpg", parsed.arg_path.?);
+    }
+    {
+        var it = SliceIterator{ .slice = &[_][]const u8{"--headless=true"} };
+        try testing.expectError(
+            error.UnexpectedFlagValue,
+            parseArgsIterator(&it, testing.allocator),
+        );
+    }
+    {
+        var it = SliceIterator{ .slice = &[_][]const u8{"--help=1"} };
+        try testing.expectError(
+            error.UnexpectedFlagValue,
+            parseArgsIterator(&it, testing.allocator),
+        );
+    }
+    {
+        var it = SliceIterator{
+            .slice = &[_][]const u8{ "--scale=", "fit" },
+        };
+        try testing.expectError(
+            error.InvalidScaleMode,
+            parseArgsIterator(&it, testing.allocator),
+        );
+    }
+    {
+        var it = SliceIterator{
+            .slice = &[_][]const u8{"-S=/tmp/peng.sock"},
+        };
+        try testing.expectError(
+            error.UnknownFlag,
+            parseArgsIterator(&it, testing.allocator),
+        );
+    }
+
+    // 2. peng-msg: outer --flag=value, boolean rejection, lossless command_args
+    {
+        var it = SliceIterator{
+            .slice = &[_][]const u8{
+                "--spawn",
+                "--socket=/tmp/msg.sock",
+                "--idle-timeout=2m",
+                "preview",
+                "--protocol=kitty",
+                "--output=/tmp/my dir/out.jpg",
+                "photo.jpg",
+            },
+        };
+        var parsed = try parseIpcArgsIterator(&it, testing.allocator);
+        defer parsed.deinit(testing.allocator);
+        try testing.expect(parsed.send.spawn);
+        try testing.expectEqualStrings(
+            "/tmp/msg.sock",
+            parsed.send.socket_path.?,
+        );
+        try testing.expectEqual(@as(?u64, 120), parsed.send.idle_timeout_sec);
+        try testing.expectEqual(@as(usize, 4), parsed.send.command_args.len);
+        try testing.expectEqualStrings("preview", parsed.send.command_args[0]);
+        try testing.expectEqualStrings(
+            "--protocol=kitty",
+            parsed.send.command_args[1],
+        );
+        try testing.expectEqualStrings(
+            "--output=/tmp/my dir/out.jpg",
+            parsed.send.command_args[2],
+        );
+        try testing.expectEqualStrings(
+            "photo.jpg",
+            parsed.send.command_args[3],
+        );
+    }
+    {
+        var it = SliceIterator{
+            .slice = &[_][]const u8{ "--spawn=true", "quit" },
+        };
+        try testing.expectError(
+            error.UnexpectedFlagValue,
+            parseIpcArgsIterator(&it, testing.allocator),
+        );
+    }
+    // Preserve verbatim tokens (spaces, quotes, hyphens, `--`, and aliases)
+    // so `peng-msg` parses preview options without lossy string flattening.
+    {
+        var it = SliceIterator{
+            .slice = &[_][]const u8{
+                "preview-clear",
+                "--protocol=kitty",
+                "--",
+                "photo \"1\" -2.jpg",
+            },
+        };
+        var parsed = try parseIpcArgsIterator(&it, testing.allocator);
+        defer parsed.deinit(testing.allocator);
+        try testing.expectEqual(@as(usize, 4), parsed.send.command_args.len);
+        try testing.expectEqualStrings(
+            "preview-clear",
+            parsed.send.command_args[0],
+        );
+        try testing.expectEqualStrings(
+            "--protocol=kitty",
+            parsed.send.command_args[1],
+        );
+        try testing.expectEqualStrings("--", parsed.send.command_args[2]);
+        try testing.expectEqualStrings(
+            "photo \"1\" -2.jpg",
+            parsed.send.command_args[3],
+        );
+    }
+    // Non-preview command preserves both command string and raw args.
+    {
+        var it = SliceIterator{
+            .slice = &[_][]const u8{ "open", "--output=a b.jpg" },
+        };
+        var parsed = try parseIpcArgsIterator(&it, testing.allocator);
+        defer parsed.deinit(testing.allocator);
+        try testing.expectEqualStrings(
+            "open --output=a b.jpg\n",
+            parsed.send.command,
+        );
+        try testing.expectEqual(@as(usize, 2), parsed.send.command_args.len);
+        try testing.expectEqualStrings(
+            "--output=a b.jpg",
+            parsed.send.command_args[1],
+        );
+    }
+
+    // 3. peng-preview: all value flags with `=` + boolean & empty rejection
+    {
+        var it = SliceIterator{
+            .slice = &[_][]const u8{
+                "--protocol=sixel",
+                "--size=640x480",
+                "--cells=80x24",
+                "--thumb-cache=off",
+                "--output=/tmp/out=1.jpg",
+                "photo.jpg",
+            },
+        };
+        var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
+        defer parsed.deinit(testing.allocator);
+        try testing.expectEqual(ProtocolMode.sixel, parsed.protocol);
+        try testing.expectEqual(
+            PreviewSize{
+                .pixels_and_cells = .{
+                    .pixels = .{ .w = 640, .h = 480 },
+                    .cells = .{ .cols = 80, .rows = 24 },
+                },
+            },
+            parsed.size,
+        );
+        try testing.expectEqual(ThumbCacheMode.off, parsed.thumb_cache);
+        try testing.expectEqualStrings("/tmp/out=1.jpg", parsed.output_path.?);
+        try testing.expectEqualStrings("photo.jpg", parsed.path.?);
+    }
+    {
+        var it = SliceIterator{
+            .slice = &[_][]const u8{ "--clear=yes", "photo.jpg" },
+        };
+        try testing.expectError(
+            error.UnexpectedFlagValue,
+            parsePreviewArgsIterator(&it, testing.allocator),
+        );
+    }
+    {
+        var it = SliceIterator{
+            .slice = &[_][]const u8{ "--protocol=", "kitty", "photo.jpg" },
+        };
+        try testing.expectError(
+            error.InvalidProtocol,
+            parsePreviewArgsIterator(&it, testing.allocator),
+        );
+    }
+    {
+        var it = SliceIterator{
+            .slice = &[_][]const u8{ "--output=", "photo.jpg" },
+        };
+        try testing.expectError(
+            error.InvalidOutputPath,
+            parsePreviewArgsIterator(&it, testing.allocator),
+        );
+    }
+
+    // 4. peng-precache: value flags with `=` + boolean rejection
+    {
+        var it = SliceIterator{
+            .slice = &[_][]const u8{
+                "-R",
+                "--thumb-cache=missing",
+                "--thumb-size=large",
+                "photos",
+            },
+        };
+        var parsed = try parsePrecacheArgsIterator(&it, testing.allocator);
+        defer parsed.deinit(testing.allocator);
+        try testing.expect(parsed.recursive);
+        try testing.expectEqual(ThumbCacheMode.missing, parsed.thumb_cache);
+        try testing.expectEqual(ThumbTier.large, parsed.thumb_size.?);
+        try testing.expectEqualStrings("photos", parsed.path.?);
+    }
+    {
+        var it = SliceIterator{
+            .slice = &[_][]const u8{"--recursive=1"},
+        };
+        try testing.expectError(
+            error.UnexpectedFlagValue,
+            parsePrecacheArgsIterator(&it, testing.allocator),
         );
     }
 }

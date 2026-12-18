@@ -418,7 +418,13 @@ const AppGraphicsAndState = struct {
         ) catch {};
 
         // 1. Parse command line arguments
-        var parsed = try app_config.cli.parseCommandLineArgs(proc_init, gpa);
+        var parsed = app_config.cli.parseCommandLineArgs(
+            proc_init,
+            gpa,
+        ) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => std.process.exit(1),
+        };
         errdefer parsed.deinit(gpa);
         const profiler = StartupProfiler.init(parsed.profile_startup, t_start);
 

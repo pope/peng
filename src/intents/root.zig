@@ -18,6 +18,7 @@ pub const DisplayKind = types.DisplayKind;
 pub const EditDomain = types.EditDomain;
 pub const EditParam = types.EditParam;
 pub const filter_modes_string = types.filter_modes_string;
+pub const FlagToken = actions.FlagToken;
 pub const formatEditParamValue = types.formatEditParamValue;
 pub const formatEditParamValueAlloc = types.formatEditParamValueAlloc;
 pub const fromSlug = types.fromSlug;

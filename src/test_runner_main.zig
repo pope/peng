@@ -1,7 +1,10 @@
 const builtin = @import("builtin");
+const intents = @import("intents");
 const ipc = @import("ipc");
 const sdl = @import("sdl");
 const std = @import("std");
+
+const FlagToken = intents.FlagToken;
 
 const CompareResult = struct {
     mismatched_pixels: u32,
@@ -649,13 +652,13 @@ fn verifyServerModeAndAutoSpawn(
         &[_][]const u8{},
     );
 
-    // 4b. Verify Kitty terminal preview (with --clear) while hidden
+    // 4b. Verify Kitty terminal preview (with --clear) while hidden, plus
+    // `--flag=value` support and unknown preview flag rejection
     {
         const out_prev = try runPengMsg(gpa, io, &env, &.{
             msg_bin,
             "preview",
-            "--protocol",
-            "kitty",
+            "--protocol=kitty",
             "--clear",
             "160",
             "120",
@@ -690,6 +693,109 @@ fn verifyServerModeAndAutoSpawn(
             .{},
         );
         if (st.size != 160 * 107 * 4) return error.InvalidPreviewFileSize;
+    }
+    try runCliExpectFail(gpa, io, &env, &.{
+        msg_bin,
+        "preview",
+        "--bogus-preview-flag",
+        "testfiles/images/000_0_1024x682.jpg",
+    });
+    // Spaced + quoted filename with embedded ` -<char>` must survive lossless
+    // argv parsing, and newline-containing args must never inject `--output`.
+    {
+        var spaced_buf: [192]u8 = undefined;
+        const spaced_path = try std.mem.print(
+            &spaced_buf,
+            "{s}/photo \"1\" -2.jpg",
+            .{xdg_dir},
+        );
+        try std.Io.Dir.copyFile(
+            std.Io.Dir.cwd(),
+            "testfiles/images/000_0_1024x682.jpg",
+            std.Io.Dir.cwd(),
+            spaced_path,
+            io,
+            .{},
+        );
+        const out_spaced = try runPengMsg(gpa, io, &env, &.{
+            msg_bin,
+            "preview",
+            "--protocol=halfblocks",
+            "--cells=8x4",
+            spaced_path,
+        });
+        defer gpa.free(out_spaced);
+        if (std.mem.find(u8, out_spaced, "\xe2\x96\x80") == null) {
+            return error.InvalidPreviewEscapeSequence;
+        }
+
+        // Newline inside a positional arg must fail without creating --output.
+        var inject_out_buf: [192]u8 = undefined;
+        const inject_out = try std.mem.print(
+            &inject_out_buf,
+            "{s}/injected.jpg",
+            .{xdg_dir},
+        );
+        var inject_arg_buf: [256]u8 = undefined;
+        const inject_arg = try std.mem.print(
+            &inject_arg_buf,
+            "testfiles/images/000_0_1024x682.jpg\n--output={s}",
+            .{inject_out},
+        );
+        try runCliExpectFail(gpa, io, &env, &.{
+            msg_bin,
+            "preview",
+            inject_arg,
+        });
+        if (std.Io.Dir.statFile(std.Io.Dir.cwd(), io, inject_out, .{})) |_| {
+            return error.PreviewNewlineInjectionCreatedFile;
+        } else |err| switch (err) {
+            error.FileNotFound => {},
+            else => return err,
+        }
+
+        // Preview alias with inline spaced `--output=` writes cleanly.
+        var spaced_out_dir_buf: [192]u8 = undefined;
+        const spaced_out_dir = try std.mem.print(
+            &spaced_out_dir_buf,
+            "{s}/out dir",
+            .{xdg_dir},
+        );
+        std.Io.Dir.createDir(
+            std.Io.Dir.cwd(),
+            io,
+            spaced_out_dir,
+            .default_dir,
+        ) catch |err| {
+            if (err != error.PathAlreadyExists) return err;
+        };
+        var out_flag_buf: [256]u8 = undefined;
+        const out_flag = try std.mem.print(
+            &out_flag_buf,
+            "--output={s}/preview out.jpg",
+            .{spaced_out_dir},
+        );
+        const out_alias = try runPengMsg(gpa, io, &env, &.{
+            msg_bin,
+            "preview-clear",
+            out_flag,
+            "--size=160x120",
+            spaced_path,
+        });
+        defer gpa.free(out_alias);
+        var out_file_buf: [256]u8 = undefined;
+        const out_file = try std.mem.print(
+            &out_file_buf,
+            "{s}/preview out.jpg",
+            .{spaced_out_dir},
+        );
+        const out_st = try std.Io.Dir.statFile(
+            std.Io.Dir.cwd(),
+            io,
+            out_file,
+            .{},
+        );
+        if (out_st.size == 0) return error.InvalidPreviewFileSize;
     }
     try expectCommandFailure(io, default_sock, "next");
 
@@ -915,15 +1021,13 @@ fn verifyPengPreviewCli(
         }
     }
 
-    // 6. Halfblocks (--protocol halfblocks --cells 16x8)
+    // 6. Halfblocks (--protocol=halfblocks --cells=16x8)
     {
         const out = try runCliExpectOk(gpa, io, &env, &.{
             bin,
             "--no-thumb-cache",
-            "--protocol",
-            "halfblocks",
-            "--cells",
-            "16x8",
+            "--protocol=halfblocks",
+            "--cells=16x8",
             img,
         });
         defer gpa.free(out);
@@ -1069,14 +1173,13 @@ fn verifyPengPrecacheCli(
         return error.PrecacheFileCountMismatch;
     }
 
-    // 3. Second pass is idempotent (0 written, 2 already cached)
+    // 3. Second pass is idempotent (0 written, 2 already cached), exercising
+    // `--flag=value` syntax.
     {
         const out = try runCliExpectOk(gpa, io, &env, &.{
             bin,
-            "--thumb-cache",
-            "all",
-            "--thumb-size",
-            "normal",
+            "--thumb-cache=all",
+            "--thumb-size=normal",
             imgs_dir,
         });
         defer gpa.free(out);
@@ -1238,8 +1341,7 @@ fn verifyPengTuiPtySession(
     const bin_z: [*:0]const u8 = "./zig-out/bin/peng-tui";
     const argv = [_:null]?[*:0]const u8{
         bin_z,
-        "--protocol",
-        "halfblocks",
+        "--protocol=halfblocks",
         "--no-thumb-cache",
         "testfiles/images/000_0_1024x682.jpg",
     };
@@ -1444,8 +1546,9 @@ fn verifyPengTuiCli(
         }
     }
 
-    // 2. Invalid CLI flag exits non-zero
+    // 2. Invalid CLI flag and unexpected inline boolean value exit non-zero
     try runCliExpectFail(gpa, io, &env, &.{ bin, "--bogus-flag-xyz" });
+    try runCliExpectFail(gpa, io, &env, &.{ bin, "--help=1" });
 
     // 3. Full headless GPU + vaxis PTY session (render, pick, quit, TSV stdout)
     try verifyPengTuiPtySession(gpa, io, &env);
@@ -1456,14 +1559,23 @@ fn verifyPengTuiCli(
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
 
-    var args_it = try std.process.Args.Iterator.initAllocator(init.minimal.args, gpa);
+    var args_it = try std.process.Args.Iterator.initAllocator(
+        init.minimal.args,
+        gpa,
+    );
     defer args_it.deinit();
+    _ = args_it.next(); // skip argv[0]
 
     var update_baselines = false;
     var max_tolerance_pct: f64 = 0.25;
 
     while (args_it.next()) |arg| {
-        if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
+        const tok = FlagToken.split(arg);
+        if (tok.is("--help") or tok.is("-h")) {
+            if (tok.inline_value != null) {
+                std.log.err("Flag {s} does not take a value.", .{tok.name});
+                std.process.exit(1);
+            }
             const help_text =
                 \\Peng Visual Integration Test Runner
                 \\
@@ -1479,19 +1591,50 @@ pub fn main(init: std.process.Init) !void {
             ;
             std.debug.print("{s}", .{help_text});
             return;
-        } else if (std.mem.eql(u8, arg, "--update-baselines")) {
-            update_baselines = true;
-        } else if (std.mem.eql(u8, arg, "--max-diff-pct") or std.mem.eql(u8, arg, "--tolerance")) {
-            if (args_it.next()) |val_str| {
-                if (std.fmt.parseFloat(f64, val_str)) |val| {
-                    max_tolerance_pct = val;
-                } else |err| {
-                    std.log.warn(
-                        "Invalid float value '{s}' for --tolerance: {}",
-                        .{ val_str, err },
-                    );
-                }
+        } else if (tok.is("--update-baselines")) {
+            if (tok.inline_value != null) {
+                std.log.err("Flag {s} does not take a value.", .{tok.name});
+                std.process.exit(1);
             }
+            update_baselines = true;
+        } else if (tok.is("--max-diff-pct") or tok.is("--tolerance")) {
+            const val_str = tok.nextValue(&args_it) orelse {
+                std.log.err("Missing value for {s} flag.", .{tok.name});
+                std.process.exit(1);
+            };
+            const val = std.fmt.parseFloat(f64, val_str) catch |err| {
+                std.log.err(
+                    "Invalid float value '{s}' for {s}: {}",
+                    .{ val_str, tok.name, err },
+                );
+                std.process.exit(1);
+            };
+            if (!std.math.isFinite(val) or val < 0.0 or val > 100.0) {
+                std.log.err(
+                    "Invalid {s} value '{s}': expected 0..100.",
+                    .{ tok.name, val_str },
+                );
+                std.process.exit(1);
+            }
+            max_tolerance_pct = val;
+        } else if (std.mem.eql(u8, arg, "--")) {
+            if (args_it.next()) |extra| {
+                std.log.err(
+                    "Unexpected argument: {s}. Use --help for usage.",
+                    .{extra},
+                );
+                std.process.exit(1);
+            }
+            break;
+        } else if (FlagToken.isFlag(arg)) {
+            std.log.err("Unknown flag: {s}. Use --help for usage.", .{arg});
+            std.process.exit(1);
+        } else {
+            std.log.err(
+                "Unexpected argument: {s}. Use --help for usage.",
+                .{arg},
+            );
+            std.process.exit(1);
         }
     }
 
