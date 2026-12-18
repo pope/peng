@@ -47,7 +47,7 @@ let
 in
 stdenv.mkDerivation (_finalAttrs: {
   pname = "peng";
-  version = "0.2.2";
+  version = "0.2.3";
   src = ../.;
 
   __structuredAttrs = true;
