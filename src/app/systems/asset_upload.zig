@@ -697,8 +697,8 @@ test "prepareCacheTextures guards thumbnail eviction during active thumb_crossfa
 }
 
 test "prepareCacheTextures - uploads loaded_cpu without double free" {
-    _ = sdl.init(sdl.init_flags.video);
-    defer sdl.quit();
+    gpu.graphics.initSdlCore(true) catch return;
+    defer gpu.graphics.quitSdlCore();
 
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
@@ -908,8 +908,8 @@ test "completeGpuUpload - enqueues thumb write before swapRemove" {
 }
 
 test "prepareCacheTextures - uploads staged_cpu and paces pending uploads" {
-    _ = sdl.init(sdl.init_flags.video);
-    defer sdl.quit();
+    gpu.graphics.initSdlCore(true) catch return;
+    defer gpu.graphics.quitSdlCore();
 
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
@@ -1095,8 +1095,8 @@ test "prepareCacheTextures - clears stranded staged_cpu on failed slots" {
 }
 
 test "sysProcessAssetUploads - stamps and decays oversized staging buffer" {
-    _ = sdl.init(sdl.init_flags.video);
-    defer sdl.quit();
+    gpu.graphics.initSdlCore(true) catch return;
+    defer gpu.graphics.quitSdlCore();
 
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
@@ -1402,8 +1402,8 @@ test "toggle_pair_stream on loaded_cpu survives GPU upload and failure" {
     }
 
     // 2. End-to-end GPU sysExecuteIntents -> sysProcessAssetUploads
-    _ = sdl.init(sdl.init_flags.video);
-    defer sdl.quit();
+    gpu.graphics.initSdlCore(true) catch return;
+    defer gpu.graphics.quitSdlCore();
 
     const dev_opt = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
@@ -1669,8 +1669,8 @@ test "neighbor loaded_cpu with decoding ticket preserves ticket on upload" {
     }
 
     // 2. End-to-end GPU sysProcessAssetUploads on neighbor + drainWorkerEvents
-    _ = sdl.init(sdl.init_flags.video);
-    defer sdl.quit();
+    gpu.graphics.initSdlCore(true) catch return;
+    defer gpu.graphics.quitSdlCore();
 
     const dev_opt = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
@@ -1785,6 +1785,9 @@ test "async GPU upload stages on worker thread and completes cleanly" {
     var threaded = std.Io.Threaded.init(allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
+
+    gpu.graphics.initSdlCore(true) catch return;
+    defer gpu.graphics.quitSdlCore();
 
     const dev_opt = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,

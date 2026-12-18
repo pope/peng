@@ -115,6 +115,20 @@ test "sdl enum mapping and boundary sanity checks" {
         @backingInt(gpu.BlendFactor.zero),
     );
 
+    // Hint priority roundtrip
+    try std.testing.expectEqual(
+        @as(c.SDL_HintPriority, c.SDL_HINT_DEFAULT),
+        @backingInt(hint.Priority.default),
+    );
+    try std.testing.expectEqual(
+        @as(c.SDL_HintPriority, c.SDL_HINT_NORMAL),
+        @backingInt(hint.Priority.normal),
+    );
+    try std.testing.expectEqual(
+        @as(c.SDL_HintPriority, c.SDL_HINT_OVERRIDE),
+        @backingInt(hint.Priority.override),
+    );
+
     // GPU Texture handle equality
     var dummy_val: usize = 42;
     var dummy_val2: usize = 43;

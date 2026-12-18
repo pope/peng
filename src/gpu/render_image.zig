@@ -1,6 +1,6 @@
-const builtin = @import("builtin");
 const geom = @import("geom");
 const geometry = @import("geometry.zig");
+const graphics = @import("graphics.zig");
 const sdl = @import("sdl");
 const state = @import("state");
 const std = @import("std");
@@ -228,11 +228,8 @@ pub fn appendImageCommand(
 }
 
 test "appendImageCommand emits rotated batches and preserves TextureRef" {
-    if (builtin.os.tag != .macos and builtin.os.tag != .windows) {
-        _ = sdl.hint.set("SDL_VIDEO_DRIVER", "offscreen");
-    }
-    if (!sdl.init(sdl.init_flags.video)) return;
-    defer sdl.quit();
+    graphics.initSdlCore(true) catch return;
+    defer graphics.quitSdlCore();
 
     const dev_opt = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,

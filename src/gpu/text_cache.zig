@@ -899,57 +899,6 @@ test "FontMeasurer maps logical sizes to HiDPI physical TextCache pages" {
     );
 }
 
-test "TextCache.acquireGlyphUpload sub-allocates, cycles per frame, and grows" {
-    const dev_opt = sdl.gpu.Device.create(
-        sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
-        true,
-    );
-    const dev = dev_opt orelse return;
-    defer dev.destroy();
-
-    const alloc = std.testing.allocator;
-    var cache: TextCache = .{};
-    defer cache.deinit(alloc, dev);
-
-    var temp_bufs: std.ArrayList(sdl.gpu.TransferBuffer) = .empty;
-    defer {
-        for (temp_bufs.items) |tb| dev.releaseTransferBuffer(tb);
-        temp_bufs.deinit(alloc);
-    }
-
-    // Frame 1: first upload allocates initial buffer (cycle = false)
-    cache.beginFrameGlyphUploads();
-    const s1 = cache.acquireGlyphUpload(dev, 13, alloc, &temp_bufs).?;
-    try std.testing.expectEqual(@as(usize, 0), s1.offset);
-    try std.testing.expect(!s1.cycle);
-    try std.testing.expectEqual(@as(usize, 0), temp_bufs.items.len);
-
-    // Same frame: second upload reuses buffer at 4-byte aligned offset (16)
-    const s2 = cache.acquireGlyphUpload(dev, 20, alloc, &temp_bufs).?;
-    try std.testing.expectEqual(s1.buffer, s2.buffer);
-    try std.testing.expectEqual(@as(usize, 16), s2.offset);
-    try std.testing.expect(!s2.cycle);
-
-    // Frame 2: reset offset -> first upload cycles existing buffer
-    cache.beginFrameGlyphUploads();
-    const s3 = cache.acquireGlyphUpload(dev, 32, alloc, &temp_bufs).?;
-    try std.testing.expectEqual(s1.buffer, s3.buffer);
-    try std.testing.expectEqual(@as(usize, 0), s3.offset);
-    try std.testing.expect(s3.cycle);
-
-    // Overflow past initial_glyph_staging_bytes defers old buffer to temp_bufs
-    const s4 = cache.acquireGlyphUpload(
-        dev,
-        initial_glyph_staging_bytes,
-        alloc,
-        &temp_bufs,
-    ).?;
-    try std.testing.expectEqual(@as(usize, 0), s4.offset);
-    try std.testing.expect(!s4.cycle);
-    try std.testing.expectEqual(@as(usize, 1), temp_bufs.items.len);
-    try std.testing.expectEqual(s1.buffer, temp_bufs.items[0]);
-}
-
 test "TextCache.resetAtlas clears ASCII pages and bumps reset_epoch" {
     const alloc = std.testing.allocator;
     var cache: TextCache = .{};

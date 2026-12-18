@@ -3,6 +3,7 @@
 //! Provides reusable host staging buffers, format conversion, and GPU texture
 //! uploads with automatic mipmap generation and compute unpack pipelines.
 
+const graphics = @import("graphics.zig");
 const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
@@ -977,6 +978,9 @@ test "UploadStagingBuffer - capacity growth and clean deinit" {
     try std.testing.expect(staging.transfer == .unallocated);
     try std.testing.expect(staging.storage == .unallocated);
 
+    graphics.initSdlCore(true) catch return;
+    defer graphics.quitSdlCore();
+
     const dev_opt = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
         true,
@@ -1024,6 +1028,9 @@ test "UploadStagingBuffer - capacity growth and clean deinit" {
 }
 
 test "uploadSurfaceToGpu - staging buffer reuse across consecutive uploads" {
+    graphics.initSdlCore(true) catch return;
+    defer graphics.quitSdlCore();
+
     const dev_opt = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
         true,
@@ -1134,8 +1141,8 @@ test "computeTextureVramBytes - reports 4bpp RGBA8 footprint with mipmaps" {
 }
 
 test "uploadSurfaceToGpu - compute pipeline unpacks RGB24 and BGR24 pixels" {
-    if (!sdl.init(sdl.init_flags.video)) return;
-    defer sdl.quit();
+    graphics.initSdlCore(true) catch return;
+    defer graphics.quitSdlCore();
 
     const dev = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
@@ -1297,6 +1304,9 @@ test "UploadStagingBuffer.decayTimeoutMs reports remaining cooldown" {
 
 test "UploadStagingBuffer.maybeShrinkIdle keeps warm and decays oversized" {
     const decay_ms = UploadStagingBuffer.IDLE_DECAY_MS;
+    graphics.initSdlCore(true) catch return;
+    defer graphics.quitSdlCore();
+
     const dev_opt = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
         true,
@@ -1368,6 +1378,9 @@ test "UploadStagingBuffer.maybeShrinkIdle keeps warm and decays oversized" {
 
 test "UploadStagingBuffer.maybeShrinkIdle decays oversized storage only" {
     const decay_ms = UploadStagingBuffer.IDLE_DECAY_MS;
+    graphics.initSdlCore(true) catch return;
+    defer graphics.quitSdlCore();
+
     const dev_opt = sdl.gpu.Device.create(
         sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
         true,

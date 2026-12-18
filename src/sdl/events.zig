@@ -62,9 +62,47 @@ pub const event_type = struct {
 
 /// SDL configuration hints interface.
 pub const hint = struct {
-    /// Sets an SDL hint key-value pair, returning `true` on success.
+    /// Priority tier for SDL hint updates. Environment variables carry
+    /// `.override` priority in SDL3.
+    pub const Priority = enum(c.SDL_HintPriority) {
+        default = c.SDL_HINT_DEFAULT,
+        normal = c.SDL_HINT_NORMAL,
+        override = c.SDL_HINT_OVERRIDE,
+    };
+
+    /// Sets an SDL hint key-value pair at `.normal` priority, returning `true`
+    /// on success. Returns `false` if superseded by a higher-priority hint or
+    /// environment variable.
     pub fn set(name: [:0]const u8, value: [:0]const u8) bool {
         return c.SDL_SetHint(name.ptr, value.ptr);
+    }
+
+    /// Sets an SDL hint key-value pair at explicit `priority`, returning
+    /// `true` on success. Use `.override` to supersede environment variables.
+    pub fn setWithPriority(
+        name: [:0]const u8,
+        value: [:0]const u8,
+        priority: Priority,
+    ) bool {
+        return c.SDL_SetHintWithPriority(
+            name.ptr,
+            value.ptr,
+            @backingInt(priority),
+        );
+    }
+
+    /// Returns the current value of an SDL hint, or `null` if unset. The
+    /// returned slice is owned by SDL and stays valid until the hint changes
+    /// or `quit()` runs.
+    pub fn get(name: [:0]const u8) ?[:0]const u8 {
+        const raw = c.SDL_GetHint(name.ptr) orelse return null;
+        return std.mem.span(raw);
+    }
+
+    /// Resets an SDL hint back to its environment variable value (or unset),
+    /// returning `true` on success.
+    pub fn reset(name: [:0]const u8) bool {
+        return c.SDL_ResetHint(name.ptr);
     }
 };
 
@@ -293,4 +331,23 @@ test "POSIX signal handler captures SIGINT and restores disposition on quit" {
         std.posix.SIG.IGN,
         restored_int.handler.handler,
     );
+}
+
+test "hint priority override supersedes normal hints and resets cleanly" {
+    const key = "PENG_TEST_HINT_PRIORITY";
+    defer _ = hint.reset(key);
+
+    try std.testing.expect(hint.setWithPriority(key, "env_like", .override));
+    try std.testing.expectEqualStrings("env_like", hint.get(key).?);
+
+    // Normal-priority `set` must not replace an `.override` hint.
+    try std.testing.expect(!hint.set(key, "normal_val"));
+    try std.testing.expectEqualStrings("env_like", hint.get(key).?);
+
+    // `.override` replaces an existing `.override` hint.
+    try std.testing.expect(hint.setWithPriority(key, "forced", .override));
+    try std.testing.expectEqualStrings("forced", hint.get(key).?);
+
+    try std.testing.expect(hint.reset(key));
+    try std.testing.expectEqual(@as(?[:0]const u8, null), hint.get(key));
 }

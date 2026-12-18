@@ -1234,13 +1234,47 @@ fn logInitErr(comptime fmt: []const u8, args: anytype) void {
     }
 }
 
+// Returns `true` when every comma-separated entry in an SDL video driver list
+// is already a virtual headless driver (`offscreen` or `dummy`).
+fn isHeadlessVideoDriverSpec(driver_list: []const u8) bool {
+    if (driver_list.len == 0) return false;
+    var it = std.mem.splitScalar(u8, driver_list, ',');
+    while (it.next()) |driver| {
+        if (!std.mem.eql(u8, driver, "offscreen") and
+            !std.mem.eql(u8, driver, "dummy"))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Forces SDL3's `offscreen` video driver at `.override` priority for headless
+// sessions on Unix/Linux. Environment variables (including legacy
+// `SDL_VIDEODRIVER=wayland`) hold `SDL_HINT_OVERRIDE` priority in SDL3, so a
+// normal `SDL_SetHint` silently fails and breaks SSH/headless runs when
+// `WAYLAND_DISPLAY` is unset. Explicit headless specs (`dummy`, `offscreen`)
+// are preserved for sandboxed CI/Nix unit tests. Returns `true` when this call
+// applied an override so callers can reset the hint if initialization fails.
+fn configureHeadlessVideoDriver() bool {
+    if (builtin.os.tag == .macos or builtin.os.tag == .windows) return false;
+    if (sdl.hint.get("SDL_VIDEO_DRIVER")) |current| {
+        if (isHeadlessVideoDriverSpec(current)) return false;
+    }
+    return sdl.hint.setWithPriority("SDL_VIDEO_DRIVER", "offscreen", .override);
+}
+
 /// Initializes SDL3 subsystems (video and events) and TTF engine.
 /// Must be called before background workers start pushing SDL events or loading
 /// surfaces.
 pub fn initSdlCore(headless: bool) !void {
-    if (headless and builtin.os.tag != .macos and builtin.os.tag != .windows) {
-        _ = sdl.hint.set("SDL_VIDEO_DRIVER", "offscreen");
-    }
+    const overrode_video_driver = if (headless)
+        configureHeadlessVideoDriver()
+    else
+        false;
+    errdefer if (overrode_video_driver) {
+        _ = sdl.hint.reset("SDL_VIDEO_DRIVER");
+    };
     // Keep window close (SDL_EVENT_WINDOW_CLOSE_REQUESTED) distinct from
     // process termination (SDL_EVENT_QUIT from SIGINT/SIGTERM) so server mode
     // hides the window on close while exiting cleanly on termination signals.
@@ -1903,4 +1937,116 @@ test "RenderResources.snapshotMetrics combines pass and atlas telemetry" {
         @as(usize, 0),
         second_snap.last_ui_batch_count,
     );
+}
+
+test "isHeadlessVideoDriverSpec accepts only headless driver lists" {
+    try std.testing.expect(isHeadlessVideoDriverSpec("offscreen"));
+    try std.testing.expect(isHeadlessVideoDriverSpec("dummy"));
+    try std.testing.expect(isHeadlessVideoDriverSpec("offscreen,dummy"));
+    try std.testing.expect(isHeadlessVideoDriverSpec("dummy,offscreen"));
+    try std.testing.expect(!isHeadlessVideoDriverSpec(""));
+    try std.testing.expect(!isHeadlessVideoDriverSpec(","));
+    try std.testing.expect(!isHeadlessVideoDriverSpec("offscreen,"));
+    try std.testing.expect(!isHeadlessVideoDriverSpec("wayland"));
+    try std.testing.expect(!isHeadlessVideoDriverSpec("x11"));
+    try std.testing.expect(!isHeadlessVideoDriverSpec("wayland,offscreen"));
+    try std.testing.expect(!isHeadlessVideoDriverSpec("offscreen,wayland"));
+}
+
+test "configureHeadlessVideoDriver overrides windowed hints but keeps dummy" {
+    if (builtin.os.tag == .macos or builtin.os.tag == .windows) return;
+    defer _ = sdl.hint.reset("SDL_VIDEO_DRIVER");
+
+    // Simulate an exported desktop env var (`SDL_VIDEODRIVER=wayland`), which
+    // SDL3 registers at `.override` priority.
+    try std.testing.expect(
+        sdl.hint.setWithPriority("SDL_VIDEO_DRIVER", "wayland", .override),
+    );
+    try std.testing.expect(configureHeadlessVideoDriver());
+    try std.testing.expectEqualStrings(
+        "offscreen",
+        sdl.hint.get("SDL_VIDEO_DRIVER").?,
+    );
+
+    try std.testing.expect(
+        sdl.hint.setWithPriority("SDL_VIDEO_DRIVER", "wayland,x11", .override),
+    );
+    try std.testing.expect(configureHeadlessVideoDriver());
+    try std.testing.expectEqualStrings(
+        "offscreen",
+        sdl.hint.get("SDL_VIDEO_DRIVER").?,
+    );
+
+    // Preserve explicit headless driver requests (e.g. Nix/CI dummy tests).
+    try std.testing.expect(
+        sdl.hint.setWithPriority("SDL_VIDEO_DRIVER", "dummy", .override),
+    );
+    try std.testing.expect(!configureHeadlessVideoDriver());
+    try std.testing.expectEqualStrings(
+        "dummy",
+        sdl.hint.get("SDL_VIDEO_DRIVER").?,
+    );
+
+    try std.testing.expect(
+        sdl.hint.setWithPriority(
+            "SDL_VIDEO_DRIVER",
+            "offscreen,dummy",
+            .override,
+        ),
+    );
+    try std.testing.expect(!configureHeadlessVideoDriver());
+    try std.testing.expectEqualStrings(
+        "offscreen,dummy",
+        sdl.hint.get("SDL_VIDEO_DRIVER").?,
+    );
+}
+
+test "TextCache.acquireGlyphUpload sub-allocates, cycles per frame, and grows" {
+    initSdlCore(true) catch return;
+    defer quitSdlCore();
+
+    const dev = createGpuDevice(true) catch return;
+    defer dev.destroy();
+
+    const alloc = std.testing.allocator;
+    var cache: TextCache = .{};
+    defer cache.deinit(alloc, dev);
+
+    var temp_bufs: std.ArrayList(sdl.gpu.TransferBuffer) = .empty;
+    defer {
+        for (temp_bufs.items) |tb| dev.releaseTransferBuffer(tb);
+        temp_bufs.deinit(alloc);
+    }
+
+    // Frame 1: first upload allocates initial buffer (cycle = false)
+    cache.beginFrameGlyphUploads();
+    const s1 = cache.acquireGlyphUpload(dev, 13, alloc, &temp_bufs).?;
+    try std.testing.expectEqual(@as(usize, 0), s1.offset);
+    try std.testing.expect(!s1.cycle);
+    try std.testing.expectEqual(@as(usize, 0), temp_bufs.items.len);
+
+    // Same frame: second upload reuses buffer at 4-byte aligned offset (16)
+    const s2 = cache.acquireGlyphUpload(dev, 20, alloc, &temp_bufs).?;
+    try std.testing.expectEqual(s1.buffer, s2.buffer);
+    try std.testing.expectEqual(@as(usize, 16), s2.offset);
+    try std.testing.expect(!s2.cycle);
+
+    // Frame 2: reset offset -> first upload cycles existing buffer
+    cache.beginFrameGlyphUploads();
+    const s3 = cache.acquireGlyphUpload(dev, 32, alloc, &temp_bufs).?;
+    try std.testing.expectEqual(s1.buffer, s3.buffer);
+    try std.testing.expectEqual(@as(usize, 0), s3.offset);
+    try std.testing.expect(s3.cycle);
+
+    // Overflow past initial_glyph_staging_bytes defers old buffer to temp_bufs
+    const s4 = cache.acquireGlyphUpload(
+        dev,
+        text_cache.initial_glyph_staging_bytes,
+        alloc,
+        &temp_bufs,
+    ).?;
+    try std.testing.expectEqual(@as(usize, 0), s4.offset);
+    try std.testing.expect(!s4.cycle);
+    try std.testing.expectEqual(@as(usize, 1), temp_bufs.items.len);
+    try std.testing.expectEqual(s1.buffer, temp_bufs.items[0]);
 }
