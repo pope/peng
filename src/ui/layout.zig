@@ -519,7 +519,7 @@ fn renderBottomOverlayBar(
     if (has_title) {
         try renderTitlePill(
             list,
-            FRect{
+            .{
                 .x = start_x,
                 .y = bar_y,
                 .w = title_pill_w,
@@ -538,7 +538,7 @@ fn renderBottomOverlayBar(
             if (has_title) start_x + title_pill_w + 12.0 else start_x;
         try renderSnackbarPill(
             list,
-            FRect{
+            .{
                 .x = snack_x,
                 .y = bar_y,
                 .w = snackbar_w,

@@ -148,13 +148,13 @@ fn compareScreenshots(
                 .{ mismatched_pixels, pct, max_tolerance_pct },
             );
         }
-        return CompareResult{
+        return .{
             .mismatched_pixels = mismatched_pixels,
             .pct = pct,
         };
     }
 
-    return CompareResult{
+    return .{
         .mismatched_pixels = 0,
         .pct = 0.0,
     };

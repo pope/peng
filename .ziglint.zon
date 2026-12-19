@@ -2,8 +2,6 @@
     // Temporarily disabled rules with existing violations; remove each entry
     // as its dedicated cleanup CL lands.
     .rules = .{
-        // Prefer `.{...}` when type is known from context.
-        .Z010 = .{ .enabled = false },
         // Deprecated standard library calls.
         .Z011 = .{ .enabled = false },
         // Avoid `try` directly in `return`.

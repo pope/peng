@@ -525,7 +525,7 @@ pub fn pollFrameInput(
         wait_sleep,
     );
 
-    return FrameInput{
+    return .{
         .win_w = @as(f32, @floatFromInt(win_size.w)),
         .win_h = @as(f32, @floatFromInt(win_size.h)),
         .scale_x = scale_x,

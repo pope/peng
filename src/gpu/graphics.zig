@@ -1390,7 +1390,7 @@ pub fn initGraphicsAndWindow(
         }
     }
 
-    return GraphicsSetup{
+    return .{
         .window = win_setup.window,
         .gpu_device = dev,
         .initial_dpi_scale = win_setup.initial_dpi_scale,
@@ -1765,7 +1765,7 @@ pub fn initGpuResources(
         _ = cmd_buf_wrapper.submit();
     }
 
-    return RenderResources{
+    return .{
         .io = io,
         .device = dev,
         .swapchain_format = target_format,

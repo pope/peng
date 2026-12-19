@@ -193,7 +193,7 @@ pub fn intersectScissor(a: Rect, b: Rect) Rect {
     const y1 = @max(a.y, b.y);
     const x2 = @min(a.x +| a.w, b.x +| b.w);
     const y2 = @min(a.y +| a.h, b.y +| b.h);
-    return Rect{
+    return .{
         .x = x1,
         .y = y1,
         .w = @max(0, x2 -| x1),
@@ -1484,11 +1484,11 @@ test "isScissorInvisible detects non-visible scissor bounds" {
     // Zero or negative window dimensions
     try std.testing.expect(isScissorInvisible(
         null,
-        PhysicalDims{ .w = 0.0, .h = 800.0 },
+        .{ .w = 0.0, .h = 800.0 },
     ));
     try std.testing.expect(isScissorInvisible(
         null,
-        PhysicalDims{ .w = 1000.0, .h = -10.0 },
+        .{ .w = 1000.0, .h = -10.0 },
     ));
 
     // Normal visible scissor

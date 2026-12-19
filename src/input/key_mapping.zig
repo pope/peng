@@ -232,7 +232,7 @@ pub fn updateDirectionalPan(
     const dy = dir.y * step_dist;
     if (dx == 0.0 and dy == 0.0) return null;
 
-    return PanDelta{ .dx = dx, .dy = dy };
+    return .{ .dx = dx, .dy = dy };
 }
 
 pub inline fn isZoomKey(key: Key) bool {
@@ -377,7 +377,7 @@ pub fn updateZoomMotion(
         return null;
     }
 
-    return ZoomDelta{
+    return .{
         .ratio = clamped_zoom / current_zoom,
     };
 }
