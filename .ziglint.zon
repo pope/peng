@@ -8,8 +8,6 @@
         .Z010 = .{ .enabled = false },
         // Deprecated standard library calls.
         .Z011 = .{ .enabled = false },
-        // Public function exposes a private type.
-        .Z012 = .{ .enabled = false },
         // Avoid `try` directly in `return`.
         .Z017 = .{ .enabled = false },
         // Redundant `@as` when type is already known from context.
