@@ -70,15 +70,12 @@ pub const LocationBytes = struct {
     }
 
     /// Frees heap-allocated buffer if present.
-    // ziglint-ignore: Z030
     pub fn deinit(self: *LocationBytes, allocator: std.mem.Allocator) void {
         switch (self.storage) {
-            .owned => |buf| {
-                allocator.free(buf);
-                self.storage = .{ .borrowed = &.{} };
-            },
+            .owned => |buf| allocator.free(buf),
             .borrowed => {},
         }
+        self.* = undefined;
     }
 
     /// Returns `true` when satisfied zero-copy from the initial header buffer.

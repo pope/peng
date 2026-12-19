@@ -382,16 +382,13 @@ pub const ServerSocket = union(enum) {
     default_socket,
     custom_socket: []const u8,
 
-    /// Frees any owned custom socket path and resets to `.default_socket`.
-    // ziglint-ignore: Z030
+    /// Frees any owned custom socket path.
     pub fn deinit(self: *ServerSocket, gpa: std.mem.Allocator) void {
         switch (self.*) {
             .default_socket => {},
-            .custom_socket => |p| {
-                gpa.free(p);
-                self.* = .default_socket;
-            },
+            .custom_socket => |p| gpa.free(p),
         }
+        self.* = undefined;
     }
 };
 
@@ -443,20 +440,14 @@ pub const IpcMode = union(enum) {
         };
     }
 
-    /// Frees any owned custom socket path string and resets to `.disabled`.
-    // ziglint-ignore: Z030
+    /// Frees any owned custom socket path string.
     pub fn deinit(self: *IpcMode, gpa: std.mem.Allocator) void {
         switch (self.*) {
             .disabled, .pid_socket => {},
-            .custom_socket => |p| {
-                gpa.free(p);
-                self.* = .disabled;
-            },
-            .server => |*srv| {
-                srv.socket.deinit(gpa);
-                self.* = .disabled;
-            },
+            .custom_socket => |p| gpa.free(p),
+            .server => |*srv| srv.socket.deinit(gpa),
         }
+        self.* = undefined;
     }
 };
 
@@ -481,13 +472,10 @@ pub const ParsedArgs = union(enum) {
         thumb_size: ?ThumbTier = null,
 
         /// Frees allocated memory associated with parsed launch options.
-        // ziglint-ignore: Z030
         pub fn deinit(self: *Run, gpa: std.mem.Allocator) void {
-            if (self.arg_path) |p| {
-                gpa.free(p);
-                self.arg_path = null;
-            }
+            if (self.arg_path) |p| gpa.free(p);
             self.ipc_mode.deinit(gpa);
+            self.* = undefined;
         }
     };
 
@@ -527,15 +515,12 @@ pub const ParsedIpcArgs = union(enum) {
 
         /// Frees allocated memory for the socket path, command string, and
         /// command argument slices.
-        // ziglint-ignore: Z030
         pub fn deinit(self: *Send, gpa: std.mem.Allocator) void {
-            if (self.socket_path) |p| {
-                gpa.free(p);
-                self.socket_path = null;
-            }
+            if (self.socket_path) |p| gpa.free(p);
             gpa.free(self.command);
             for (self.command_args) |arg| gpa.free(arg);
             gpa.free(self.command_args);
+            self.* = undefined;
         }
     };
 
@@ -1063,15 +1048,12 @@ pub const PreviewDestination = union(enum) {
     };
 
     /// Releases owned output path memory when targeting `.output_file`.
-    // ziglint-ignore: Z030
     pub fn deinit(self: *PreviewDestination, gpa: std.mem.Allocator) void {
         switch (self.*) {
-            .output_file => |p| {
-                gpa.free(p);
-                self.* = .{ .terminal = .{} };
-            },
+            .output_file => |p| gpa.free(p),
             .terminal => {},
         }
+        self.* = undefined;
     }
 };
 
@@ -1371,12 +1353,9 @@ pub const PrecacheArgs = union(enum) {
         thumb_size: ?ThumbTier = null,
 
         /// Releases owned path memory.
-        // ziglint-ignore: Z030
         pub fn deinit(self: *Run, gpa: std.mem.Allocator) void {
-            if (self.path) |p| {
-                gpa.free(p);
-                self.path = null;
-            }
+            if (self.path) |p| gpa.free(p);
+            self.* = undefined;
         }
     };
 

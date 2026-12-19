@@ -46,12 +46,10 @@ pub const TuiCliArgs = union(enum) {
 
         /// Releases owned `path` and `log_file` strings allocated by
         /// `parseArgs`.
-        // ziglint-ignore: Z030
         pub fn deinit(self: *Run, allocator: std.mem.Allocator) void {
             if (self.path) |p| allocator.free(p);
             if (self.log_file) |lf| allocator.free(lf);
-            self.path = null;
-            self.log_file = null;
+            self.* = undefined;
         }
     };
 

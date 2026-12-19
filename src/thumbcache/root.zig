@@ -342,15 +342,12 @@ pub const ThumbCacheConfig = union(enum) {
     }
 
     /// Releases owned directory path memory and transitions to `.disabled`.
-    // ziglint-ignore: Z030
     pub fn deinit(self: *ThumbCacheConfig, allocator: std.mem.Allocator) void {
         switch (self.*) {
             .disabled => {},
-            .enabled => |cfg| {
-                allocator.free(cfg.cache_dir);
-                self.* = .disabled;
-            },
+            .enabled => |cfg| allocator.free(cfg.cache_dir),
         }
+        self.* = undefined;
     }
 };
 

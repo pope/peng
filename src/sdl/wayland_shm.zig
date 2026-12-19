@@ -157,11 +157,11 @@ const WlApi = struct {
         };
     }
 
-    fn deinit(self: *WlApi) void { // ziglint-ignore: Z030
+    fn deinit(self: *WlApi) void {
         if (self.dl_handle) |h| {
             _ = cDlclose(h);
-            self.dl_handle = null;
         }
+        self.* = undefined;
     }
 };
 
@@ -503,8 +503,11 @@ pub const ShmPresenter = struct {
 
     /// Destroys all SHM pools, buffers, memory mappings, and the `wl_shm`
     /// proxy cleanly prior to Vulkan swapchain handoff or window teardown.
-    pub fn deinit(self: *ShmPresenter) void { // ziglint-ignore: Z030
-        if (comptime !is_linux) return;
+    pub fn deinit(self: *ShmPresenter) void {
+        if (comptime !is_linux) {
+            self.* = undefined;
+            return;
+        }
         if (self.applied_buffer_scale != 1) {
             _ = self.api.proxy_marshal_flags(
                 self.surface,
@@ -526,7 +529,7 @@ pub const ShmPresenter = struct {
         self.api.proxy_destroy(self.shm);
         _ = self.api.display_flush(self.display);
         self.api.deinit();
-        self.has_committed = false;
+        self.* = undefined;
     }
 };
 
