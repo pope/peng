@@ -34,7 +34,7 @@ fn renderStatRow(
     value: []const u8,
     measure_data: *const MeasureTextUserData,
 ) !void {
-    var row_rect = FRect{
+    var row_rect: FRect = .{
         .x = cursor_x,
         .y = cursor_y,
         .w = content_w,
@@ -133,7 +133,7 @@ const HudCard = struct {
     ) !void {
         std.debug.assert(!self.finished);
         self.finished = true;
-        const card_rect = FRect{
+        const card_rect: FRect = .{
             .x = self.card_x,
             .y = self.card_y,
             .w = self.card_w,
@@ -183,7 +183,7 @@ fn renderFloatingHudHeader(
         .font_id = 0,
     });
 
-    const close_rect = FRect{
+    const close_rect: FRect = .{
         .x = cursor_x + content_w - 24.0,
         .y = cursor_y,
         .w = 24.0,
@@ -529,7 +529,7 @@ fn renderAtlasOverlay(
     try hud.addRow("Cached Glyphs", glyphs_str);
 
     hud.cursor_y += 6.0;
-    const preview_rect = FRect{
+    const preview_rect: FRect = .{
         .x = hud.content_x + @round((hud.content_w - preview_size) * 0.5),
         .y = hud.cursor_y,
         .w = preview_size,
@@ -926,10 +926,10 @@ test "renderStatsOverlay emits per-phase frame timings and max spikes" {
     var interaction_inst: state.InteractionState = .{};
     interaction_inst.beginFrameLayout();
 
-    var overlays = state.OverlayState{};
+    var overlays: state.OverlayState = .{};
     overlays.stats_panel.visible = true;
 
-    const model = UiViewModel{
+    const model: UiViewModel = .{
         .is_fullscreen = false,
         .is_loading_files = false,
         .overlays = overlays,
@@ -956,9 +956,9 @@ test "renderStatsOverlay emits per-phase frame timings and max spikes" {
         },
     };
 
-    var draw_list = UiDrawList{ .allocator = frame_alloc };
-    const measure_data = MeasureTextUserData{};
-    const dims = LogicalDims{ .w = 1024.0, .h = 768.0 };
+    var draw_list: UiDrawList = .{ .allocator = frame_alloc };
+    const measure_data: MeasureTextUserData = .{};
+    const dims: LogicalDims = .{ .w = 1024.0, .h = 768.0 };
     try renderStatsOverlay(
         &interaction_inst,
         &draw_list,
@@ -1051,15 +1051,15 @@ test "renderStatsOverlay formats active and settled PresentCadence" {
     var pal_state = try PaletteState.init(std.testing.allocator);
     defer pal_state.deinit(std.testing.allocator);
 
-    var overlays = state.OverlayState{};
+    var overlays: state.OverlayState = .{};
     overlays.stats_panel.visible = true;
-    const dims = LogicalDims{ .w = 1024.0, .h = 768.0 };
-    const measure_data = MeasureTextUserData{};
+    const dims: LogicalDims = .{ .w = 1024.0, .h = 768.0 };
+    const measure_data: MeasureTextUserData = .{};
 
     // 1. Latched swapchain FPS -> "120.0 FPS"
     var interaction_active: state.InteractionState = .{};
     interaction_active.beginFrameLayout();
-    var list_active = UiDrawList{ .allocator = frame_alloc };
+    var list_active: UiDrawList = .{ .allocator = frame_alloc };
     try renderStatsOverlay(
         &interaction_active,
         &list_active,
@@ -1086,7 +1086,7 @@ test "renderStatsOverlay formats active and settled PresentCadence" {
     // 2. Settled idle with last FPS -> "Idle (last 120.0 FPS)"
     var interaction_idle: state.InteractionState = .{};
     interaction_idle.beginFrameLayout();
-    var list_idle = UiDrawList{ .allocator = frame_alloc };
+    var list_idle: UiDrawList = .{ .allocator = frame_alloc };
     try renderStatsOverlay(
         &interaction_idle,
         &list_idle,
@@ -1150,19 +1150,19 @@ test "renderInfoOverlay formats archive, RAW+JPG pair, and failed entries" {
         .entry = .{ .filesystem = .{ .path = "/photos/broken.png" } },
     });
 
-    var overlays = state.OverlayState{};
+    var overlays: state.OverlayState = .{};
     overlays.info_panel.visible = true;
     overlays.info_panel.offset_x = 24.0;
     overlays.info_panel.offset_y = 32.0;
-    const draw_dims = LogicalDims{ .w = 800.0, .h = 600.0 };
-    const measure_data = MeasureTextUserData{};
+    const draw_dims: LogicalDims = .{ .w = 800.0, .h = 600.0 };
+    const measure_data: MeasureTextUserData = .{};
 
     // 1. Archive entry with manga mode, compare mode, and pick classification.
-    var vp1 = state.ViewportParams{};
+    var vp1: state.ViewportParams = .{};
     vp1.compare_original = true;
     var inter1: state.InteractionState = .{};
     inter1.beginFrameLayout();
-    var list1 = UiDrawList{ .allocator = frame_alloc };
+    var list1: UiDrawList = .{ .allocator = frame_alloc };
     try renderInfoOverlay(
         &inter1,
         &list1,
@@ -1202,7 +1202,7 @@ test "renderInfoOverlay formats archive, RAW+JPG pair, and failed entries" {
     // 2. RAW+JPG pair with Sony ARW sensor dims while decoding preview.
     var inter2: state.InteractionState = .{};
     inter2.beginFrameLayout();
-    var list2 = UiDrawList{ .allocator = frame_alloc };
+    var list2: UiDrawList = .{ .allocator = frame_alloc };
     try renderInfoOverlay(
         &inter2,
         &list2,
@@ -1244,7 +1244,7 @@ test "renderInfoOverlay formats archive, RAW+JPG pair, and failed entries" {
     // 3. Failed filesystem entry displays "Failed" status rows.
     var inter3: state.InteractionState = .{};
     inter3.beginFrameLayout();
-    var list3 = UiDrawList{ .allocator = frame_alloc };
+    var list3: UiDrawList = .{ .allocator = frame_alloc };
     try renderInfoOverlay(
         &inter3,
         &list3,
@@ -1285,15 +1285,15 @@ test "renderAtlasOverlay emits atlas metrics, preview, and hit rects" {
     var pal_state = try PaletteState.init(allocator);
     defer pal_state.deinit(allocator);
 
-    var overlays = state.OverlayState{};
+    var overlays: state.OverlayState = .{};
     overlays.atlas_panel.visible = true;
     overlays.atlas_panel.offset_x = 40.0;
     overlays.atlas_panel.offset_y = 50.0;
 
     var inter: state.InteractionState = .{};
     inter.beginFrameLayout();
-    var list = UiDrawList{ .allocator = frame_alloc };
-    const measure_data = MeasureTextUserData{};
+    var list: UiDrawList = .{ .allocator = frame_alloc };
+    const measure_data: MeasureTextUserData = .{};
     try renderAtlasOverlay(
         &inter,
         &list,

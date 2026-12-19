@@ -505,7 +505,7 @@ fn runPngFilterDispatch(
         return error.ReadbackSizeOverflow;
     };
 
-    const params = PngFilterParams{
+    const params: PngFilterParams = .{
         .reg_x = reg.x,
         .reg_y = reg.y,
         .width = reg.w,
@@ -656,7 +656,7 @@ pub fn packRgb24OrDownloadRgba(
         return error.ReadbackSizeOverflow;
 
     const dev = gpu_res.device;
-    const params = PackRgb24Params{
+    const params: PackRgb24Params = .{
         .reg_x = reg.x,
         .reg_y = reg.y,
         .width = reg.w,
@@ -755,7 +755,7 @@ pub fn quantizeSixelAndDownloadTexture(
         return error.ReadbackSizeOverflow;
 
     const dev = gpu_res.device;
-    const params = SixelQuantParams{
+    const params: SixelQuantParams = .{
         .reg_x = reg.x,
         .reg_y = reg.y,
         .width = reg.w,
@@ -831,7 +831,7 @@ test "OffscreenTarget reuses handle and downloadTexture reads clear color" {
     var target: graphics.OffscreenTarget = .unallocated;
     defer _ = target.release(dev);
 
-    const dims = PositiveDimsU32{ .w = 4, .h = 2 };
+    const dims: PositiveDimsU32 = .{ .w = 4, .h = 2 };
     const tex1 = try target.ensure(dev, dims, .rgba8_unorm);
     const tex2 = try target.ensure(dev, dims, .rgba8_unorm);
     try std.testing.expect(tex1.eql(tex2));
@@ -844,7 +844,7 @@ test "OffscreenTarget reuses handle and downloadTexture reads clear color" {
 
     const cmd = dev.acquireCommandBuffer() orelse
         return error.CommandBufferAcquisitionFailed;
-    const attachment = sdl.gpu.ColorTargetAttachment{
+    const attachment: sdl.gpu.ColorTargetAttachment = .{
         .texture = tex1,
         .clear_color = .{ .r = 1.0, .g = 0.0, .b = 0.0, .a = 1.0 },
         .load_op = .clear,
@@ -879,11 +879,11 @@ test "OffscreenTarget reuses handle and downloadTexture reads clear color" {
     }
 
     // Resize reallocates offscreen target and grows download transfer buffer.
-    const big_dims = PositiveDimsU32{ .w = 8, .h = 4 };
+    const big_dims: PositiveDimsU32 = .{ .w = 8, .h = 4 };
     const tex3 = try target.ensure(dev, big_dims, .rgba8_unorm);
     const cmd2 = dev.acquireCommandBuffer() orelse
         return error.CommandBufferAcquisitionFailed;
-    const attachment2 = sdl.gpu.ColorTargetAttachment{
+    const attachment2: sdl.gpu.ColorTargetAttachment = .{
         .texture = tex3,
         .clear_color = .{ .r = 0.0, .g = 1.0, .b = 0.0, .a = 1.0 },
         .load_op = .clear,

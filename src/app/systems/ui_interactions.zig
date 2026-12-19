@@ -142,7 +142,7 @@ test "sysProcessUiInteractions cancels slider drag when palette opens" {
         },
     };
 
-    const frame_input = FrameInput{
+    const frame_input: FrameInput = .{
         .win_w = 800,
         .win_h = 600,
         .scale_x = 1.0,

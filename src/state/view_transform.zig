@@ -844,11 +844,11 @@ fn verifyViewTransformInvariants(
 }
 
 fn fuzzViewTransform(_: void, smith: *std.testing.Smith) !void {
-    const raw = PhysicalDims{
+    const raw: PhysicalDims = .{
         .w = @floatFromInt(smith.valueRangeAtMost(u16, 16, 8192)),
         .h = @floatFromInt(smith.valueRangeAtMost(u16, 16, 8192)),
     };
-    const view = PhysicalDims{
+    const view: PhysicalDims = .{
         .w = @floatFromInt(smith.valueRangeAtMost(u16, 16, 4096)),
         .h = @floatFromInt(smith.valueRangeAtMost(u16, 16, 4096)),
     };
@@ -875,11 +875,11 @@ test "property state view_transform across presets, rotations, and UV crops" {
     };
 
     for (0..128) |_| {
-        const raw = PhysicalDims{
+        const raw: PhysicalDims = .{
             .w = @floatFromInt(rng.intRangeAtMost(u16, 16, 8192)),
             .h = @floatFromInt(rng.intRangeAtMost(u16, 16, 8192)),
         };
-        const view = PhysicalDims{
+        const view: PhysicalDims = .{
             .w = @floatFromInt(rng.intRangeAtMost(u16, 16, 4096)),
             .h = @floatFromInt(rng.intRangeAtMost(u16, 16, 4096)),
         };

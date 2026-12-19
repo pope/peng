@@ -307,7 +307,7 @@ test "paletteScanWorker - Stage 1 dir load and Stage 2 folder counts" {
         .{tmp.sub_path},
     );
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
 
     var current_gen: std.atomic.Value(usize) = .init(42);
@@ -415,7 +415,7 @@ test "paletteScanWorker - walk_up_if_empty steps up and sets preselect" {
         .{tmp_dir},
     );
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
 
     var current_gen: std.atomic.Value(usize) = .init(7);
@@ -473,7 +473,7 @@ test "paletteScanWorker - prunes early when current_generation increments" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
 
     var current_gen: std.atomic.Value(usize) = .init(43);
@@ -531,7 +531,7 @@ test "paletteScanWorker - multi-step walk_up and resolve_child_from" {
         .{tmp_dir},
     );
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
 
     var current_gen: std.atomic.Value(usize) = .init(1);

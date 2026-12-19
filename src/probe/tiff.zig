@@ -921,7 +921,7 @@ pub fn probeTiffSource(
         );
     }
 
-    var res = RawHeaderProbe{
+    var res: RawHeaderProbe = .{
         .sensor_dims = if (best_w != null and best_h != null) .{
             .w = @floatFromInt(best_w.?),
             .h = @floatFromInt(best_h.?),
@@ -1502,7 +1502,7 @@ test "TIFF container direct parsing and extractTiffRawPreviews" {
 }
 
 test "SubIfdList capacity clamping on overflow" {
-    var list = SubIfdList{};
+    var list: SubIfdList = .{};
     var i: u32 = 0;
     while (i < 8) : (i += 1) {
         list.append(100 + i);

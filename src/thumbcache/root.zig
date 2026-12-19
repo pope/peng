@@ -1281,7 +1281,7 @@ pub fn precachePathsParallel(
 ) PrecacheStats {
     if (paths.len == 0) return .{};
 
-    var ctx = ParallelPrecacheContext{
+    var ctx: ParallelPrecacheContext = .{
         .allocator = allocator,
         .io = io,
         .cfg = cfg,

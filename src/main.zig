@@ -527,7 +527,7 @@ const AppGraphicsAndState = struct {
         // 3. Pinned In-Place State Initialization & Early Path Scan / Decode Launch
         const start_hidden = parsed.ipc_mode.isServer() and
             parsed.arg_path == null;
-        const defaults = state_pkg.ViewerDefaults{
+        const defaults: state_pkg.ViewerDefaults = .{
             .default_scale = parsed.default_scale,
             .enable_blur = parsed.enable_blur,
             .show_title = parsed.show_title,

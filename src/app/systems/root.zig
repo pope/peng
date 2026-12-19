@@ -48,7 +48,7 @@ pub fn runUpdatePhase(
     frame_allocator: std.mem.Allocator,
     parsed_test_mode: bool,
 ) !UpdatePhaseTimings {
-    const ctx = FrameContext{
+    const ctx: FrameContext = .{
         .state = app_state,
         .frame_allocator = frame_allocator,
         .input = input_frame,

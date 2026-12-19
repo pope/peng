@@ -704,7 +704,7 @@ fn renderBatchPass(
     clear_color: sdl.gpu.FColor,
 ) bool {
     const alpha_mode = PassAlphaMode.fromClearAlpha(clear_color.a);
-    const color_target = sdl.gpu.ColorTargetAttachment{
+    const color_target: sdl.gpu.ColorTargetAttachment = .{
         .texture = target_tex,
         .clear_color = clear_color,
         .load_op = .clear,
@@ -747,7 +747,7 @@ fn runBlurFilterPass(
     dst_dims: PositiveDimsU32,
     radius: f32,
 ) bool {
-    const target = sdl.gpu.ColorTargetAttachment{
+    const target: sdl.gpu.ColorTargetAttachment = .{
         .texture = target_tex,
         .clear_color = .{ .r = 0.0, .g = 0.0, .b = 0.0, .a = 1.0 },
         .load_op = .dont_care,
@@ -769,7 +769,7 @@ fn runBlurFilterPass(
         .offset = 0,
     }});
 
-    const ubo = BlurUniforms{
+    const ubo: BlurUniforms = .{
         .texel_size_x = 1.0 / @as(f32, @floatFromInt(src_dims.w)),
         .texel_size_y = 1.0 / @as(f32, @floatFromInt(src_dims.h)),
         .radius = radius,
@@ -908,7 +908,7 @@ fn executeRenderPass(
     // Pass 4: Composite onto swapchain (blit sharp base scene quad + draw
     // remaining overlay batches on top)
     {
-        const final_target = sdl.gpu.ColorTargetAttachment{
+        const final_target: sdl.gpu.ColorTargetAttachment = .{
             .texture = swap_tex,
             .clear_color = clear_color,
             .load_op = switch (alpha_mode) {
@@ -1212,7 +1212,7 @@ fn executeFrameImpl(
             };
         }
 
-        const target_dims = PositiveDimsU32{
+        const target_dims: PositiveDimsU32 = .{
             .w = target_w,
             .h = target_h,
         };
@@ -1405,8 +1405,8 @@ fn executeFrameImpl(
 }
 
 test "intersectScissor computes correct overlapping rectangle" {
-    const a = Rect{ .x = 10, .y = 20, .w = 100, .h = 100 };
-    const b = Rect{ .x = 50, .y = 60, .w = 100, .h = 100 };
+    const a: Rect = .{ .x = 10, .y = 20, .w = 100, .h = 100 };
+    const b: Rect = .{ .x = 50, .y = 60, .w = 100, .h = 100 };
     const res = intersectScissor(a, b);
     try std.testing.expectEqual(@as(i32, 50), res.x);
     try std.testing.expectEqual(@as(i32, 60), res.y);
@@ -1414,14 +1414,14 @@ test "intersectScissor computes correct overlapping rectangle" {
     try std.testing.expectEqual(@as(i32, 60), res.h);
 
     // Disjoint rectangles
-    const c = Rect{ .x = 200, .y = 200, .w = 50, .h = 50 };
+    const c: Rect = .{ .x = 200, .y = 200, .w = 50, .h = 50 };
     const disjoint = intersectScissor(a, c);
     try std.testing.expectEqual(@as(i32, 0), disjoint.w);
     try std.testing.expectEqual(@as(i32, 0), disjoint.h);
 
     // Negative coordinates and partial overlap
-    const neg1 = Rect{ .x = -20, .y = -20, .w = 50, .h = 50 };
-    const neg2 = Rect{ .x = 0, .y = 0, .w = 50, .h = 50 };
+    const neg1: Rect = .{ .x = -20, .y = -20, .w = 50, .h = 50 };
+    const neg2: Rect = .{ .x = 0, .y = 0, .w = 50, .h = 50 };
     const neg_res = intersectScissor(neg1, neg2);
     try std.testing.expectEqual(@as(i32, 0), neg_res.x);
     try std.testing.expectEqual(@as(i32, 0), neg_res.y);
@@ -1430,10 +1430,10 @@ test "intersectScissor computes correct overlapping rectangle" {
 }
 
 test "clipScissorToTarget clamps both width and height during window resize" {
-    const target = PositiveDimsU32{ .w = 800, .h = 500 };
+    const target: PositiveDimsU32 = .{ .w = 800, .h = 500 };
 
     // Scissor taller and wider than swapchain target (window shrank on resize)
-    const oversized = Rect{ .x = 0, .y = 0, .w = 1000, .h = 700 };
+    const oversized: Rect = .{ .x = 0, .y = 0, .w = 1000, .h = 700 };
     const clipped = clipScissorToTarget(oversized, target).?;
     try std.testing.expectEqual(@as(i32, 0), clipped.x);
     try std.testing.expectEqual(@as(i32, 0), clipped.y);
@@ -1441,7 +1441,7 @@ test "clipScissorToTarget clamps both width and height during window resize" {
     try std.testing.expectEqual(@as(i32, 500), clipped.h);
 
     // Offset scissor overflowing bottom-right edge
-    const offset_sc = Rect{ .x = 600, .y = 350, .w = 300, .h = 250 };
+    const offset_sc: Rect = .{ .x = 600, .y = 350, .w = 300, .h = 250 };
     const clipped_offset = clipScissorToTarget(offset_sc, target).?;
     try std.testing.expectEqual(@as(i32, 600), clipped_offset.x);
     try std.testing.expectEqual(@as(i32, 350), clipped_offset.y);
@@ -1449,7 +1449,7 @@ test "clipScissorToTarget clamps both width and height during window resize" {
     try std.testing.expectEqual(@as(i32, 150), clipped_offset.h);
 
     // Negative origin extending past target
-    const neg_sc = Rect{ .x = -50, .y = -100, .w = 900, .h = 700 };
+    const neg_sc: Rect = .{ .x = -50, .y = -100, .w = 900, .h = 700 };
     const clipped_neg = clipScissorToTarget(neg_sc, target).?;
     try std.testing.expectEqual(@as(i32, 0), clipped_neg.x);
     try std.testing.expectEqual(@as(i32, 0), clipped_neg.y);
@@ -1457,16 +1457,16 @@ test "clipScissorToTarget clamps both width and height during window resize" {
     try std.testing.expectEqual(@as(i32, 500), clipped_neg.h);
 
     // Completely outside target returns null
-    const out_right = Rect{ .x = 800, .y = 0, .w = 100, .h = 100 };
-    const out_bottom = Rect{ .x = 0, .y = 500, .w = 100, .h = 100 };
+    const out_right: Rect = .{ .x = 800, .y = 0, .w = 100, .h = 100 };
+    const out_bottom: Rect = .{ .x = 0, .y = 500, .w = 100, .h = 100 };
     try std.testing.expect(clipScissorToTarget(out_right, target) == null);
     try std.testing.expect(clipScissorToTarget(out_bottom, target) == null);
 }
 
 test "scissorEqual compares rectangles correctly" {
-    const r1 = Rect{ .x = 10, .y = 20, .w = 30, .h = 40 };
-    const r2 = Rect{ .x = 10, .y = 20, .w = 30, .h = 40 };
-    const r3 = Rect{ .x = 11, .y = 20, .w = 30, .h = 40 };
+    const r1: Rect = .{ .x = 10, .y = 20, .w = 30, .h = 40 };
+    const r2: Rect = .{ .x = 10, .y = 20, .w = 30, .h = 40 };
+    const r3: Rect = .{ .x = 11, .y = 20, .w = 30, .h = 40 };
 
     try std.testing.expect(scissorEqual(null, null));
     try std.testing.expect(!scissorEqual(null, r1));
@@ -1476,7 +1476,7 @@ test "scissorEqual compares rectangles correctly" {
 }
 
 test "isScissorInvisible detects non-visible scissor bounds" {
-    const full_dims = PhysicalDims{ .w = 1000.0, .h = 800.0 };
+    const full_dims: PhysicalDims = .{ .w = 1000.0, .h = 800.0 };
 
     // Null scissor is visible (covers full window)
     try std.testing.expect(!isScissorInvisible(null, full_dims));
@@ -1492,25 +1492,25 @@ test "isScissorInvisible detects non-visible scissor bounds" {
     ));
 
     // Normal visible scissor
-    const vis = Rect{ .x = 10, .y = 10, .w = 100, .h = 100 };
+    const vis: Rect = .{ .x = 10, .y = 10, .w = 100, .h = 100 };
     try std.testing.expect(!isScissorInvisible(vis, full_dims));
 
     // Zero or negative area
-    const zero_w = Rect{ .x = 10, .y = 10, .w = 0, .h = 100 };
+    const zero_w: Rect = .{ .x = 10, .y = 10, .w = 0, .h = 100 };
     try std.testing.expect(isScissorInvisible(zero_w, full_dims));
-    const neg_h = Rect{ .x = 10, .y = 10, .w = 100, .h = -5 };
+    const neg_h: Rect = .{ .x = 10, .y = 10, .w = 100, .h = -5 };
     try std.testing.expect(isScissorInvisible(neg_h, full_dims));
 
     // Off-screen to right/bottom
-    const off_r = Rect{ .x = 1000, .y = 10, .w = 100, .h = 100 };
+    const off_r: Rect = .{ .x = 1000, .y = 10, .w = 100, .h = 100 };
     try std.testing.expect(isScissorInvisible(off_r, full_dims));
-    const off_b = Rect{ .x = 10, .y = 800, .w = 100, .h = 100 };
+    const off_b: Rect = .{ .x = 10, .y = 800, .w = 100, .h = 100 };
     try std.testing.expect(isScissorInvisible(off_b, full_dims));
 
     // Off-screen to left/top
-    const off_l = Rect{ .x = -100, .y = 10, .w = 100, .h = 100 };
+    const off_l: Rect = .{ .x = -100, .y = 10, .w = 100, .h = 100 };
     try std.testing.expect(isScissorInvisible(off_l, full_dims));
-    const off_t = Rect{ .x = 10, .y = -100, .w = 100, .h = 100 };
+    const off_t: Rect = .{ .x = 10, .y = -100, .w = 100, .h = 100 };
     try std.testing.expect(isScissorInvisible(off_t, full_dims));
 }
 

@@ -207,7 +207,7 @@ test "scanDirectoryThreadSafe - discovers and sorts images, ignores non-images" 
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
 
     scanDirectoryThreadSafe(&workers, allocator, io, "testfiles/images", true);
@@ -235,7 +235,7 @@ test "pathScanWorker - directory scan result event generation" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
 
     var active_scans = std.atomic.Value(usize).init(1);
@@ -393,7 +393,7 @@ test "pathScanWorker cooperative cancellation cleans up scan_arena" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
 
     var cur_gen = std.atomic.Value(usize).init(10);
@@ -408,7 +408,7 @@ test "pathScanWorker cooperative cancellation cleans up scan_arena" {
     // 1. Directory scan mid-scan cooperative cancellation:
     // CancellingAllocator triggers generation increment after scan_arena
     // genuinely allocates heap memory for discovered entries.
-    var dir_canceller = CancellingAllocator{
+    var dir_canceller: CancellingAllocator = .{
         .backing = allocator,
         .cancel_gen = &cur_gen,
         .trigger_after_allocs = 3,
@@ -440,7 +440,7 @@ test "pathScanWorker cooperative cancellation cleans up scan_arena" {
     // scanCbzImageEntries is allocating entries in scan_arena.
     cur_gen.store(20, .release);
     active_scans.store(1, .release);
-    var cbz_canceller = CancellingAllocator{
+    var cbz_canceller: CancellingAllocator = .{
         .backing = allocator,
         .cancel_gen = &cur_gen,
         .trigger_after_allocs = 3,

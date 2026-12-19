@@ -178,7 +178,7 @@ test "formatSize" {
 }
 
 test "truncateFilename fallback without fonts" {
-    const data = MeasureTextUserData{};
+    const data: MeasureTextUserData = .{};
     const res = truncateFilename(
         std.testing.allocator,
         "very_long_filename.png",
@@ -190,7 +190,7 @@ test "truncateFilename fallback without fonts" {
 }
 
 test "truncateDirectory fallback without fonts" {
-    const data = MeasureTextUserData{};
+    const data: MeasureTextUserData = .{};
     const res = truncateDirectory(
         std.testing.allocator,
         "/long/path/to/folder",

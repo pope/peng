@@ -1419,7 +1419,7 @@ test "ImageCache.enforceVramBudget evicts distant slots first" {
     defer test_gpu.deinit();
 
     const allocator = std.testing.allocator;
-    var cache = ImageCache{};
+    var cache: ImageCache = .{};
     defer cache.deinit(allocator, test_gpu.dev);
 
     const MockNav = struct {
@@ -1431,7 +1431,7 @@ test "ImageCache.enforceVramBudget evicts distant slots first" {
             return MediaId.fromU32(@intCast(idx + 1));
         }
     };
-    const mock_nav = MockNav{};
+    const mock_nav: MockNav = .{};
 
     const n10 = VisibleNeighbors.fromRawIndex(0, 10);
     const dims: PhysicalDims = .{ .w = 100.0, .h = 100.0 };
@@ -1553,7 +1553,7 @@ test "hasUnreadyPrefetchSlots" {
     defer test_gpu.deinit();
 
     const allocator = std.testing.allocator;
-    var cache = ImageCache{};
+    var cache: ImageCache = .{};
     defer cache.deinit(allocator, test_gpu.dev);
 
     const MockNav = struct {
@@ -1565,7 +1565,7 @@ test "hasUnreadyPrefetchSlots" {
             return MediaId.fromU32(@intCast(idx + 1));
         }
     };
-    const mock_nav = MockNav{};
+    const mock_nav: MockNav = .{};
 
     const n5 = VisibleNeighbors.fromRawIndex(0, 5);
 
@@ -1623,7 +1623,7 @@ test "hasUnreadyPrefetchSlots" {
 
 test "ImageCache.setResidentAsset and setInFlight" {
     const allocator = std.testing.allocator;
-    var cache = ImageCache{};
+    var cache: ImageCache = .{};
     defer cache.deinit(allocator, null);
 
     const id10 = MediaId.fromU32(10);
@@ -1644,8 +1644,8 @@ test "ImageCache.setResidentAsset and setInFlight" {
     });
 
     // Test updating resident asset and in-flight status
-    const key10 = ImageCacheKey{ .id = id10, .generation = 1 };
-    const key20 = ImageCacheKey{ .id = id20, .generation = 1 };
+    const key10: ImageCacheKey = .{ .id = id10, .generation = 1 };
+    const key20: ImageCacheKey = .{ .id = id20, .generation = 1 };
     cache.setResidentAsset(key20, .failed, null);
     cache.setInFlight(key20, .idle);
 
@@ -1676,7 +1676,7 @@ test "ImageCache.setResidentAsset and setInFlight" {
 }
 
 test "ImageCache - atomic generation advance and activeKey" {
-    var cache = ImageCache{};
+    var cache: ImageCache = .{};
     const id0 = MediaId.fromU32(1);
     const id5 = MediaId.fromU32(5);
     try std.testing.expectEqual(@as(usize, 0), cache.activeKey(id0).generation);
@@ -1764,7 +1764,7 @@ test "detectThumbnailDctPadding - solid black background returns false" {
 
 test "ImageCache - Key lookup by MediaId remains valid after sort shift" {
     const allocator = std.testing.allocator;
-    var cache = ImageCache{};
+    var cache: ImageCache = .{};
     defer cache.deinit(allocator, null);
 
     const id1 = MediaId.fromU32(1);
@@ -1791,7 +1791,7 @@ test "ImageCache - Key lookup by MediaId remains valid after sort shift" {
 }
 
 test "ImageCache - Job ticket allocation, reuse and epoch incrementing" {
-    var cache = ImageCache{};
+    var cache: ImageCache = .{};
 
     // Allocate all 16 job tickets
     var tickets: [max_decode_jobs]JobTicket = undefined;
@@ -1828,7 +1828,7 @@ test "ImageCache - Job ticket allocation, reuse and epoch incrementing" {
 
 test "removeAndDeinit - Cancels active in-flight job on slot eviction" {
     const allocator = std.testing.allocator;
-    var cache = ImageCache{};
+    var cache: ImageCache = .{};
     defer cache.deinit(allocator, null);
 
     const ticket = cache.allocJob().?;
@@ -1854,7 +1854,7 @@ test "removeAndDeinit - Cancels active in-flight job on slot eviction" {
 
 test "ImageCache.validateJobEpoch" {
     const allocator = std.testing.allocator;
-    var cache = ImageCache{};
+    var cache: ImageCache = .{};
     defer cache.deinit(allocator, null);
 
     const id_idle = MediaId.fromU32(1);
@@ -1889,7 +1889,7 @@ test "ImageCache.validateJobEpoch" {
 }
 
 test "CacheEntry - updateFullDims and monotonic probed metadata integration" {
-    var entry = CacheEntry{};
+    var entry: CacheEntry = .{};
     try std.testing.expectEqual(
         @as(?PhysicalDims, null),
         entry.metadata.full_dims,
@@ -1936,7 +1936,7 @@ test "CacheEntry - updateFullDims and monotonic probed metadata integration" {
 }
 
 test "CacheEntry - getAuthoritativeDims priority resolution" {
-    var entry = CacheEntry{};
+    var entry: CacheEntry = .{};
 
     // 0. Empty entry -> 0x0
     try std.testing.expectEqual(
@@ -1994,7 +1994,7 @@ test "CacheResident - deinit destroys loaded_cpu and staged_cpu surfaces" {
         surf.destroy();
         return error.SurfaceFailed;
     };
-    var cpu_resident = CacheResident{
+    var cpu_resident: CacheResident = .{
         .thumbnail = .{ .staged_cpu = .{ .surface = thumb_surf } },
         .asset = .{
             .loaded_cpu = .{
@@ -2031,7 +2031,7 @@ test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
     defer test_gpu.deinit();
 
     const allocator = std.testing.allocator;
-    var cache = ImageCache{};
+    var cache: ImageCache = .{};
     defer cache.deinit(allocator, test_gpu.dev);
 
     const MockNav = struct {
@@ -2043,7 +2043,7 @@ test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
             return MediaId.fromU32(@intCast(idx + 1));
         }
     };
-    const mock_nav = MockNav{};
+    const mock_nav: MockNav = .{};
     const n1 = VisibleNeighbors.fromRawIndex(0, 1);
 
     const id0 = MediaId.fromU32(1);
@@ -2083,7 +2083,7 @@ test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
     // Replacing .promoting_gpu with a fresh .loaded_gpu releases both the old
     // texture and staged CPU surface; staging a thumbnail re-marks pending.
     const next_tex = try test_gpu.createTexture();
-    const next_gpu = GpuTextureComponent{
+    const next_gpu: GpuTextureComponent = .{
         .gpu_texture = next_tex,
         .upload_id = .none,
         .w = 100.0,
@@ -2141,7 +2141,7 @@ test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
 
 test "ImageCache resets current_image_cache_hit across lifecycle methods" {
     const allocator = std.testing.allocator;
-    var cache = ImageCache{};
+    var cache: ImageCache = .{};
     try std.testing.expect(!cache.current_image_cache_hit);
 
     cache.current_image_cache_hit = true;
@@ -2158,7 +2158,7 @@ test "ImageCache resets current_image_cache_hit across lifecycle methods" {
 }
 
 test "CacheEntry.computeThumbnailUvRect handles pre-oriented cached thumbs" {
-    const entry = CacheEntry{
+    const entry: CacheEntry = .{
         .metadata = .{
             .full_dims = .{ .w = 6000.0, .h = 4000.0 },
             .orientation = .rotate_90,
@@ -2211,7 +2211,7 @@ test "CacheEntry.computeThumbnailUvRect handles pre-oriented cached thumbs" {
     try std.testing.expectEqual(@as(f32, 270.0), wrapped_uv.rotation_angle);
 
     // 180-deg pre-oriented thumb compensates angle without swapping dims
-    const entry_180 = CacheEntry{
+    const entry_180: CacheEntry = .{
         .metadata = .{
             .full_dims = .{ .w = 6000.0, .h = 4000.0 },
             .orientation = .rotate_180,
@@ -2227,7 +2227,7 @@ test "CacheEntry.computeThumbnailUvRect handles pre-oriented cached thumbs" {
     try std.testing.expectEqual(@as(f32, 4000.0), uv_180.source_dims.?.h);
 
     // Missing full_dims yields uncropped 0..1 UVs while still swapping auth
-    const entry_no_full = CacheEntry{
+    const entry_no_full: CacheEntry = .{
         .metadata = .{ .orientation = .rotate_270 },
     };
     const uv_no_full = entry_no_full.computeThumbnailUvRect(
@@ -2309,7 +2309,7 @@ test "ResidentAsset accessors for loaded_gpu and promoting_gpu" {
         .read_time_ms = 3.0,
         .decode_time_ms = 4.0,
     };
-    const gpu_comp = GpuTextureComponent{
+    const gpu_comp: GpuTextureComponent = .{
         .gpu_texture = tex,
         .upload_id = .none,
         .w = 100.0,
@@ -2365,7 +2365,7 @@ test "CacheEntry.isThumbnailOnlyLoading distinguishes placeholder vs full" {
         return error.SurfaceFailed;
     defer surf.destroy();
 
-    const full_entry = CacheEntry{
+    const full_entry: CacheEntry = .{
         .resident = .{
             .asset = .{
                 .loaded_cpu = .{
@@ -2382,7 +2382,7 @@ test "CacheEntry.isThumbnailOnlyLoading distinguishes placeholder vs full" {
     };
     try std.testing.expect(!full_entry.isThumbnailOnlyLoading());
 
-    const thumb_only = CacheEntry{
+    const thumb_only: CacheEntry = .{
         .resident = .{
             .thumbnail = .{
                 .unloaded = .{ .w = 160, .h = 120 },
@@ -2391,7 +2391,7 @@ test "CacheEntry.isThumbnailOnlyLoading distinguishes placeholder vs full" {
     };
     try std.testing.expect(thumb_only.isThumbnailOnlyLoading());
 
-    const thumb_with_sensor = CacheEntry{
+    const thumb_with_sensor: CacheEntry = .{
         .resident = .{
             .thumbnail = .{
                 .unloaded = .{ .w = 160, .h = 120 },
@@ -2406,7 +2406,7 @@ test "CacheEntry.isThumbnailOnlyLoading distinguishes placeholder vs full" {
 
 test "CacheEntry.computeThumbnailUvRect uses raw sensor_dims fallback" {
     // 3:2 RAW sensor (6000x4000) with 4:3 letterboxed EXIF thumbnail (160x120)
-    const entry = CacheEntry{
+    const entry: CacheEntry = .{
         .metadata = .{
             .raw_metadata = RawMetadata.fromDims(.{ .w = 6000.0, .h = 4000.0 }),
         },
@@ -2625,7 +2625,7 @@ test "detectThumbnailDctPadding handles pillarbox bars and dark images" {
 }
 
 test "ImageCache.nextUploadId wraps past zero and getMaxPrefetchDist resets" {
-    var cache = ImageCache{};
+    var cache: ImageCache = .{};
     const first = cache.nextUploadId();
     const second = cache.nextUploadId();
     try std.testing.expect(first != .none);

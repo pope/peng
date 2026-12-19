@@ -190,7 +190,7 @@ pub const FRect = struct {
     /// sliced-off left sub-rectangle.
     pub inline fn cutLeft(self: *FRect, amount: f32) FRect {
         const slice_w = std.math.clamp(amount, 0.0, self.w);
-        const result = FRect{
+        const result: FRect = .{
             .x = self.x,
             .y = self.y,
             .w = slice_w,
@@ -220,7 +220,7 @@ pub const FRect = struct {
     /// sliced-off top sub-rectangle.
     pub inline fn cutTop(self: *FRect, amount: f32) FRect {
         const slice_h = std.math.clamp(amount, 0.0, self.h);
-        const result = FRect{
+        const result: FRect = .{
             .x = self.x,
             .y = self.y,
             .w = self.w,
@@ -399,7 +399,7 @@ test "PositiveDimsU32.initClamped" {
 
 test "LogicalDims, PhysicalDims, LogicalPoint, and PhysicalPoint conversions" {
     const scale = DpiScale.init(2.0, 2.0);
-    const log_dims = LogicalDims{ .w = 1000.0, .h = 800.0 };
+    const log_dims: LogicalDims = .{ .w = 1000.0, .h = 800.0 };
     const phys_dims = log_dims.toPhysical(scale);
     try std.testing.expectApproxEqAbs(@as(f32, 2000.0), phys_dims.w, 0.001);
     try std.testing.expectApproxEqAbs(@as(f32, 1600.0), phys_dims.h, 0.001);
@@ -412,7 +412,7 @@ test "LogicalDims, PhysicalDims, LogicalPoint, and PhysicalPoint conversions" {
     );
     try std.testing.expectApproxEqAbs(@as(f32, 800.0), roundtrip_dims.h, 0.001);
 
-    const log_pt = LogicalPoint{ .x = 250.0, .y = 150.0 };
+    const log_pt: LogicalPoint = .{ .x = 250.0, .y = 150.0 };
     const phys_pt = log_pt.toPhysical(scale);
     try std.testing.expectApproxEqAbs(@as(f32, 500.0), phys_pt.x, 0.001);
     try std.testing.expectApproxEqAbs(@as(f32, 300.0), phys_pt.y, 0.001);
@@ -473,7 +473,7 @@ test "PhysicalDims.initPositive and asPositive validation" {
 }
 
 test "FRect.cutLeft, cutRight, cutTop, cutBottom" {
-    var rect = FRect{ .x = 10.0, .y = 20.0, .w = 100.0, .h = 50.0 };
+    var rect: FRect = .{ .x = 10.0, .y = 20.0, .w = 100.0, .h = 50.0 };
 
     // Cut 20 off left
     const left = rect.cutLeft(20.0);
@@ -528,7 +528,7 @@ test "FRect.cutLeft, cutRight, cutTop, cutBottom" {
     try std.testing.expectEqual(@as(f32, 0.0), rect.w);
 
     // Clamping: negative cut amounts are clamped to 0
-    var zero_cut_rect = FRect{ .x = 5.0, .y = 5.0, .w = 50.0, .h = 50.0 };
+    var zero_cut_rect: FRect = .{ .x = 5.0, .y = 5.0, .w = 50.0, .h = 50.0 };
     const neg_cut = zero_cut_rect.cutTop(-10.0);
     try std.testing.expectEqual(
         FRect{ .x = 5.0, .y = 5.0, .w = 50.0, .h = 0.0 },
@@ -541,7 +541,7 @@ test "FRect.cutLeft, cutRight, cutTop, cutBottom" {
 }
 
 test "FRect.inset, insetXY, insetEdges, center, centered, contains" {
-    const r = FRect{ .x = 10.0, .y = 20.0, .w = 100.0, .h = 60.0 };
+    const r: FRect = .{ .x = 10.0, .y = 20.0, .w = 100.0, .h = 60.0 };
 
     // Inset
     const in1 = r.inset(5.0);
@@ -586,7 +586,7 @@ test "FRect.inset, insetXY, insetEdges, center, centered, contains" {
     try std.testing.expect(!r.contains(.{ .x = 50.0, .y = 19.9 }));
 
     // Empty rect contains nothing
-    const empty_rect = FRect{ .x = 0.0, .y = 0.0, .w = 0.0, .h = 10.0 };
+    const empty_rect: FRect = .{ .x = 0.0, .y = 0.0, .w = 0.0, .h = 10.0 };
     try std.testing.expect(!empty_rect.contains(.{ .x = 0.0, .y = 5.0 }));
 }
 
@@ -596,8 +596,8 @@ test "canonicalF32Bits and UvRect.hash ignore -0.0 and null payload residue" {
         canonicalF32Bits(-0.0),
     );
 
-    const uv_clean = UvRect{};
-    var uv_reused = UvRect{
+    const uv_clean: UvRect = .{};
+    var uv_reused: UvRect = .{
         .u_min = -0.0,
         .v_min = -0.0,
         .override_pan = .{ .x = 123.5, .y = -456.25 },
@@ -701,7 +701,7 @@ fn fuzzRectCutSequence(_: void, smith: *std.testing.Smith) !void {
     const init_w: f32 = @floatFromInt(smith.valueRangeAtMost(u16, 0, 4096));
     const init_h: f32 = @floatFromInt(smith.valueRangeAtMost(u16, 0, 4096));
 
-    const bounds = FRect{ .x = init_x, .y = init_y, .w = init_w, .h = init_h };
+    const bounds: FRect = .{ .x = init_x, .y = init_y, .w = init_w, .h = init_h };
     var rem = bounds;
     var cut_area: f64 = 0.0;
 
@@ -755,7 +755,7 @@ test "property parseWxH, DpiScale round-trip, and FRect cuts" {
         const sx = 0.25 + rng.float(f32) * 7.75;
         const sy = 0.25 + rng.float(f32) * 7.75;
         const scale = DpiScale.init(sx, sy);
-        const logical = LogicalDims{
+        const logical: LogicalDims = .{
             .w = 1.0 + rng.float(f32) * 8191.0,
             .h = 1.0 + rng.float(f32) * 8191.0,
         };
@@ -763,7 +763,7 @@ test "property parseWxH, DpiScale round-trip, and FRect cuts" {
         try std.testing.expectApproxEqRel(logical.w, back.w, 1e-5);
         try std.testing.expectApproxEqRel(logical.h, back.h, 1e-5);
 
-        const bounds = FRect{
+        const bounds: FRect = .{
             .x = @floatFromInt(rng.intRangeAtMost(i16, -1000, 1000)),
             .y = @floatFromInt(rng.intRangeAtMost(i16, -1000, 1000)),
             .w = @floatFromInt(rng.intRangeAtMost(u16, 0, 4096)),

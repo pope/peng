@@ -196,7 +196,7 @@ test "readLocationBytes - in-bounds header slice vs positional read" {
     };
 
     var exiting = std.atomic.Value(bool).init(false);
-    const token = TestCancel{ .exiting = &exiting };
+    const token: TestCancel = .{ .exiting = &exiting };
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -213,7 +213,7 @@ test "readLocationBytes - in-bounds header slice vs positional read" {
     const file_size: u64 = file_data.len;
 
     // Case 1: In-bounds header slice (no allocation)
-    const in_loc = ThumbnailLocation{ .file_offset = 5, .length = 5 };
+    const in_loc: ThumbnailLocation = .{ .file_offset = 5, .length = 5 };
     var res1 = try readLocationBytes(
         allocator,
         mock_file,
@@ -231,7 +231,7 @@ test "readLocationBytes - in-bounds header slice vs positional read" {
     res1.?.deinit(allocator);
 
     // Case 2: Out-of-bounds header slice reads from file
-    const out_loc = ThumbnailLocation{ .file_offset = 20, .length = 6 };
+    const out_loc: ThumbnailLocation = .{ .file_offset = 20, .length = 6 };
     var res2 = try readLocationBytes(
         allocator,
         mock_file,
@@ -248,7 +248,7 @@ test "readLocationBytes - in-bounds header slice vs positional read" {
     res2.?.deinit(allocator);
 
     // Case 3: Invalid location returns null
-    const inv_loc = ThumbnailLocation{ .file_offset = 50, .length = 20 };
+    const inv_loc: ThumbnailLocation = .{ .file_offset = 50, .length = 20 };
     const res3 = try readLocationBytes(
         allocator,
         mock_file,

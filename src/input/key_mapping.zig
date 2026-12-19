@@ -594,22 +594,22 @@ test "direction_unit_lut precomputed resolutions" {
     );
 
     // Cardinal directions
-    const up_flag = state.DirectionFlags{ .up = true };
+    const up_flag: state.DirectionFlags = .{ .up = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = 0.0, .y = 1.0 },
         direction_unit_lut[up_flag.raw()],
     );
-    const down_flag = state.DirectionFlags{ .down = true };
+    const down_flag: state.DirectionFlags = .{ .down = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = 0.0, .y = -1.0 },
         direction_unit_lut[down_flag.raw()],
     );
-    const left_flag = state.DirectionFlags{ .left = true };
+    const left_flag: state.DirectionFlags = .{ .left = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = 1.0, .y = 0.0 },
         direction_unit_lut[left_flag.raw()],
     );
-    const right_flag = state.DirectionFlags{ .right = true };
+    const right_flag: state.DirectionFlags = .{ .right = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = -1.0, .y = 0.0 },
         direction_unit_lut[right_flag.raw()],
@@ -617,39 +617,39 @@ test "direction_unit_lut precomputed resolutions" {
 
     // Diagonal corner combinations
     const inv_sqrt2: f32 = 0.70710678;
-    const up_left = state.DirectionFlags{ .up = true, .left = true };
+    const up_left: state.DirectionFlags = .{ .up = true, .left = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = inv_sqrt2, .y = inv_sqrt2 },
         direction_unit_lut[up_left.raw()],
     );
-    const down_right = state.DirectionFlags{ .down = true, .right = true };
+    const down_right: state.DirectionFlags = .{ .down = true, .right = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = -inv_sqrt2, .y = -inv_sqrt2 },
         direction_unit_lut[down_right.raw()],
     );
-    const up_right = state.DirectionFlags{ .up = true, .right = true };
+    const up_right: state.DirectionFlags = .{ .up = true, .right = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = -inv_sqrt2, .y = inv_sqrt2 },
         direction_unit_lut[up_right.raw()],
     );
-    const down_left = state.DirectionFlags{ .down = true, .left = true };
+    const down_left: state.DirectionFlags = .{ .down = true, .left = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = inv_sqrt2, .y = -inv_sqrt2 },
         direction_unit_lut[down_left.raw()],
     );
 
     // Opposing cancellations
-    const up_down = state.DirectionFlags{ .up = true, .down = true };
+    const up_down: state.DirectionFlags = .{ .up = true, .down = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = 0.0, .y = 0.0 },
         direction_unit_lut[up_down.raw()],
     );
-    const left_right = state.DirectionFlags{ .left = true, .right = true };
+    const left_right: state.DirectionFlags = .{ .left = true, .right = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = 0.0, .y = 0.0 },
         direction_unit_lut[left_right.raw()],
     );
-    const all_four = state.DirectionFlags{
+    const all_four: state.DirectionFlags = .{
         .up = true,
         .down = true,
         .left = true,
@@ -663,7 +663,7 @@ test "direction_unit_lut precomputed resolutions" {
 
 test "updateDirectionalPan constant speed cardinal and diagonal motion" {
     var ctrl: PanController = .{};
-    const empty_keys = [_]Key{};
+    const empty_keys: [0]Key = .{};
 
     const inv_sqrt2: f32 = 0.70710678;
     const exp_cardinal = state.PanController.glide_speed * (16.0 / 1000.0);
@@ -722,7 +722,7 @@ test "updateDirectionalPan constant speed cardinal and diagonal motion" {
 
 test "updateDirectionalPan smooth tap completion after key release" {
     var ctrl: PanController = .{};
-    const empty_keys = [_]Key{};
+    const empty_keys: [0]Key = .{};
 
     const exp_cardinal = state.PanController.glide_speed * (16.0 / 1000.0);
 
@@ -766,7 +766,7 @@ test "updateDirectionalPan smooth tap completion after key release" {
 
 test "updateDirectionalPan continuous hold without pauses or jumps" {
     var ctrl: PanController = .{};
-    const empty_keys = [_]Key{};
+    const empty_keys: [0]Key = .{};
     const exp_cardinal = state.PanController.glide_speed * (16.0 / 1000.0);
 
     // Every frame during hold moves at the exact same constant speed
@@ -787,7 +787,7 @@ test "updateDirectionalPan continuous hold without pauses or jumps" {
 
 test "updateDirectionalPan seamless orthogonal transition without stutter" {
     var ctrl: PanController = .{};
-    const empty_keys = [_]Key{};
+    const empty_keys: [0]Key = .{};
 
     const inv_sqrt2: f32 = 0.70710678;
     const exp_cardinal = state.PanController.glide_speed * (16.0 / 1000.0);
@@ -835,9 +835,9 @@ test "updateDirectionalPan seamless orthogonal transition without stutter" {
 
 test "updateDirectionalPan custom PanMetrics and invalid-input fallbacks" {
     var ctrl: PanController = .{};
-    const empty_keys = [_]Key{};
+    const empty_keys: [0]Key = .{};
 
-    const custom = state.PanMetrics{
+    const custom: state.PanMetrics = .{
         .tap_distance_px = 60.0,
         .glide_speed_px_per_sec = 1600.0,
     };
@@ -869,7 +869,7 @@ test "updateDirectionalPan custom PanMetrics and invalid-input fallbacks" {
 
     // Non-finite/non-positive metrics fall back to PanController defaults
     ctrl.reset();
-    const bad = state.PanMetrics{
+    const bad: state.PanMetrics = .{
         .tap_distance_px = std.math.nan(f32),
         .glide_speed_px_per_sec = -10.0,
     };
@@ -914,7 +914,7 @@ test "updateDirectionalPan custom PanMetrics and invalid-input fallbacks" {
 
 test "updateZoomMotion constant rate continuous hold" {
     var ctrl: ZoomController = .{};
-    const empty_keys = [_]Key{};
+    const empty_keys: [0]Key = .{};
     const dt_ms = 16.0;
     const exp_ratio = @exp(state.ZoomController.glide_rate * (dt_ms / 1000.0));
 
@@ -936,7 +936,7 @@ test "updateZoomMotion constant rate continuous hold" {
 
 test "updateZoomMotion smooth tap completion after key release" {
     var ctrl: ZoomController = .{};
-    const empty_keys = [_]Key{};
+    const empty_keys: [0]Key = .{};
     const dt_ms = 16.0;
 
     // Frame 0: Key pressed for 1 frame from 2.0x
@@ -988,7 +988,7 @@ test "updateZoomMotion smooth tap completion after key release" {
 
 test "updateZoomMotion opposing keys cancel out" {
     var ctrl: ZoomController = .{};
-    const empty_keys = [_]Key{};
+    const empty_keys: [0]Key = .{};
 
     const res = updateZoomMotion(
         &ctrl,
@@ -1003,7 +1003,7 @@ test "updateZoomMotion opposing keys cancel out" {
 
 test "updateZoomMotion crosses 1.0 smoothly on hold without pausing" {
     var ctrl: ZoomController = .{};
-    const empty_keys = [_]Key{};
+    const empty_keys: [0]Key = .{};
 
     var current_zoom: f32 = 0.999;
     const step1 = updateZoomMotion(
@@ -1032,7 +1032,7 @@ test "updateZoomMotion crosses 1.0 smoothly on hold without pausing" {
 test "updateZoomMotion released tap crossing 1.0 with suppressed key" {
     var ctrl: ZoomController = .{};
     ctrl.suppress(.{ .in = true });
-    const empty_keys = [_]Key{};
+    const empty_keys: [0]Key = .{};
 
     var current_zoom: f32 = 1.1;
     const step0 = updateZoomMotion(
@@ -1071,7 +1071,7 @@ test "updateZoomMotion released tap crossing 1.0 with suppressed key" {
 test "updateZoomMotion key release stops immediately after hold" {
     var ctrl: ZoomController = .{};
     const repeat_keys = [_]Key{.char_i};
-    const empty_keys = [_]Key{};
+    const empty_keys: [0]Key = .{};
 
     var current_zoom: f32 = 2.0;
     // Simulate holding 'i' for 20 frames (~320ms, well beyond tap duration)
@@ -1105,7 +1105,7 @@ test "updateZoomMotion key release stops immediately after hold" {
 }
 
 test "updateZoomMotion held direction reversal clears stale tap" {
-    const empty_keys = [_]Key{};
+    const empty_keys: [0]Key = .{};
 
     // 1. zoom = 0.95: Frame 0 .in held -> Frame 1 .out held
     var ctrl_in_out: ZoomController = .{};
@@ -1167,7 +1167,7 @@ test "updateZoomMotion held direction reversal clears stale tap" {
 }
 
 test "updateDirectionalPan held direction reversal clears stale tap" {
-    const empty_keys = [_]Key{};
+    const empty_keys: [0]Key = .{};
 
     // 1. Frame 0 .up held -> Frame 1 .down held -> Frame 2 released
     var ctrl: PanController = .{};
@@ -1256,7 +1256,7 @@ fn runZoomTapForTest(
     start_zoom: f32,
     dt_ms: f32,
 ) f32 {
-    const empty_keys = [_]Key{};
+    const empty_keys: [0]Key = .{};
     const pressed = [_]Key{key};
     var zoom = start_zoom;
 
@@ -1309,7 +1309,7 @@ test "updateZoomMotion released tap roundtrips cleanly across 1.0" {
 }
 
 test "updateZoomMotion clamping at bounds preserves suppressed_held" {
-    const empty_keys = [_]Key{};
+    const empty_keys: [0]Key = .{};
     const out_keys = [_]Key{.char_o};
     const in_keys = [_]Key{.char_i};
 
@@ -1401,7 +1401,7 @@ test "updateZoomMotion clamping at bounds preserves suppressed_held" {
 }
 
 test "updateDirectionalPan keys_pressed tap, suppression, and invalid guards" {
-    const empty_keys = [_]Key{};
+    const empty_keys: [0]Key = .{};
     const press_up = [_]Key{.char_k};
     const press_right = [_]Key{.right};
 
@@ -1458,7 +1458,7 @@ test "updateDirectionalPan keys_pressed tap, suppression, and invalid guards" {
     // 3. Single-frame tap delivered only via keys_pressed (current_held empty)
     // glides smoothly to exact tap_distance_px across frames.
     ctrl.reset();
-    const metrics = state.PanMetrics{
+    const metrics: state.PanMetrics = .{
         .tap_distance_px = 40.0,
         .glide_speed_px_per_sec = 500.0,
     };

@@ -614,7 +614,7 @@ pub const TriageMap = struct {
 
     /// Initializes triage map with an initial capacity of 64 path entries.
     pub fn init(allocator: std.mem.Allocator) !TriageMap {
-        var map = TriageMap{
+        var map: TriageMap = .{
             .classification_arena = std.heap.ArenaAllocator.init(allocator),
         };
         errdefer map.deinit(allocator);
@@ -1016,7 +1016,7 @@ const ExternalKeyFilter = struct {
         }
         if (total_keys <= active_key_count) return .{};
 
-        var filter = ExternalKeyFilter{
+        var filter: ExternalKeyFilter = .{
             .has_external = true,
             .use_bitset = (total_keys <= bitset_cap),
         };
@@ -1681,8 +1681,8 @@ test "triage - TriageMap registerEntry, updateClassification, and clearAll" {
 
     try std.testing.expect(!map.hasAnySelections());
 
-    const entry1 = MediaEntry{ .filesystem = .{ .path = "a.jpg" } };
-    const entry2 = MediaEntry{ .filesystem = .{ .path = "b.jpg" } };
+    const entry1: MediaEntry = .{ .filesystem = .{ .path = "a.jpg" } };
+    const entry2: MediaEntry = .{ .filesystem = .{ .path = "b.jpg" } };
 
     // Register entry with unflagged
     try map.registerEntry(allocator, entry1, .unflagged);
@@ -1838,8 +1838,8 @@ test "triage - writeSelectionsJson and writeSelectionsTsv external filter" {
     }
 
     // Add external keys (e.g. from another directory or archive).
-    const ext_pick = MediaEntry{ .filesystem = .{ .path = "/other/p.jpg" } };
-    const ext_rej = MediaEntry{
+    const ext_pick: MediaEntry = .{ .filesystem = .{ .path = "/other/p.jpg" } };
+    const ext_rej: MediaEntry = .{
         .archive_entry = .{
             .archive_path = "/other/z.cbz",
             .entry_name = "09.jpg",

@@ -314,7 +314,7 @@ pub const BlurResources = union(enum) {
             },
         }};
 
-        var blur_down_pipeline_info = sdl.gpu.GraphicsPipelineCreateInfo{
+        var blur_down_pipeline_info: sdl.gpu.GraphicsPipelineCreateInfo = .{
             .vertex_shader = vert_shader,
             .fragment_shader = blur_down_frag_shader,
             .vertex_input_state = .{
@@ -385,16 +385,16 @@ pub const BlurResources = union(enum) {
         }) orelse return error.SceneTextureCreationFailed;
         errdefer dev.releaseTexture(scene_tex);
 
-        const half_dims = PositiveDimsU32{
+        const half_dims: PositiveDimsU32 = .{
             .w = @max(1, @divCeil(dims.w, 2)),
             .h = @max(1, @divCeil(dims.h, 2)),
         };
-        const down_dims = PositiveDimsU32{
+        const down_dims: PositiveDimsU32 = .{
             .w = @max(1, @divCeil(dims.w, 4)),
             .h = @max(1, @divCeil(dims.h, 4)),
         };
 
-        const half_info = sdl.gpu.TextureCreateInfo{
+        const half_info: sdl.gpu.TextureCreateInfo = .{
             .type = .type_2d,
             .format = .rgba8_unorm,
             .usage = sdl.gpu.TextureUsage.color_target |
@@ -406,7 +406,7 @@ pub const BlurResources = union(enum) {
             .sample_count = .count_1,
             .props = 0,
         };
-        const down_info = sdl.gpu.TextureCreateInfo{
+        const down_info: sdl.gpu.TextureCreateInfo = .{
             .type = .type_2d,
             .format = .rgba8_unorm,
             .usage = sdl.gpu.TextureUsage.color_target |
@@ -911,7 +911,7 @@ pub const RenderResources = struct {
             sdl.gpu.ShaderFormat.msl;
         const comp_entry = if (is_spirv) "main" else "main0";
 
-        const info = sdl.gpu.ComputePipelineCreateInfo{
+        const info: sdl.gpu.ComputePipelineCreateInfo = .{
             .code = comp_code,
             .entrypoint = comp_entry,
             .format = comp_fmt,
@@ -1422,7 +1422,7 @@ fn createShaderFromFormat(
         if (is_spirv) sdl.gpu.ShaderFormat.spirv else sdl.gpu.ShaderFormat.msl;
     const entry = if (is_spirv) "main" else "main0";
 
-    const info = sdl.gpu.ShaderCreateInfo{
+    const info: sdl.gpu.ShaderCreateInfo = .{
         .code = code,
         .entrypoint = entry,
         .format = fmt,
@@ -1581,7 +1581,7 @@ pub fn initGpuResources(
     defer dev.releaseShader(blit_frag_shader);
 
     // Create sampler
-    const sampler_info = sdl.gpu.SamplerCreateInfo{
+    const sampler_info: sdl.gpu.SamplerCreateInfo = .{
         .min_filter = .linear,
         .mag_filter = .linear,
         .mipmap_mode = .linear,
@@ -1602,7 +1602,7 @@ pub fn initGpuResources(
     errdefer dev.releaseSampler(sampler);
 
     // Create 1x1 white texture
-    const texture_info = sdl.gpu.TextureCreateInfo{
+    const texture_info: sdl.gpu.TextureCreateInfo = .{
         .type = .type_2d,
         .format = .rgba8_unorm,
         .usage = sdl.gpu.TextureUsage.sampler |
@@ -1937,7 +1937,7 @@ test "BlurResources tagged union lifecycle and failure latching" {
 }
 
 test "StaticInitPayload packs fullscreen quad and 4-byte aligned white pixel" {
-    const payload = StaticInitPayload{};
+    const payload: StaticInitPayload = .{};
     try std.testing.expectEqual(@as(usize, 0), StaticInitPayload.verts_offset);
     try std.testing.expectEqual(
         @as(usize, 6 * @sizeOf(geometry.Vertex)),

@@ -998,7 +998,7 @@ test "rotate_cw, rotate_ccw, and reset_rotation intents" {
     var app_st = try AppState.initHeadless(allocator, io);
     defer app_st.deinit();
 
-    const media_item = MediaEntry{
+    const media_item: MediaEntry = .{
         .filesystem = .{ .path = "test_image.raf" },
     };
     _ = try app_st.viewer.navigation.appendEntry(allocator, media_item);
@@ -1114,7 +1114,7 @@ test "fast scrubbing triggers title overlay auto-hide" {
     var app_st = try AppState.initHeadless(allocator, io);
     defer app_st.deinit();
 
-    const media_item = MediaEntry{
+    const media_item: MediaEntry = .{
         .filesystem = .{ .path = "test.jpg" },
     };
     _ = try app_st.viewer.navigation.appendEntry(allocator, media_item);
@@ -2582,7 +2582,7 @@ test "executeIntent - saturates snackbar and title deadlines near max u64" {
     );
 
     // 3. Auto-title overlay deadline (title_display.transient)
-    const item = MediaEntry{ .filesystem = .{ .path = "test.jpg" } };
+    const item: MediaEntry = .{ .filesystem = .{ .path = "test.jpg" } };
     _ = try app_st.viewer.navigation.appendEntry(allocator, item);
     _ = try app_st.viewer.navigation.appendEntry(allocator, item);
     app_st.viewer.navigation.current_index = 0;
@@ -2618,7 +2618,7 @@ test "sysExecuteIntents clamps pan_by, set_pan, zoom_out, and rotate_cw" {
         .h = 1536.0,
     };
 
-    const ctx = FrameContext{
+    const ctx: FrameContext = .{
         .state = &app_st,
         .frame_allocator = allocator,
         .input = null,

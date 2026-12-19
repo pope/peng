@@ -65,7 +65,7 @@ pub fn renderFrame(
     const available_width = @max(width - docked_w, 1.0);
 
     const padding: f32 = 0.0;
-    const view_dims = LogicalDims{
+    const view_dims: LogicalDims = .{
         .w = @max(available_width - padding * 2.0, 1.0),
         .h = @max(height - padding * 2.0, 1.0),
     };
@@ -82,7 +82,7 @@ pub fn renderFrame(
     else
         .{ .w = 0, .h = 0 };
 
-    var draw_list = UiDrawList{ .allocator = frame_allocator };
+    var draw_list: UiDrawList = .{ .allocator = frame_allocator };
 
     try draw_list.addRect(
         FRect{ .x = 0.0, .y = 0.0, .w = width, .h = height },
@@ -572,7 +572,7 @@ fn renderEmptyState(
 
     const box_x = (view_dims.w - box_w) * 0.5;
     const box_y = (view_dims.h - box_h) * 0.5;
-    const box_rect = FRect{ .x = box_x, .y = box_y, .w = box_w, .h = box_h };
+    const box_rect: FRect = .{ .x = box_x, .y = box_y, .w = box_w, .h = box_h };
 
     try list.addBorder(box_rect, .{
         .color = theme.overlay0,
@@ -696,8 +696,8 @@ fn renderImageCanvas(
 
     const canvas_x = (view_dims.w - draw_w) * 0.5;
     const canvas_y = (view_dims.h - draw_h) * 0.5;
-    const canvas_rect =
-        FRect{ .x = canvas_x, .y = canvas_y, .w = draw_w, .h = draw_h };
+    const canvas_rect: FRect =
+        .{ .x = canvas_x, .y = canvas_y, .w = draw_w, .h = draw_h };
 
     if (is_thumb_crossfade) {
         switch (entry.resident.thumbnail) {
@@ -850,7 +850,7 @@ fn renderDissolvePrevQuad(
     const prev_alpha = 1.0 - (progress * progress);
     const prev_tex = gpu.gpu_texture;
 
-    const prev_uv = UvRect{
+    const prev_uv: UvRect = .{
         .alpha = prev_alpha,
         .rotation_angle = dissolve.prev_rotation,
         .override_zoom = dissolve.prev_zoom,
@@ -886,8 +886,8 @@ fn renderViewport(
     frame_allocator: std.mem.Allocator,
     measure_data: *const MeasureTextUserData,
 ) !void {
-    const viewport_rect =
-        FRect{ .x = 0.0, .y = 0.0, .w = view_dims.w, .h = view_dims.h };
+    const viewport_rect: FRect =
+        .{ .x = 0.0, .y = 0.0, .w = view_dims.w, .h = view_dims.h };
     interaction.viewport = viewport_rect;
 
     try list.pushScissor(viewport_rect);
@@ -988,14 +988,14 @@ fn renderViewport(
 }
 
 test "formatLoadingText - fallback when no filename" {
-    var data = MeasureTextUserData{};
+    var data: MeasureTextUserData = .{};
     const res =
         formatLoadingText(std.testing.allocator, null, 400.0, 22, &data);
     try std.testing.expectEqualStrings("Loading image...", res);
 }
 
 test "formatLoadingText - with filename" {
-    var data = MeasureTextUserData{};
+    var data: MeasureTextUserData = .{};
     const res = formatLoadingText(
         std.testing.allocator,
         "photo.jpg",
@@ -1008,7 +1008,7 @@ test "formatLoadingText - with filename" {
 }
 
 test "formatLoadingText - fallback when empty filename" {
-    var data = MeasureTextUserData{};
+    var data: MeasureTextUserData = .{};
     const res = formatLoadingText(
         std.testing.allocator,
         "",
@@ -1020,7 +1020,7 @@ test "formatLoadingText - fallback when empty filename" {
 }
 
 test "formatLoadingText - narrow viewport fallback" {
-    var data = MeasureTextUserData{};
+    var data: MeasureTextUserData = .{};
     const res =
         formatLoadingText(std.testing.allocator, null, 100.0, 22, &data);
     try std.testing.expectEqualStrings("Loading...", res);
@@ -1049,8 +1049,8 @@ test "renderViewport - floating crossfade quads allow Viewport hit-testing" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var data = MeasureTextUserData{};
-    const prev_entry = CacheEntry{
+    var data: MeasureTextUserData = .{};
+    const prev_entry: CacheEntry = .{
         .resident = .{
             .asset = .{
                 .loaded_gpu = .{
@@ -1064,7 +1064,7 @@ test "renderViewport - floating crossfade quads allow Viewport hit-testing" {
         },
         .metadata = .{ .full_dims = .{ .w = 800.0, .h = 600.0 } },
     };
-    const entry = CacheEntry{
+    const entry: CacheEntry = .{
         .resident = .{
             .asset = .{
                 .loaded_gpu = .{
@@ -1087,7 +1087,7 @@ test "renderViewport - floating crossfade quads allow Viewport hit-testing" {
     };
     var pal_state = try PaletteState.init(std.testing.allocator);
     defer pal_state.deinit(std.testing.allocator);
-    const model = UiViewModel{
+    const model: UiViewModel = .{
         .is_fullscreen = false,
         .current_entry = entry,
         .view_mode = .default,
@@ -1114,7 +1114,7 @@ test "renderViewport - floating crossfade quads allow Viewport hit-testing" {
     };
 
     interaction_inst.beginFrameLayout();
-    var draw_list = UiDrawList{ .allocator = arena.allocator() };
+    var draw_list: UiDrawList = .{ .allocator = arena.allocator() };
     try renderViewport(
         &interaction_inst,
         &draw_list,
@@ -1154,11 +1154,11 @@ test "renderImageCanvas loading grace period across InFlightState variants" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    var data = MeasureTextUserData{};
+    var data: MeasureTextUserData = .{};
     var pal_state = try PaletteState.init(std.testing.allocator);
     defer pal_state.deinit(std.testing.allocator);
 
-    var model = UiViewModel{
+    var model: UiViewModel = .{
         .is_fullscreen = false,
         .current_entry = null,
         .view_mode = .default,
@@ -1176,11 +1176,11 @@ test "renderImageCanvas loading grace period across InFlightState variants" {
         .current_time_ms = 1000,
     };
 
-    const draw_dims = LogicalDims{ .w = 800.0, .h = 600.0 };
-    const view_dims = LogicalDims{ .w = 1000.0, .h = 800.0 };
+    const draw_dims: LogicalDims = .{ .w = 800.0, .h = 600.0 };
+    const view_dims: LogicalDims = .{ .w = 1000.0, .h = 800.0 };
 
     // 1. .idle never emits loading text regardless of current_time_ms
-    var draw_list = UiDrawList{ .allocator = alloc };
+    var draw_list: UiDrawList = .{ .allocator = alloc };
     try renderImageCanvas(
         &draw_list,
         model,
@@ -1210,7 +1210,7 @@ test "renderImageCanvas loading grace period across InFlightState variants" {
         },
     };
     for (active_states) |inf_state| {
-        const entry = CacheEntry{ .inflight = inf_state };
+        const entry: CacheEntry = .{ .inflight = inf_state };
 
         draw_list.commands.clearRetainingCapacity();
         model.current_time_ms = 100 + state.loading_grace_period_ms;
@@ -1287,8 +1287,8 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var data = MeasureTextUserData{};
-    const prev_entry = CacheEntry{
+    var data: MeasureTextUserData = .{};
+    const prev_entry: CacheEntry = .{
         .resident = .{
             .asset = .{
                 .loaded_gpu = .{
@@ -1302,7 +1302,7 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
         },
         .metadata = .{ .full_dims = .{ .w = 400.0, .h = 300.0 } },
     };
-    const entry = CacheEntry{
+    const entry: CacheEntry = .{
         .resident = .{
             .asset = .{
                 .loaded_gpu = .{
@@ -1326,7 +1326,7 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
 
     var pal_state = try PaletteState.init(std.testing.allocator);
     defer pal_state.deinit(std.testing.allocator);
-    var model = UiViewModel{
+    var model: UiViewModel = .{
         .is_fullscreen = false,
         .current_entry = entry,
         .view_mode = .default,
@@ -1381,7 +1381,7 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
     };
 
     // Case A1: image_dissolve emits prev full quad + incoming full quad.
-    var draw_list = UiDrawList{ .allocator = arena.allocator() };
+    var draw_list: UiDrawList = .{ .allocator = arena.allocator() };
     interaction_inst.beginFrameLayout();
     try renderViewport(
         &interaction_inst,

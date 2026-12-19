@@ -71,7 +71,7 @@ pub const PaletteState = struct {
     /// Initializes a new `PaletteState` instance, reserving initial
     /// capacities for queries, matches, and paths.
     pub fn init(allocator: std.mem.Allocator) !PaletteState {
-        var self = PaletteState{
+        var self: PaletteState = .{
             .dir_arena = std.heap.ArenaAllocator.init(allocator),
         };
         errdefer self.deinit(allocator);

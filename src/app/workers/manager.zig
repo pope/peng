@@ -393,7 +393,7 @@ pub const WorkerManager = struct {
             .disabled => return,
             .enabled => |c| c,
         };
-        const cfg = EnabledThumbCacheConfig{
+        const cfg: EnabledThumbCacheConfig = .{
             .cache_dir = base_cfg.cache_dir,
             .write_tier = base_cfg.write_tier,
             .write_policy = if (base_cfg.write_policy == .never)
@@ -402,12 +402,12 @@ pub const WorkerManager = struct {
                 base_cfg.write_policy,
         };
 
-        const cancel = context.CancellationToken{
+        const cancel: context.CancellationToken = .{
             .exiting = &self.exiting,
             .generation = gen,
             .current_generation = &self.precache_generation,
         };
-        const precache_cancel = PrecacheCancel{
+        const precache_cancel: PrecacheCancel = .{
             .exiting = &self.exiting,
             .generation = gen,
             .current_generation = &self.precache_generation,
@@ -416,7 +416,7 @@ pub const WorkerManager = struct {
         var scratch_arena: std.heap.ArenaAllocator = .init(allocator);
         defer scratch_arena.deinit();
 
-        var res = events.PrecacheCompletedPayload{};
+        var res: events.PrecacheCompletedPayload = .{};
 
         for (batch.paths) |path| {
             defer _ = scratch_arena.reset(.{
@@ -562,7 +562,7 @@ pub const WorkerManager = struct {
 };
 
 test "WorkerManager.getMaxConcurrentDecodes scaling bounds" {
-    var mgr = WorkerManager{ .cached_cpu_count = 1 };
+    var mgr: WorkerManager = .{ .cached_cpu_count = 1 };
     try std.testing.expectEqual(@as(usize, 1), mgr.getMaxConcurrentDecodes());
 
     mgr.cached_cpu_count = 2;
@@ -631,7 +631,7 @@ test "WorkerManager.DecodePriority bounds across core counts" {
     };
 
     for (cases) |c| {
-        const mgr = WorkerManager{ .cached_cpu_count = c.cpus };
+        const mgr: WorkerManager = .{ .cached_cpu_count = c.cpus };
         try std.testing.expectEqual(
             c.expected_bg,
             mgr.getMaxBackgroundDecodes(),
@@ -648,7 +648,7 @@ test "WorkerManager.DecodePriority bounds across core counts" {
 }
 
 test "WorkerManager.canSpawnDecode gating" {
-    var mgr = WorkerManager{ .cached_cpu_count = 4 };
+    var mgr: WorkerManager = .{ .cached_cpu_count = 4 };
     // 4 cores: background=2, promotion=3, foreground=5
     mgr.active_decode_threads.store(1, .release);
     try std.testing.expect(mgr.canSpawnDecode(.background));
@@ -676,7 +676,7 @@ test "WorkerManager.canSpawnDecode gating" {
     try std.testing.expect(!mgr.canSpawnDecode(.foreground));
 
     // 1 core: background=1, promotion=1, foreground=3
-    var mgr_one = WorkerManager{ .cached_cpu_count = 1 };
+    var mgr_one: WorkerManager = .{ .cached_cpu_count = 1 };
     mgr_one.active_decode_threads.store(0, .release);
     try std.testing.expect(mgr_one.canSpawnDecode(.background));
     try std.testing.expect(mgr_one.canSpawnDecode(.promotion));
@@ -692,7 +692,7 @@ test "WorkerManager.canSpawnDecode gating" {
 }
 
 test "WorkerManager.getCpuCount caching and fallback" {
-    const mgr_zero = WorkerManager{ .cached_cpu_count = 0 };
+    const mgr_zero: WorkerManager = .{ .cached_cpu_count = 0 };
     try std.testing.expect(mgr_zero.getCpuCount() >= 1);
 
     const mgr_cached = WorkerManager.init(.none);

@@ -404,7 +404,7 @@ fn handleImageDecodedEvent(
         else
             null;
 
-    const cpu_asset = cache.CpuAsset{
+    const cpu_asset: cache.CpuAsset = .{
         .cpu = .{
             .surface = surf,
             .w = decoded_data.w,
@@ -932,14 +932,14 @@ test "drainWorkerEvents - palette_folder_count updates directory and archive ent
     _ = drainWorkerEvents(&state, 1000);
 
     try std.testing.expect(state.viewer.ui.palette.selection_dirty);
-    const expected_dir_scan = EntryScanState{
+    const expected_dir_scan: EntryScanState = .{
         .scanned = .{ .image_count = 12, .subdir_count = 3 },
     };
     try std.testing.expectEqual(
         expected_dir_scan,
         state.viewer.ui.palette.dir_items.items[0].directory.scan,
     );
-    const expected_archive_scan = EntryScanState{
+    const expected_archive_scan: EntryScanState = .{
         .scanned = .{ .image_count = 45, .subdir_count = 0 },
     };
     try std.testing.expectEqual(
@@ -1852,7 +1852,7 @@ test "handleImageDecodedEvent - keeps loaded_gpu and stages promoting_gpu" {
     // Promotion finishes decoding on CPU for slide 1
     const promo_surf = sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse
         return error.SurfaceFailed;
-    var decoded = events.ImageDecodedPayload{
+    var decoded: events.ImageDecodedPayload = .{
         .surface = promo_surf,
         .w = 32.0,
         .h = 32.0,

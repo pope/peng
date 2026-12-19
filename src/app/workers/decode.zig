@@ -198,11 +198,11 @@ test "decodeWorker - speculative_thumb skips full decompression on JPEG" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
 
     const path = try allocator.dupe(u8, "testfiles/images/000_0_1024x682.jpg");
-    const entry = MediaEntry{ .filesystem = .{ .path = path } };
+    const entry: MediaEntry = .{ .filesystem = .{ .path = path } };
 
     var current_gen: std.atomic.Value(usize) = .init(1);
     const args = try allocator.create(DecodeArgs);
@@ -262,11 +262,11 @@ test "decodeWorker - speculative_thumb skips full decompression on PNG" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
 
     const path = try allocator.dupe(u8, "testfiles/golden-screenshots/init.png");
-    const entry = MediaEntry{ .filesystem = .{ .path = path } };
+    const entry: MediaEntry = .{ .filesystem = .{ .path = path } };
 
     var current_gen: std.atomic.Value(usize) = .init(1);
     const args = try allocator.create(DecodeArgs);
@@ -323,11 +323,11 @@ test "decodeWorker - prunes early when current_generation does not match key.gen
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
 
     const path = try allocator.dupe(u8, "testfiles/golden-screenshots/init.png");
-    const entry = MediaEntry{ .filesystem = .{ .path = path } };
+    const entry: MediaEntry = .{ .filesystem = .{ .path = path } };
 
     var current_gen: std.atomic.Value(usize) = .init(2);
     const args = try allocator.create(DecodeArgs);
@@ -407,11 +407,11 @@ test "decodeWorker - Sony ARW range reading and preview extraction" {
 
     // Test 1: Full decode (.full)
     {
-        var workers = WorkerManager{};
+        var workers: WorkerManager = .{};
         defer workers.deinit(allocator, io);
 
         const p = try allocator.dupe(u8, mock_path);
-        const entry = MediaEntry{ .filesystem = .{ .path = p } };
+        const entry: MediaEntry = .{ .filesystem = .{ .path = p } };
         var current_gen: std.atomic.Value(usize) = .init(1);
         const args = try allocator.create(DecodeArgs);
         args.* = .{
@@ -458,11 +458,11 @@ test "decodeWorker - Sony ARW range reading and preview extraction" {
 
     // Test 2: Speculative thumb decode (.speculative_thumb)
     {
-        var workers = WorkerManager{};
+        var workers: WorkerManager = .{};
         defer workers.deinit(allocator, io);
 
         const p = try allocator.dupe(u8, mock_path);
-        const entry = MediaEntry{ .filesystem = .{ .path = p } };
+        const entry: MediaEntry = .{ .filesystem = .{ .path = p } };
         var current_gen: std.atomic.Value(usize) = .init(1);
         const args = try allocator.create(DecodeArgs);
         args.* = .{
@@ -553,11 +553,11 @@ test "decodeWorker - Fujifilm RAF range reading and preview extraction" {
     );
 
     // Test full decode
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
 
     const p = try allocator.dupe(u8, mock_path);
-    const entry = MediaEntry{ .filesystem = .{ .path = p } };
+    const entry: MediaEntry = .{ .filesystem = .{ .path = p } };
     var current_gen: std.atomic.Value(usize) = .init(1);
     const args = try allocator.create(DecodeArgs);
     args.* = .{
@@ -664,7 +664,7 @@ test "decodeWorker - progressive 3-tier loading for synthetic ARW" {
         .{tmp.sub_path},
     );
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
 
     var current_gen: std.atomic.Value(usize) = .init(1);
@@ -672,7 +672,7 @@ test "decodeWorker - progressive 3-tier loading for synthetic ARW" {
     // Case 1: Fast scrubbing (.speculative_thumb) -> receives IFD1 (1024x576)
     {
         const p = try allocator.dupe(u8, arw_path);
-        const entry = MediaEntry{ .filesystem = .{ .path = p } };
+        const entry: MediaEntry = .{ .filesystem = .{ .path = p } };
         const args = try allocator.create(DecodeArgs);
         args.* = .{
             .workers = &workers,
@@ -714,7 +714,7 @@ test "decodeWorker - progressive 3-tier loading for synthetic ARW" {
     // placeholder (1024x380), then IFD2 full preview (1024x682)
     {
         const p = try allocator.dupe(u8, arw_path);
-        const entry = MediaEntry{ .filesystem = .{ .path = p } };
+        const entry: MediaEntry = .{ .filesystem = .{ .path = p } };
         const args = try allocator.create(DecodeArgs);
         args.* = .{
             .workers = &workers,
@@ -805,17 +805,17 @@ test "decodeWorker - progressive pair loading with PairStreamTarget" {
         .{tmp.sub_path},
     );
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
     var current_gen: std.atomic.Value(usize) = .init(1);
 
     // 1. active_fast_scroll decodes RAW thumbnail and returns early
     {
-        const pair = FilePair{
+        const pair: FilePair = .{
             .raw_path = try allocator.dupe(u8, raw_file),
             .jpeg_path = try allocator.dupe(u8, jpg_file),
         };
-        const entry = MediaEntry{ .pair = pair };
+        const entry: MediaEntry = .{ .pair = pair };
         const args = try allocator.create(DecodeArgs);
         args.* = .{
             .workers = &workers,
@@ -848,11 +848,11 @@ test "decodeWorker - progressive pair loading with PairStreamTarget" {
 
     // 2. pair_target = .standalone_jpeg decodes companion JPEG
     {
-        const pair = FilePair{
+        const pair: FilePair = .{
             .raw_path = try allocator.dupe(u8, raw_file),
             .jpeg_path = try allocator.dupe(u8, jpg_file),
         };
-        const entry = MediaEntry{ .pair = pair };
+        const entry: MediaEntry = .{ .pair = pair };
         const args = try allocator.create(DecodeArgs);
         args.* = .{
             .workers = &workers,
@@ -886,11 +886,11 @@ test "decodeWorker - progressive pair loading with PairStreamTarget" {
 
     // 3. pair_target = .adaptive settled decodes RAW preview
     {
-        const pair = FilePair{
+        const pair: FilePair = .{
             .raw_path = try allocator.dupe(u8, raw_file),
             .jpeg_path = try allocator.dupe(u8, jpg_file),
         };
-        const entry = MediaEntry{ .pair = pair };
+        const entry: MediaEntry = .{ .pair = pair };
         const args = try allocator.create(DecodeArgs);
         args.* = .{
             .workers = &workers,
@@ -926,11 +926,11 @@ test "decodeWorker - canceled RAW pair exits without fallback" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
 
     var current_gen: std.atomic.Value(usize) = .init(2);
-    const pair = FilePair{
+    const pair: FilePair = .{
         .raw_path = try allocator.dupe(u8, "nonexistent.raf"),
         .jpeg_path = try allocator.dupe(
             u8,
@@ -1077,7 +1077,7 @@ test "decodeWorker - two-stage JPEG read emits header and positional thumbnails 
         .{tmp.sub_path},
     );
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
     var current_gen: std.atomic.Value(usize) = .init(1);
 
@@ -1278,7 +1278,7 @@ test "decodeWorker and background writer Freedesktop thumbnail roundtrip" {
     );
     const abs_cache_dir = real_cache_buf[0..real_cache_len];
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
     workers.thumb_cache_config = try ThumbCacheConfig.initWithDir(
         allocator,
@@ -1500,7 +1500,7 @@ test "decodeWorker - active_fast_scroll thumb hit returns early" {
         .{tmp.sub_path},
     );
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
     var current_gen: std.atomic.Value(usize) = .init(1);
 
@@ -1558,7 +1558,7 @@ test "decodeWorker - active_fast_scroll miss falls through to full decode" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
     var current_gen: std.atomic.Value(usize) = .init(1);
 
@@ -1732,10 +1732,10 @@ test "DecodePayload.openStagedFile - active_fast_scroll defers full alloc" {
         .{tmp.sub_path},
     );
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
     var current_gen = std.atomic.Value(usize).init(1);
-    var args = DecodeArgs{
+    var args: DecodeArgs = .{
         .workers = &workers,
         .allocator = allocator,
         .io = io,

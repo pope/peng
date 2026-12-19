@@ -625,7 +625,7 @@ fn buildGeometryFromCommands(
     const win_dims = build_ctx.physical_dims;
     const scale_x = build_ctx.scale.x;
     const scale_y = build_ctx.scale.y;
-    const target_sc = Rect{
+    const target_sc: Rect = .{
         .x = 0,
         .y = 0,
         .w = @intFromFloat(@max(0.0, @round(win_dims.w))),
@@ -637,7 +637,7 @@ fn buildGeometryFromCommands(
     defer scissor_stack.deinit(build_ctx.frame_allocator);
 
     for (r_commands) |rcmd| {
-        const rect = FRect{
+        const rect: FRect = .{
             .x = @round(rcmd.rect.x * scale_x),
             .y = @round(rcmd.rect.y * scale_y),
             .w = @round(rcmd.rect.w * scale_x),
@@ -818,7 +818,7 @@ pub fn buildRenderPacket(
     build_ctx: PacketBuildContext,
     r_commands: []const UiCommand,
 ) !RenderPacket {
-    var packet = RenderPacket{};
+    var packet: RenderPacket = .{};
 
     try buildGeometryFromCommands(
         view_params,
@@ -834,7 +834,7 @@ pub fn buildRenderPacket(
 
 test "UiDrawList command accumulation" {
     const allocator = std.testing.allocator;
-    var list = UiDrawList{ .allocator = allocator };
+    var list: UiDrawList = .{ .allocator = allocator };
     defer list.commands.deinit(allocator);
 
     try list.addRect(.{ .x = 10, .y = 20, .w = 100, .h = 50 }, .{
@@ -882,7 +882,7 @@ test "buildRenderPacket and executeFrame emit TextureRef image batch" {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
 
-    var list = UiDrawList{ .allocator = allocator };
+    var list: UiDrawList = .{ .allocator = allocator };
     defer list.commands.deinit(allocator);
 
     try list.addImage(.{ .x = 10, .y = 20, .w = 200, .h = 100 }, .{
@@ -923,7 +923,7 @@ test "buildRenderPacket and executeFrame emit TextureRef image batch" {
         }
     };
 
-    var probe = ProbeCtx{
+    var probe: ProbeCtx = .{
         .commands = list.commands.items,
         .view_params = .{},
     };

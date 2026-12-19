@@ -1081,7 +1081,7 @@ pub const AppState = struct {
     pub fn snapshotStats(self: *const AppState) ViewerStats {
         const active_threads =
             self.workers.active_decode_threads.load(.acquire);
-        var stats = ViewerStats{
+        var stats: ViewerStats = .{
             .thumbs = self.workers.snapshotThumbStats(),
             .current_image_cache_hit = self.cache.current_image_cache_hit,
             .cached_slot_count = self.cache.count(),
@@ -2555,7 +2555,7 @@ test "AppState.getWaitTimeoutMs gates present settle on stats_panel.visible" {
     defer state.deinit();
 
     // Bootstrap active swapchain FPS at 120Hz (15 frames = 108.33ms > 100ms).
-    const sample = state_pkg.FrameSample{
+    const sample: state_pkg.FrameSample = .{
         .ingest_ms = 0.2,
         .intents_ms = 0.2,
         .sync_ms = 0.2,

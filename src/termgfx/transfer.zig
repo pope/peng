@@ -353,7 +353,7 @@ fn writePixelsKittyShm(
         .EXCL = true,
     }));
 
-    var res = KittyTransferResult{
+    var res: KittyTransferResult = .{
         .kind = .shared_memory,
         .format = format,
         .dims = dims,

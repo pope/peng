@@ -860,7 +860,7 @@ pub const Surface = struct {
         dst_h: i32,
         mode: ScaleMode,
     ) bool {
-        var dst_rect = c.SDL_Rect{
+        var dst_rect: c.SDL_Rect = .{
             .x = dst_x,
             .y = dst_y,
             .w = dst_w,

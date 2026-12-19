@@ -332,7 +332,7 @@ fn prepareCacheTextures(state: *AppState, now_ms: u64) bool {
     }
 
     if (upload_target) |target| {
-        const meta = PendingUploadMetadata{
+        const meta: PendingUploadMetadata = .{
             .w = target.asset.cpu.w,
             .h = target.asset.cpu.h,
             .size_bytes = target.asset.cpu.size_bytes,
@@ -816,7 +816,7 @@ test "completeGpuUpload - enqueues thumb write before swapRemove" {
     var surface_transferred = false;
     defer if (!surface_transferred) surf.destroy();
 
-    const asset = CpuAsset{
+    const asset: CpuAsset = .{
         .cpu = .{
             .surface = surf,
             .w = 1616.0,
@@ -840,7 +840,7 @@ test "completeGpuUpload - enqueues thumb write before swapRemove" {
     e5.updateFullDims(.{ .w = 6000.0, .h = 4000.0 });
 
     const tex5 = try test_gpu.createTexture();
-    const full_res = gpu.GpuUploadResult{
+    const full_res: gpu.GpuUploadResult = .{
         .gpu_texture = tex5,
         .w = 1616.0,
         .h = 1080.0,
@@ -853,7 +853,7 @@ test "completeGpuUpload - enqueues thumb write before swapRemove" {
     // Budget is 600 bytes; 400 + 400 = 800 > 600, so enforceVramBudget will
     // evict slot 0 via swapRemove(0), moving tail slot (key5) into index 0
     // before enqueueDecodedThumbWrite resolves key5 via getEntry(key5).
-    const meta5 = PendingUploadMetadata{
+    const meta5: PendingUploadMetadata = .{
         .w = asset.cpu.w,
         .h = asset.cpu.h,
         .size_bytes = asset.cpu.size_bytes,
@@ -890,7 +890,7 @@ test "completeGpuUpload - enqueues thumb write before swapRemove" {
     const expired_surf = sdl.Surface.create(8, 8, sdl.PixelFormat.rgba32) orelse
         return error.SurfaceFailed;
     defer expired_surf.destroy();
-    const expired_key = ImageCacheKey{
+    const expired_key: ImageCacheKey = .{
         .id = id0,
         .generation = key5.generation,
     };

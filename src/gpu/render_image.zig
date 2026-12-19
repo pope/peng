@@ -238,7 +238,7 @@ test "appendImageCommand emits rotated batches and preserves TextureRef" {
     const dev = dev_opt orelse return error.SkipZigTest;
     defer dev.destroy();
 
-    const tex_info = sdl.gpu.TextureCreateInfo{
+    const tex_info: sdl.gpu.TextureCreateInfo = .{
         .format = .rgba8_unorm,
         .usage = sdl.gpu.TextureUsage.sampler,
         .width = 1,
@@ -279,9 +279,9 @@ test "appendImageCommand emits rotated batches and preserves TextureRef" {
     var batches: std.ArrayList(BatchItem) = .empty;
     defer batches.deinit(alloc);
 
-    const view_params = ViewportParams{};
-    const win_dims = PhysicalDims{ .w = 800.0, .h = 600.0 };
-    const scissor = Rect{ .x = 10, .y = 20, .w = 300, .h = 200 };
+    const view_params: ViewportParams = .{};
+    const win_dims: PhysicalDims = .{ .w = 800.0, .h = 600.0 };
+    const scissor: Rect = .{ .x = 10, .y = 20, .w = 300, .h = 200 };
 
     // Case A: Degenerate quad emits zero vertices and zero batches.
     try appendImageCommand(

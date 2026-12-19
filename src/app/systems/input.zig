@@ -199,7 +199,7 @@ test "sysProcessInput does not process escape or shortcuts if palette was closed
     defer keys.deinit(allocator);
     try keys.append(allocator, .escape);
 
-    const frame_input = FrameInput{
+    const frame_input: FrameInput = .{
         .win_w = 800,
         .win_h = 600,
         .scale_x = 1.0,
@@ -219,7 +219,7 @@ test "sysProcessInput does not process escape or shortcuts if palette was closed
         .delta_time_ms = 16.0,
     };
 
-    const ctx = FrameContext{
+    const ctx: FrameContext = .{
         .state = &state,
         .frame_allocator = allocator,
         .input = frame_input,
@@ -249,7 +249,7 @@ test "sysProcessInput ignores key shortcuts while palette mode is active" {
     defer keys.deinit(allocator);
     try keys.append(allocator, .escape);
 
-    const frame_input = FrameInput{
+    const frame_input: FrameInput = .{
         .win_w = 800,
         .win_h = 600,
         .scale_x = 1.0,
@@ -269,7 +269,7 @@ test "sysProcessInput ignores key shortcuts while palette mode is active" {
         .delta_time_ms = 16.0,
     };
 
-    const ctx = FrameContext{
+    const ctx: FrameContext = .{
         .state = &state,
         .frame_allocator = allocator,
         .input = frame_input,
@@ -299,7 +299,7 @@ test "Escape key closes active palette without triggering quit in sysProcessInpu
     defer keys.deinit(allocator);
     try keys.append(allocator, .escape);
 
-    const frame_input = FrameInput{
+    const frame_input: FrameInput = .{
         .win_w = 800,
         .win_h = 600,
         .scale_x = 1.0,
@@ -319,7 +319,7 @@ test "Escape key closes active palette without triggering quit in sysProcessInpu
         .delta_time_ms = 16.0,
     };
 
-    const ctx = FrameContext{
+    const ctx: FrameContext = .{
         .state = &state,
         .frame_allocator = allocator,
         .input = frame_input,
@@ -359,7 +359,7 @@ test "sysProcessInput accepts shortcuts when palette is dissolving (closing)" {
     defer keys.deinit(allocator);
     try keys.append(allocator, .right);
 
-    const frame_input = FrameInput{
+    const frame_input: FrameInput = .{
         .win_w = 800,
         .win_h = 600,
         .scale_x = 1.0,
@@ -379,7 +379,7 @@ test "sysProcessInput accepts shortcuts when palette is dissolving (closing)" {
         .delta_time_ms = 16.0,
     };
 
-    const ctx = FrameContext{
+    const ctx: FrameContext = .{
         .state = &state,
         .frame_allocator = allocator,
         .input = frame_input,
@@ -407,7 +407,7 @@ test "Escape key dismisses floating overlays without triggering quit" {
     defer keys.deinit(allocator);
     try keys.append(allocator, .escape);
 
-    const frame_input = FrameInput{
+    const frame_input: FrameInput = .{
         .win_w = 800,
         .win_h = 600,
         .scale_x = 1.0,
@@ -427,7 +427,7 @@ test "Escape key dismisses floating overlays without triggering quit" {
         .delta_time_ms = 16.0,
     };
 
-    const ctx = FrameContext{
+    const ctx: FrameContext = .{
         .state = &state,
         .frame_allocator = allocator,
         .input = frame_input,
@@ -464,7 +464,7 @@ test "q key triggers quit even when floating overlays are visible" {
     defer keys.deinit(allocator);
     try keys.append(allocator, .char_q);
 
-    const frame_input = FrameInput{
+    const frame_input: FrameInput = .{
         .win_w = 800,
         .win_h = 600,
         .scale_x = 1.0,
@@ -484,7 +484,7 @@ test "q key triggers quit even when floating overlays are visible" {
         .delta_time_ms = 16.0,
     };
 
-    const ctx = FrameContext{
+    const ctx: FrameContext = .{
         .state = &state,
         .frame_allocator = allocator,
         .input = frame_input,
@@ -511,7 +511,7 @@ test "duplicate Escape keys in single frame safely deduplicate without triggerin
     try keys.append(allocator, .escape);
     try keys.append(allocator, .escape);
 
-    const frame_input = FrameInput{
+    const frame_input: FrameInput = .{
         .win_w = 800,
         .win_h = 600,
         .scale_x = 1.0,
@@ -531,7 +531,7 @@ test "duplicate Escape keys in single frame safely deduplicate without triggerin
         .delta_time_ms = 16.0,
     };
 
-    const ctx = FrameContext{
+    const ctx: FrameContext = .{
         .state = &state,
         .frame_allocator = allocator,
         .input = frame_input,
@@ -567,7 +567,7 @@ test "sysProcessInput simultaneous directional keys pan diagonally" {
     try keys_ul.append(allocator, .up);
     try keys_ul.append(allocator, .left);
 
-    const frame_input_ul = FrameInput{
+    const frame_input_ul: FrameInput = .{
         .win_w = 800,
         .win_h = 600,
         .scale_x = 1.0,
@@ -623,7 +623,7 @@ test "sysProcessInput simultaneous directional keys pan diagonally" {
     try keys_dr.append(allocator, .down);
     try keys_dr.append(allocator, .right);
 
-    const frame_input_dr = FrameInput{
+    const frame_input_dr: FrameInput = .{
         .win_w = 800,
         .win_h = 600,
         .scale_x = 1.0,
@@ -680,7 +680,7 @@ test "sysProcessInput repeating key with held orthogonal key pans diagonally" {
     defer keys_left.deinit(allocator);
     try keys_left.append(allocator, .left);
 
-    const frame_input = FrameInput{
+    const frame_input: FrameInput = .{
         .win_w = 800,
         .win_h = 600,
         .scale_x = 1.0,
@@ -743,7 +743,7 @@ test "sysProcessInput preserves image navigation when viewport is not zoomed" {
     defer keys_right.deinit(allocator);
     try keys_right.append(allocator, .right);
 
-    const frame_input = FrameInput{
+    const frame_input: FrameInput = .{
         .win_w = 800,
         .win_h = 600,
         .scale_x = 1.0,
@@ -828,7 +828,7 @@ test "sysProcessInput continuous gliding and seamless diagonal transition" {
     app_st.viewer.pan_controller.prev_held = .{ .up = true };
 
     const keys_empty: std.ArrayList(Key) = .empty;
-    const frame_input = FrameInput{
+    const frame_input: FrameInput = .{
         .win_w = 800,
         .win_h = 600,
         .scale_x = 1.0,
@@ -1105,7 +1105,7 @@ test "sysProcessInput released zoom tap with suppressed key settles idle" {
     try tap_keys.append(allocator, .char_o);
 
     const empty_keys: std.ArrayList(Key) = .empty;
-    var base_input = FrameInput{
+    var base_input: FrameInput = .{
         .win_w = 800,
         .win_h = 600,
         .scale_x = 1.0,
@@ -1206,7 +1206,7 @@ test "sysProcessInput continuous zoom hold crosses 1.0 smoothly" {
         );
         app_st.viewer.zoom_controller.reset();
 
-        const frame_input = FrameInput{
+        const frame_input: FrameInput = .{
             .win_w = 800,
             .win_h = 600,
             .scale_x = 1.0,
@@ -1226,7 +1226,7 @@ test "sysProcessInput continuous zoom hold crosses 1.0 smoothly" {
             .dropped_path = null,
             .delta_time_ms = 16.0,
         };
-        const ctx = FrameContext{
+        const ctx: FrameContext = .{
             .state = &app_st,
             .frame_allocator = allocator,
             .input = frame_input,
@@ -1280,7 +1280,7 @@ test "sysProcessInput scales pan by viewport, DPI, overflow, and edit panel" {
     app_st.viewer.viewport.zoom_factor = state_pkg.clampZoomFactor(3.0);
 
     const keys_empty: std.ArrayList(Key) = .empty;
-    const input_1080p = FrameInput{
+    const input_1080p: FrameInput = .{
         .win_w = 1920,
         .win_h = 1080,
         .scale_x = 1.0,

@@ -76,7 +76,7 @@ fn parseDimensions(meta_bytes: []const u8) ?PhysicalDims {
             const h = std.mem.readInt(u16, tag_data[0..2], .big);
             const w = std.mem.readInt(u16, tag_data[2..4], .big);
             if (w > 0 and h > 0) {
-                const dims = PhysicalDims{
+                const dims: PhysicalDims = .{
                     .w = @floatFromInt(w),
                     .h = @floatFromInt(h),
                 };
@@ -137,7 +137,7 @@ fn probePreviewSlice(
 /// Probes an in-memory Fujifilm RAF buffer for preview, thumbnail, sensor
 /// dimensions, and EXIF orientation.
 pub fn probeBuffer(raw_bytes: []const u8) RawHeaderProbe {
-    var res = RawHeaderProbe{
+    var res: RawHeaderProbe = .{
         .preview = extractPreviewLocation(raw_bytes),
     };
     if (extractMetadataLocation(raw_bytes)) |mloc| {
@@ -169,7 +169,7 @@ pub fn probeFileHeader(
     file_size: u64,
     header_slice: []const u8,
 ) RawHeaderProbe {
-    var res = RawHeaderProbe{
+    var res: RawHeaderProbe = .{
         .preview = extractPreviewLocation(header_slice),
     };
     const header_n = header_slice.len;

@@ -24,7 +24,7 @@ pub fn ensureUiAtlasTexture(
     if (gpu_res.text_cache.atlas_texture) |tex| return tex;
 
     const dev = gpu_res.device;
-    const tex_info = sdl.gpu.TextureCreateInfo{
+    const tex_info: sdl.gpu.TextureCreateInfo = .{
         .type = .type_2d,
         .format = .r8_unorm,
         .usage = sdl.gpu.TextureUsage.sampler,
@@ -120,7 +120,7 @@ pub fn getOrRasterizeGlyph(
     codepoint: u32,
 ) !?GlyphCacheValue {
     const gpu_res = build_ctx.gpu_res;
-    const key = GlyphCacheKey{
+    const key: GlyphCacheKey = .{
         .font_id = font_id,
         .font_size = target_font_size_u16,
         .codepoint = codepoint,
@@ -146,7 +146,7 @@ pub fn getOrRasterizeGlyph(
     const offset_x: f32 = @floatFromInt(@min(0, metrics.minx));
 
     if (metrics.maxx <= metrics.minx or metrics.maxy <= metrics.miny) {
-        const val = GlyphCacheValue{ .advance = advance };
+        const val: GlyphCacheValue = .{ .advance = advance };
         try gpu_res.text_cache.putGlyph(build_ctx.gpa_allocator, key, val);
         return val;
     }
@@ -167,7 +167,7 @@ pub fn getOrRasterizeGlyph(
     const surf_w: u32 = @intCast(@max(0, converted.w()));
     const surf_h: u32 = @intCast(@max(0, converted.h()));
     if (surf_w == 0 or surf_h == 0) {
-        const val = GlyphCacheValue{ .advance = advance };
+        const val: GlyphCacheValue = .{ .advance = advance };
         try gpu_res.text_cache.putGlyph(build_ctx.gpa_allocator, key, val);
         return val;
     }
@@ -194,7 +194,7 @@ pub fn getOrRasterizeGlyph(
         }
     }
     if (min_x > max_x or min_y > max_y) {
-        const val = GlyphCacheValue{ .advance = advance };
+        const val: GlyphCacheValue = .{ .advance = advance };
         try gpu_res.text_cache.putGlyph(build_ctx.gpa_allocator, key, val);
         return val;
     }
@@ -257,7 +257,7 @@ pub fn getOrRasterizeGlyph(
     const atlas_f: f32 = @floatFromInt(text_cache.atlas_size);
     const inner_x = pos.x + 1;
     const inner_y = pos.y + 1;
-    const val = GlyphCacheValue{
+    const val: GlyphCacheValue = .{
         .bitmap = .{
             .u1 = @as(f32, @floatFromInt(inner_x)) / atlas_f,
             .v1 = @as(f32, @floatFromInt(inner_y)) / atlas_f,

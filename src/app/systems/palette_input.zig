@@ -447,7 +447,7 @@ test "handlePaletteKeys directory_navigator key interactions" {
         }
     }
 
-    const ctx = FrameContext{
+    const ctx: FrameContext = .{
         .state = &state,
         .frame_allocator = frame_arena.allocator(),
     };
@@ -571,7 +571,7 @@ test "handlePaletteKeys stepping up to parent directory preselects child dir" {
         state.viewer.ui.palette.current_nav_dir.items,
     );
 
-    const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
+    const ctx: FrameContext = .{ .state = &state, .frame_allocator = allocator };
     _ = try handlePaletteKeys(ctx, .left, .{});
     try waitAndDrainPaletteScan(&state, io);
     try std.testing.expectEqualStrings(
@@ -746,7 +746,7 @@ test "handlePaletteKeys backspace removes full multi-byte UTF-8 codepoints" {
     // "a" (1B) + "é" (2B) + "日" (3B) + "🌅" (4B)
     try state.viewer.ui.palette.query.appendSlice(allocator, "aé日🌅");
 
-    const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
+    const ctx: FrameContext = .{ .state = &state, .frame_allocator = allocator };
 
     // 1st Backspace removes 4-byte "🌅"
     _ = try handlePaletteKeys(ctx, .backspace, .{});
@@ -885,7 +885,7 @@ test "directory_navigator archive_file drill-down and click behavior" {
     palette.selected_idx = 1;
     try palette.query.appendSlice(allocator, "issue");
 
-    const ctx = FrameContext{
+    const ctx: FrameContext = .{
         .state = &state,
         .frame_allocator = frame_arena.allocator(),
     };
@@ -926,7 +926,7 @@ test "handlePaletteReturnSlideshow pushes start_slideshow_interval intent" {
     var frame_arena = std.heap.ArenaAllocator.init(allocator);
     defer frame_arena.deinit();
 
-    const ctx = FrameContext{
+    const ctx: FrameContext = .{
         .state = &state,
         .frame_allocator = frame_arena.allocator(),
     };

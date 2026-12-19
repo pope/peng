@@ -57,7 +57,7 @@ pub const NavigationState = struct {
     /// Initializes navigation state with pre-allocated buffer capacities.
     pub fn init(allocator: std.mem.Allocator) !NavigationState {
         const triage_map = try TriageMap.init(allocator);
-        var self = NavigationState{
+        var self: NavigationState = .{
             .directory_arena = std.heap.ArenaAllocator.init(allocator),
             .triage = triage_map,
         };
@@ -750,7 +750,7 @@ test "NavigationState - pair classification synchronization" {
     const jpg_p = try allocator.dupe(u8, "photos/DSC00941.JPG");
     errdefer allocator.free(jpg_p);
 
-    const pair_entry = MediaEntry{
+    const pair_entry: MediaEntry = .{
         .pair = .{
             .raw_path = raw_p,
             .jpeg_path = jpg_p,

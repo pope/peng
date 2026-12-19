@@ -112,7 +112,7 @@ fn runIpcServer(
 
 fn configureSocketSendTimeout(socket: std.Io.net.Socket) void {
     if (builtin.os.tag == .windows) return;
-    const tv = std.posix.timeval{ .sec = 5, .usec = 0 };
+    const tv: std.posix.timeval = .{ .sec = 5, .usec = 0 };
     std.posix.setsockopt(
         socket.handle,
         std.posix.SOL.SOCKET,

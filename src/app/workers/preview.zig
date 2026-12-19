@@ -166,7 +166,7 @@ test "renderPreviewRgbaFile aborts when preview_generation advances" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
-    var workers = WorkerManager{};
+    var workers: WorkerManager = .{};
     defer workers.deinit(allocator, io);
     workers.preview_generation.store(2, .release);
 

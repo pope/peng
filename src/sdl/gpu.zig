@@ -475,7 +475,7 @@ pub const RenderPass = struct {
 
     /// Sets the scissor clipping rectangle for rasterization in this render pass.
     pub fn setScissor(self: RenderPass, x: i32, y: i32, w: i32, h: i32) void {
-        const rect = c.SDL_Rect{ .x = x, .y = y, .w = w, .h = h };
+        const rect: c.SDL_Rect = .{ .x = x, .y = y, .w = w, .h = h };
         c.SDL_SetGPUScissor(self.ptr, &rect);
     }
 
@@ -534,13 +534,13 @@ pub const CopyPass = struct {
         destination: *const TextureRegion,
         cycle: bool,
     ) void {
-        const c_src = c.SDL_GPUTextureTransferInfo{
+        const c_src: c.SDL_GPUTextureTransferInfo = .{
             .transfer_buffer = source.transfer_buffer.ptr,
             .offset = source.offset,
             .pixels_per_row = source.pixels_per_row,
             .rows_per_layer = source.rows_per_layer,
         };
-        const c_dst = c.SDL_GPUTextureRegion{
+        const c_dst: c.SDL_GPUTextureRegion = .{
             .texture = destination.texture.ptr,
             .x = destination.x,
             .y = destination.y,
@@ -561,11 +561,11 @@ pub const CopyPass = struct {
         destination: *const BufferRegion,
         cycle: bool,
     ) void {
-        const c_src = c.SDL_GPUTransferBufferLocation{
+        const c_src: c.SDL_GPUTransferBufferLocation = .{
             .transfer_buffer = source.transfer_buffer.ptr,
             .offset = source.offset,
         };
-        const c_dst = c.SDL_GPUBufferRegion{
+        const c_dst: c.SDL_GPUBufferRegion = .{
             .buffer = destination.buffer.ptr,
             .offset = destination.offset,
             .size = destination.size,
@@ -579,7 +579,7 @@ pub const CopyPass = struct {
         source: *const TextureRegion,
         destination: *const TextureTransferInfo,
     ) void {
-        const c_src = c.SDL_GPUTextureRegion{
+        const c_src: c.SDL_GPUTextureRegion = .{
             .texture = source.texture.ptr,
             .x = source.x,
             .y = source.y,
@@ -590,7 +590,7 @@ pub const CopyPass = struct {
             .mip_level = source.mip_level,
             .layer = source.layer,
         };
-        const c_dst = c.SDL_GPUTextureTransferInfo{
+        const c_dst: c.SDL_GPUTextureTransferInfo = .{
             .transfer_buffer = destination.transfer_buffer.ptr,
             .offset = destination.offset,
             .pixels_per_row = destination.pixels_per_row,
@@ -605,12 +605,12 @@ pub const CopyPass = struct {
         source: *const BufferRegion,
         destination: *const TransferBufferLocation,
     ) void {
-        const c_src = c.SDL_GPUBufferRegion{
+        const c_src: c.SDL_GPUBufferRegion = .{
             .buffer = source.buffer.ptr,
             .offset = source.offset,
             .size = source.size,
         };
-        const c_dst = c.SDL_GPUTransferBufferLocation{
+        const c_dst: c.SDL_GPUTransferBufferLocation = .{
             .transfer_buffer = destination.transfer_buffer.ptr,
             .offset = destination.offset,
         };
@@ -734,7 +734,7 @@ pub const CommandBuffer = struct {
         self: CommandBuffer,
         target: *const ColorTargetAttachment,
     ) ?RenderPass {
-        const c_info = c.SDL_GPUColorTargetInfo{
+        const c_info: c.SDL_GPUColorTargetInfo = .{
             .texture = target.texture.ptr,
             .clear_color = .{
                 .r = target.clear_color.r,
@@ -899,7 +899,7 @@ pub const Device = struct {
 
     /// Allocates a GPU data buffer according to the provided descriptor.
     pub fn createBuffer(self: Device, info: *const BufferCreateInfo) ?Buffer {
-        const c_info = c.SDL_GPUBufferCreateInfo{
+        const c_info: c.SDL_GPUBufferCreateInfo = .{
             .usage = info.usage,
             .size = info.size,
             .props = info.props,
@@ -915,7 +915,7 @@ pub const Device = struct {
 
     /// Creates a GPU texture according to the provided configuration.
     pub fn createTexture(self: Device, info: *const TextureCreateInfo) ?Texture {
-        const c_info = c.SDL_GPUTextureCreateInfo{
+        const c_info: c.SDL_GPUTextureCreateInfo = .{
             .type = @intCast(@backingInt(info.type)),
             .format = @intCast(@backingInt(info.format)),
             .usage = info.usage,
@@ -937,7 +937,7 @@ pub const Device = struct {
 
     /// Creates a GPU texture sampler according to the provided configuration.
     pub fn createSampler(self: Device, info: *const SamplerCreateInfo) ?Sampler {
-        const c_info = c.SDL_GPUSamplerCreateInfo{
+        const c_info: c.SDL_GPUSamplerCreateInfo = .{
             .min_filter = @intCast(@backingInt(info.min_filter)),
             .mag_filter = @intCast(@backingInt(info.mag_filter)),
             .mipmap_mode = @intCast(@backingInt(info.mipmap_mode)),
@@ -962,7 +962,7 @@ pub const Device = struct {
 
     /// Compiles and creates a GPU shader stage from bytecode.
     pub fn createShader(self: Device, info: *const ShaderCreateInfo) ?Shader {
-        const c_info = c.SDL_GPUShaderCreateInfo{
+        const c_info: c.SDL_GPUShaderCreateInfo = .{
             .code_size = info.code.len,
             .code = info.code.ptr,
             .entrypoint = info.entrypoint.ptr,
@@ -992,7 +992,7 @@ pub const Device = struct {
         const ro_tex_count = info.num_readonly_storage_textures;
         const rw_tex_count = info.num_readwrite_storage_textures;
         const rw_buf_count = info.num_readwrite_storage_buffers;
-        const c_info = c.SDL_GPUComputePipelineCreateInfo{
+        const c_info: c.SDL_GPUComputePipelineCreateInfo = .{
             .code_size = info.code.len,
             .code = info.code.ptr,
             .entrypoint = info.entrypoint.ptr,
@@ -1085,14 +1085,14 @@ pub const Device = struct {
         const ms = info.multisample_state;
         const dss = info.depth_stencil_state;
         const ds_fmt = info.target_info.depth_stencil_format;
-        const noop_stencil = c.SDL_GPUStencilOpState{
+        const noop_stencil: c.SDL_GPUStencilOpState = .{
             .compare_op = c.SDL_GPU_COMPAREOP_ALWAYS,
             .fail_op = c.SDL_GPU_STENCILOP_KEEP,
             .pass_op = c.SDL_GPU_STENCILOP_KEEP,
             .depth_fail_op = c.SDL_GPU_STENCILOP_KEEP,
         };
 
-        const c_info = c.SDL_GPUGraphicsPipelineCreateInfo{
+        const c_info: c.SDL_GPUGraphicsPipelineCreateInfo = .{
             .vertex_shader = info.vertex_shader.ptr,
             .fragment_shader = info.fragment_shader.ptr,
             .vertex_input_state = .{
@@ -1171,7 +1171,7 @@ pub const Device = struct {
         self: Device,
         info: *const TransferBufferCreateInfo,
     ) ?TransferBuffer {
-        const c_info = c.SDL_GPUTransferBufferCreateInfo{
+        const c_info: c.SDL_GPUTransferBufferCreateInfo = .{
             .usage = @intCast(@backingInt(info.usage)),
             .size = info.size,
             .props = info.props,

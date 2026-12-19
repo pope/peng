@@ -1623,14 +1623,14 @@ test "parseArgsIterator handles help flags" {
     const testing = std.testing;
 
     {
-        var it = SliceIterator{ .slice = &[_][]const u8{"--help"} };
+        var it: SliceIterator = .{ .slice = &[_][]const u8{"--help"} };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
         try testing.expectEqual(ParsedArgs.help, parsed);
     }
 
     {
-        var it = SliceIterator{ .slice = &[_][]const u8{"-h"} };
+        var it: SliceIterator = .{ .slice = &[_][]const u8{"-h"} };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
         try testing.expectEqual(ParsedArgs.help, parsed);
@@ -1638,7 +1638,7 @@ test "parseArgsIterator handles help flags" {
 
     // Early --help frees already-parsed path and socket allocations cleanly.
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "--socket=/tmp/early.sock",
                 "--scale",
@@ -1653,7 +1653,7 @@ test "parseArgsIterator handles help flags" {
     }
 
     {
-        var it = SliceIterator{ .slice = &[_][]const u8{"some_photo.jpg"} };
+        var it: SliceIterator = .{ .slice = &[_][]const u8{"some_photo.jpg"} };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
         try testing.expectEqualStrings(
@@ -1667,7 +1667,7 @@ test "parseArgsIterator handles blur and other flags" {
     const testing = std.testing;
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "--no-blur",
                 "--ipc",
@@ -1687,7 +1687,7 @@ test "parseArgsIterator handles blur and other flags" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "--disable-blur",
                 "--enable-ipc",
@@ -1703,7 +1703,7 @@ test "parseArgsIterator handles blur and other flags" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--socket", "/tmp/peng.sock", "--ipc" },
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
@@ -1716,7 +1716,7 @@ test "parseArgsIterator handles blur and other flags" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "-S", "/tmp/custom.sock" },
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
@@ -1728,7 +1728,7 @@ test "parseArgsIterator handles blur and other flags" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{"--socket"},
         };
         try testing.expectError(
@@ -1738,7 +1738,7 @@ test "parseArgsIterator handles blur and other flags" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--socket", "" },
         };
         try testing.expectError(
@@ -1748,7 +1748,7 @@ test "parseArgsIterator handles blur and other flags" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--enable-blur", "--blur" },
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
@@ -1763,7 +1763,7 @@ test "parseArgsIterator handles windowless flags" {
 
     // Test -W short flag
     {
-        var it = SliceIterator{ .slice = &[_][]const u8{"-W"} };
+        var it: SliceIterator = .{ .slice = &[_][]const u8{"-W"} };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
         try testing.expect(parsed.run.windowless);
@@ -1771,7 +1771,7 @@ test "parseArgsIterator handles windowless flags" {
 
     // Test --windowless long flag
     {
-        var it = SliceIterator{ .slice = &[_][]const u8{"--windowless"} };
+        var it: SliceIterator = .{ .slice = &[_][]const u8{"--windowless"} };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
         try testing.expect(parsed.run.windowless);
@@ -1779,7 +1779,7 @@ test "parseArgsIterator handles windowless flags" {
 
     // Test --borderless alias
     {
-        var it = SliceIterator{ .slice = &[_][]const u8{"--borderless"} };
+        var it: SliceIterator = .{ .slice = &[_][]const u8{"--borderless"} };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
         try testing.expect(parsed.run.windowless);
@@ -1787,7 +1787,7 @@ test "parseArgsIterator handles windowless flags" {
 
     // Test --undecorated alias
     {
-        var it = SliceIterator{ .slice = &[_][]const u8{"--undecorated"} };
+        var it: SliceIterator = .{ .slice = &[_][]const u8{"--undecorated"} };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
         try testing.expect(parsed.run.windowless);
@@ -1798,7 +1798,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     const testing = std.testing;
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "photo.jpg", "--unknown-flag" },
         };
         try testing.expectError(
@@ -1808,7 +1808,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{"--update-baselines"},
         };
         try testing.expectError(
@@ -1818,7 +1818,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{"--scale"},
         };
         try testing.expectError(
@@ -1828,7 +1828,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--scale", "bogus" },
         };
         try testing.expectError(
@@ -1838,7 +1838,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--", "-dash-file.jpg" },
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
@@ -1850,7 +1850,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--scale", "width" },
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
@@ -1862,7 +1862,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--scale", "height" },
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
@@ -1874,7 +1874,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--thumb-cache", "missing" },
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
@@ -1883,7 +1883,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--thumb-cache", "read-only" },
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
@@ -1895,7 +1895,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{"--no-thumb-cache"},
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
@@ -1904,7 +1904,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{"--thumb-cache"},
         };
         try testing.expectError(
@@ -1914,7 +1914,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--thumb-cache", "invalid" },
         };
         try testing.expectError(
@@ -1924,7 +1924,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--thumb-size", "normal" },
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
@@ -1933,7 +1933,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--thumb-size", "x-large" },
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
@@ -1942,7 +1942,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{"--thumb-size"},
         };
         try testing.expectError(
@@ -1952,7 +1952,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--thumb-size", "invalid" },
         };
         try testing.expectError(
@@ -1962,7 +1962,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{"--server"},
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
@@ -1979,7 +1979,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--server", "-S", "/tmp/srv.sock" },
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
@@ -1996,7 +1996,7 @@ test "parsePreviewArgsIterator supports positional W H and --size WxH" {
     const testing = std.testing;
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "-c", "640", "480", "photo.jpg" },
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
@@ -2010,7 +2010,7 @@ test "parsePreviewArgsIterator supports positional W H and --size WxH" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "--clear",
                 "--size",
@@ -2031,7 +2031,7 @@ test "parsePreviewArgsIterator supports positional W H and --size WxH" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--size", "0x600", "a.jpg" },
         };
         try testing.expectError(
@@ -2041,7 +2041,7 @@ test "parsePreviewArgsIterator supports positional W H and --size WxH" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "--size",
                 "800x600",
@@ -2057,7 +2057,7 @@ test "parsePreviewArgsIterator supports positional W H and --size WxH" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "640", "a.jpg" },
         };
         try testing.expectError(
@@ -2067,7 +2067,7 @@ test "parsePreviewArgsIterator supports positional W H and --size WxH" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{"--clear"},
         };
         try testing.expectError(
@@ -2077,7 +2077,7 @@ test "parsePreviewArgsIterator supports positional W H and --size WxH" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--", "-dash.jpg" },
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
@@ -2090,7 +2090,7 @@ test "parsePrecacheArgsIterator parses flags and optional path" {
     const testing = std.testing;
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "-r",
                 "--thumb-cache",
@@ -2112,7 +2112,7 @@ test "parsePrecacheArgsIterator parses flags and optional path" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{"--recursive"},
         };
         var parsed = try parsePrecacheArgsIterator(&it, testing.allocator);
@@ -2123,7 +2123,7 @@ test "parsePrecacheArgsIterator parses flags and optional path" {
 
     // Early --help frees already-parsed path without leaking.
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "photos", "--help" },
         };
         var parsed = try parsePrecacheArgsIterator(&it, testing.allocator);
@@ -2132,7 +2132,7 @@ test "parsePrecacheArgsIterator parses flags and optional path" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--thumb-cache", "read_only" },
         };
         try testing.expectError(
@@ -2142,7 +2142,7 @@ test "parsePrecacheArgsIterator parses flags and optional path" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--thumb-cache", "off" },
         };
         try testing.expectError(
@@ -2152,7 +2152,7 @@ test "parsePrecacheArgsIterator parses flags and optional path" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "dir1", "dir2" },
         };
         try testing.expectError(
@@ -2167,7 +2167,7 @@ test "parseIpcArgsIterator handles explicit/default socket and --spawn" {
 
     // 1. Positional socket path + command words
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "/tmp/peng.sock", "open", "photo.jpg" },
         };
         var parsed = try parseIpcArgsIterator(&it, testing.allocator);
@@ -2182,7 +2182,7 @@ test "parseIpcArgsIterator handles explicit/default socket and --spawn" {
 
     // 2. Default socket (no socket path given) + --spawn
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "-s", "open", "/home/user/photo.jpg" },
         };
         var parsed = try parseIpcArgsIterator(&it, testing.allocator);
@@ -2200,7 +2200,7 @@ test "parseIpcArgsIterator handles explicit/default socket and --spawn" {
 
     // 3. Explicit -S / --socket flag + --spawn
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--spawn", "-S", "custom_name", "quit" },
         };
         var parsed = try parseIpcArgsIterator(&it, testing.allocator);
@@ -2218,7 +2218,7 @@ test "parseIpcArgsIterator handles explicit/default socket and --spawn" {
 
     // 3b. Hidden --test-mode flag alongside --spawn
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--spawn", "--test-mode", "open" },
         };
         var parsed = try parseIpcArgsIterator(&it, testing.allocator);
@@ -2232,7 +2232,7 @@ test "parseIpcArgsIterator handles explicit/default socket and --spawn" {
 
     // 4. Negative numeric arguments after command verb are preserved
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "/tmp/peng.sock",
                 "adjust",
@@ -2250,7 +2250,7 @@ test "parseIpcArgsIterator handles explicit/default socket and --spawn" {
 
     // 5. Missing command returns error.MissingCommand
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{"/tmp/peng.sock"},
         };
         try testing.expectError(
@@ -2264,7 +2264,7 @@ test "parsePreviewArgsIterator parses --protocol flag" {
     const testing = std.testing;
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--protocol", "sixel", "photo.jpg" },
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
@@ -2277,7 +2277,7 @@ test "parsePreviewArgsIterator parses --protocol flag" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "--protocol",
                 "iterm2",
@@ -2300,7 +2300,7 @@ test "parsePreviewArgsIterator parses --protocol flag" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "--size",
                 "400x300",
@@ -2323,7 +2323,7 @@ test "parsePreviewArgsIterator parses --protocol flag" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--cells", "0x24", "photo.jpg" },
         };
         try testing.expectError(
@@ -2333,7 +2333,7 @@ test "parsePreviewArgsIterator parses --protocol flag" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{"--cells"},
         };
         try testing.expectError(
@@ -2343,7 +2343,7 @@ test "parsePreviewArgsIterator parses --protocol flag" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--protocol", "invalid", "photo.jpg" },
         };
         try testing.expectError(
@@ -2357,7 +2357,7 @@ test "parsePreviewArgsIterator parses --output flag and frees on errors" {
     const testing = std.testing;
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "-o", "/tmp/out.jpg", "photo.dng" },
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
@@ -2371,7 +2371,7 @@ test "parsePreviewArgsIterator parses --output flag and frees on errors" {
 
     // Repeated flags replace prior allocation without leaking.
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "-o",
                 "/tmp/a.jpg",
@@ -2390,7 +2390,7 @@ test "parsePreviewArgsIterator parses --output flag and frees on errors" {
 
     // Early --help frees already-parsed output_path without leaking.
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "-o", "/tmp/a.jpg", "--help" },
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
@@ -2400,7 +2400,7 @@ test "parsePreviewArgsIterator parses --output flag and frees on errors" {
 
     // Subsequent parse error frees output_path via errdefer.
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "-o",
                 "/tmp/a.jpg",
@@ -2416,7 +2416,7 @@ test "parsePreviewArgsIterator parses --output flag and frees on errors" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{"--output"},
         };
         try testing.expectError(
@@ -2426,7 +2426,7 @@ test "parsePreviewArgsIterator parses --output flag and frees on errors" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--output", "", "photo.jpg" },
         };
         try testing.expectError(
@@ -2449,7 +2449,7 @@ test "parseDurationSeconds and --idle-timeout parsing" {
     try testing.expectEqual(@as(?u64, null), parseDurationSeconds("m"));
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{"--server"},
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
@@ -2461,7 +2461,7 @@ test "parseDurationSeconds and --idle-timeout parsing" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--server", "--idle-timeout", "10m" },
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
@@ -2473,7 +2473,7 @@ test "parseDurationSeconds and --idle-timeout parsing" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "-s",
                 "--idle-timeout",
@@ -2508,7 +2508,7 @@ test "parsePreviewArgsIterator tracks PreviewSize with --cells" {
     const testing = std.testing;
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--cells", "80x24", "photo.jpg" },
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
@@ -2521,7 +2521,7 @@ test "parsePreviewArgsIterator tracks PreviewSize with --cells" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "--cells",
                 "80x24",
@@ -2545,7 +2545,7 @@ test "parsePreviewArgsIterator tracks PreviewSize with --cells" {
     }
 
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "--cells",
                 "80x24",
@@ -2574,7 +2574,7 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
 
     // 1. peng: value flags, aliases, paths containing `=`, boolean rejection
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "--server",
                 "--scale=fit",
@@ -2602,21 +2602,21 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
         try testing.expectEqualStrings("photo.jpg", run.arg_path.?);
     }
     {
-        var it = SliceIterator{ .slice = &[_][]const u8{"--headless=true"} };
+        var it: SliceIterator = .{ .slice = &[_][]const u8{"--headless=true"} };
         try testing.expectError(
             error.UnexpectedFlagValue,
             parseArgsIterator(&it, testing.allocator),
         );
     }
     {
-        var it = SliceIterator{ .slice = &[_][]const u8{"--help=1"} };
+        var it: SliceIterator = .{ .slice = &[_][]const u8{"--help=1"} };
         try testing.expectError(
             error.UnexpectedFlagValue,
             parseArgsIterator(&it, testing.allocator),
         );
     }
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--scale=", "fit" },
         };
         try testing.expectError(
@@ -2625,7 +2625,7 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
         );
     }
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{"-S=/tmp/peng.sock"},
         };
         try testing.expectError(
@@ -2636,7 +2636,7 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
 
     // 2. peng-msg: outer --flag=value, boolean rejection, lossless command_args
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "--spawn",
                 "--socket=/tmp/msg.sock",
@@ -2677,7 +2677,7 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
         );
     }
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--spawn=true", "quit" },
         };
         try testing.expectError(
@@ -2688,7 +2688,7 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
     // Preserve verbatim tokens (spaces, quotes, hyphens, `--`, and aliases)
     // so `peng-msg` parses preview options without lossy string flattening.
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "preview-clear",
                 "--protocol=kitty",
@@ -2715,7 +2715,7 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
     }
     // Non-preview command preserves both command string and raw args.
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "open", "--output=a b.jpg" },
         };
         var parsed = try parseIpcArgsIterator(&it, testing.allocator);
@@ -2733,7 +2733,7 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
 
     // 3. peng-preview: all value flags with `=` + boolean & empty rejection
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "--protocol=sixel",
                 "--size=640x480",
@@ -2761,7 +2761,7 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
         try testing.expectEqualStrings("photo.jpg", parsed.run.path);
     }
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "--size=640x480",
                 "--output=/tmp/out=1.jpg",
@@ -2777,7 +2777,7 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
         try testing.expectEqualStrings("photo.jpg", parsed.run.path);
     }
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--clear=yes", "photo.jpg" },
         };
         try testing.expectError(
@@ -2786,7 +2786,7 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
         );
     }
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--protocol=", "kitty", "photo.jpg" },
         };
         try testing.expectError(
@@ -2795,7 +2795,7 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
         );
     }
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{ "--output=", "photo.jpg" },
         };
         try testing.expectError(
@@ -2806,7 +2806,7 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
 
     // 4. peng-precache: value flags with `=` + boolean rejection
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{
                 "-R",
                 "--thumb-cache=missing",
@@ -2825,7 +2825,7 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
         try testing.expectEqualStrings("photos", parsed.run.path.?);
     }
     {
-        var it = SliceIterator{
+        var it: SliceIterator = .{
             .slice = &[_][]const u8{"--recursive=1"},
         };
         try testing.expectError(

@@ -257,7 +257,7 @@ pub const AnimationState = struct {
 };
 
 test "AnimationState lifecycle and static SoA layout" {
-    var anim = AnimationState{};
+    var anim: AnimationState = .{};
 
     try std.testing.expectEqual(@as(usize, CHANNEL_COUNT), anim.values.len);
     try std.testing.expect(!anim.hasActiveAnimations());
@@ -281,7 +281,7 @@ test "AnimationState lifecycle and static SoA layout" {
 }
 
 test "AnimationState smooth interruption" {
-    var anim = AnimationState{};
+    var anim: AnimationState = .{};
 
     // Start 0.0 -> 1.0 over 100ms
     anim.start(.palette_reveal, 1.0, 100.0, .linear);
@@ -304,7 +304,7 @@ test "AnimationState smooth interruption" {
 }
 
 test "AnimationState settleAll" {
-    var anim = AnimationState{};
+    var anim: AnimationState = .{};
 
     anim.start(.palette_reveal, 1.0, 500.0, .ease_out_cubic);
     anim.start(.thumb_crossfade, 0.8, 300.0, .linear);
@@ -317,7 +317,7 @@ test "AnimationState settleAll" {
 }
 
 test "AnimationState startFrom explicit baseline" {
-    var anim = AnimationState{};
+    var anim: AnimationState = .{};
 
     // Set initial value to 0.7
     anim.setImmediate(.palette_reveal, 0.7);
@@ -340,7 +340,7 @@ test "AnimationState startFrom explicit baseline" {
 }
 
 test "AnimationState zero duration snapping and target equal" {
-    var anim = AnimationState{};
+    var anim: AnimationState = .{};
 
     // Duration <= 0.0 snaps immediately without activating channel
     anim.start(.palette_reveal, 0.9, 0.0, .linear);
@@ -359,7 +359,7 @@ test "AnimationState zero duration snapping and target equal" {
 }
 
 test "AnimationState settle single channel while other remains active" {
-    var anim = AnimationState{};
+    var anim: AnimationState = .{};
 
     anim.start(.palette_reveal, 1.0, 200.0, .linear);
     anim.start(.thumb_crossfade, 0.5, 200.0, .linear);
@@ -389,7 +389,7 @@ test "AnimationState settle single channel while other remains active" {
 }
 
 test "AnimationState title_overlay channel transitions" {
-    var anim = AnimationState{};
+    var anim: AnimationState = .{};
 
     // Initial default value is 0.0 (hidden)
     try std.testing.expectEqual(@as(f32, 0.0), anim.get(.title_overlay));
@@ -429,7 +429,7 @@ test "AnimationState title_overlay channel transitions" {
 }
 
 test "AnimationState image_crossfade channel transitions" {
-    var anim = AnimationState{};
+    var anim: AnimationState = .{};
 
     // Initial default value is 1.0 (settled / visible)
     try std.testing.expectEqual(@as(f32, 1.0), anim.get(.image_crossfade));
@@ -454,7 +454,7 @@ test "AnimationState image_crossfade channel transitions" {
 }
 
 test "AnimationState critically-damped spring preserves velocity and settles" {
-    var anim = AnimationState{};
+    var anim: AnimationState = .{};
     anim.startSpring(.edit_panel, 1.0, spring_omega_edit_panel);
     try std.testing.expect(anim.isActive(.edit_panel));
 

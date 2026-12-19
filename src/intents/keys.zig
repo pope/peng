@@ -99,9 +99,9 @@ pub const KeyboardShortcut = struct {
 };
 
 test "KeyModifiers equality" {
-    const mod1 = KeyModifiers{ .ctrl = true };
-    const mod2 = KeyModifiers{ .ctrl = true };
-    const mod3 = KeyModifiers{ .shift = true };
+    const mod1: KeyModifiers = .{ .ctrl = true };
+    const mod2: KeyModifiers = .{ .ctrl = true };
+    const mod3: KeyModifiers = .{ .shift = true };
 
     try std.testing.expect(mod1.eql(mod2));
     try std.testing.expect(!mod1.eql(mod3));

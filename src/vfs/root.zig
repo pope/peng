@@ -571,7 +571,7 @@ test "decompressCbzMediaEntry - deflate entry with 128KB buffer" {
     var file = try std.Io.Dir.openFile(std.Io.Dir.cwd(), io, cbz_path, .{});
     file.close(io);
 
-    const entry = ArchiveMediaEntry{
+    const entry: ArchiveMediaEntry = .{
         .archive_path = cbz_path,
         .entry_name = "000_0_1024x682.jpg",
     };
@@ -595,7 +595,7 @@ test "decompressCbzMediaEntry - deflate entry with 128KB buffer" {
     );
 
     // Oversized uncompressed_size is rejected with error.FileTooBig
-    const oversized_entry = ArchiveMediaEntry{
+    const oversized_entry: ArchiveMediaEntry = .{
         .archive_path = cbz_path,
         .entry_name = "000_0_1024x682.jpg",
         .seek_info = .{
@@ -1013,7 +1013,7 @@ test "MediaEntry - pair dupe, deinit, and accessors" {
     const jpg = try allocator.dupe(u8, "photos/DSC00941.JPG");
     errdefer allocator.free(jpg);
 
-    const entry = MediaEntry{
+    const entry: MediaEntry = .{
         .pair = .{
             .raw_path = raw,
             .jpeg_path = jpg,
@@ -1052,7 +1052,7 @@ test "MediaEntry - pair dupe, deinit, and accessors" {
         duped.getJpegPath().?,
     );
 
-    const archive_item = MediaEntry{
+    const archive_item: MediaEntry = .{
         .archive_entry = .{
             .archive_path = "comics/issue1.cbz",
             .entry_name = "pages/001.jpg",
@@ -1157,7 +1157,7 @@ test "vfs scanDirectoryMediaEntries and scanTargetMediaEntries" {
 }
 
 test "collectUnscannedDirectoryTargets - empty items returns null" {
-    const items = [_]DirectoryEntry{};
+    const items: [0]DirectoryEntry = .{};
     const res = try collectUnscannedDirectoryTargets(
         std.testing.allocator,
         &items,

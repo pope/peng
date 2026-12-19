@@ -346,7 +346,7 @@ fn onRegistryGlobalRemove(
     _: u32,
 ) callconv(.c) void {}
 
-const registry_listener = WlRegistryListener{
+const registry_listener: WlRegistryListener = .{
     .global = onRegistryGlobal,
     .global_remove = onRegistryGlobalRemove,
 };
@@ -388,7 +388,7 @@ pub const ShmPresenter = struct {
         ) orelse return null;
         defer api.proxy_destroy(registry);
 
-        var bind_state = RegistryBindState{ .api = api };
+        var bind_state: RegistryBindState = .{ .api = api };
         defer if (!keep_api) {
             if (bind_state.shm) |bound_shm| {
                 api.proxy_destroy(bound_shm);

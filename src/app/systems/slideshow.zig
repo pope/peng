@@ -63,7 +63,7 @@ test "AppState slideshow timer auto-advances slide" {
     );
 
     // Pass another second (total 2000ms >= 2.0s interval) -> queues .next_image
-    const ctx_3s = FrameContext{
+    const ctx_3s: FrameContext = .{
         .state = &state,
         .frame_allocator = allocator,
         .now_ms = 3000,

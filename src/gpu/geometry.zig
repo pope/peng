@@ -104,7 +104,7 @@ test "packRgba and packRgba255 packing" {
 }
 
 test "toNdc - coordinate conversion" {
-    const win_dims = PhysicalDims{ .w = 800.0, .h = 600.0 };
+    const win_dims: PhysicalDims = .{ .w = 800.0, .h = 600.0 };
 
     // Top-left (0, 0) maps to (-1.0, 1.0)
     const p_tl = toNdc(0.0, 0.0, win_dims);

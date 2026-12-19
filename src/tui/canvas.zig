@@ -798,7 +798,7 @@ test "InfobarPosition.next cycles bottom -> top -> none -> bottom" {
 }
 
 test "ViewportLayout computes bottom, top, none, child windows, and clamps" {
-    const ws = vaxis.Winsize{
+    const ws: vaxis.Winsize = .{
         .cols = 100,
         .rows = 40,
         .x_pixel = 1000,

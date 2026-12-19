@@ -453,7 +453,7 @@ pub fn pollFrameInput(
     else
         1.0;
 
-    var frame_input_state = FrameInputState{
+    var frame_input_state: FrameInputState = .{
         .touch_tracker = prev_touch_tracker,
         .frame_allocator = frame_allocator,
         .keys_pressed = .empty,
@@ -501,8 +501,8 @@ pub fn pollFrameInput(
         frame_input_state.quit_request = .terminate;
     }
 
-    var directional_held = state.DirectionFlags{};
-    var zoom_held = state.ZoomFlags{};
+    var directional_held: state.DirectionFlags = .{};
+    var zoom_held: state.ZoomFlags = .{};
     var num_keys: c_int = 0;
     if (sdl.keys.getKeyboardState(&num_keys)) |kb_state| {
         if (num_keys > 0) {
@@ -589,7 +589,7 @@ test "computeClampedDeltaTime normal frame tick and idle wake clamp" {
 
 test "processSDLEvent mouse_wheel normal and flipped directional axes" {
     const allocator = std.testing.allocator;
-    var fis = FrameInputState{
+    var fis: FrameInputState = .{
         .frame_allocator = allocator,
         .keys_pressed = .empty,
     };
@@ -727,7 +727,7 @@ test "processSDLEvent concatenates multiple text_input events per frame" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var fis = FrameInputState{
+    var fis: FrameInputState = .{
         .frame_allocator = arena.allocator(),
         .keys_pressed = .empty,
     };
@@ -747,7 +747,7 @@ test "processSDLEvent concatenates multiple text_input events per frame" {
 
 test "processSDLEvent tracks window minimize and occlusion transitions" {
     const allocator = std.testing.allocator;
-    var fis = FrameInputState{
+    var fis: FrameInputState = .{
         .frame_allocator = allocator,
         .keys_pressed = .empty,
     };
@@ -784,7 +784,7 @@ test "processSDLEvent tracks window minimize and occlusion transitions" {
 
 test "processSDLEvent pinch-to-zoom touch gesture lifecycle and hermeticity" {
     const allocator = std.testing.allocator;
-    var fis = FrameInputState{
+    var fis: FrameInputState = .{
         .frame_allocator = allocator,
         .keys_pressed = .empty,
         .win_w = 800.0,
@@ -925,7 +925,7 @@ test "processSDLEvent quit priority, mouse, key_down, drop_file, and shown" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    var fis = FrameInputState{
+    var fis: FrameInputState = .{
         .frame_allocator = alloc,
         .keys_pressed = .empty,
     };

@@ -58,7 +58,7 @@ pub fn renderSlider(
 ) !void {
     const spec = intents.getSpec(param);
     const track_w = content_width;
-    const track_rect = FRect{
+    const track_rect: FRect = .{
         .x = cur_x,
         .y = cur_y + 26.0,
         .w = track_w,
@@ -97,7 +97,7 @@ pub fn renderSlider(
     const reset_dims = measureText(formatted_value, 0, 12, measure_data);
     const reset_w = reset_dims.w + 12.0;
     const reset_h = reset_dims.h + 4.0;
-    const reset_rect = FRect{
+    const reset_rect: FRect = .{
         .x = cur_x + track_w - reset_w,
         .y = cur_y + @round((20.0 - reset_h) * 0.5),
         .w = reset_w,
@@ -106,7 +106,7 @@ pub fn renderSlider(
 
     const lbl_color = if (is_modified) theme.text else theme.subtext0;
     const lbl_dims = measureText(spec.label, 0, 13, measure_data);
-    const lbl_rect = FRect{
+    const lbl_rect: FRect = .{
         .x = cur_x,
         .y = cur_y + @round((20.0 - lbl_dims.h) * 0.5),
         .w = @max(0.0, track_w - reset_w),
@@ -145,7 +145,7 @@ pub fn renderSlider(
 
     // Bottom row: Interactive Slider Track
     // 1. Background Track Groove
-    const groove_rect = FRect{
+    const groove_rect: FRect = .{
         .x = cur_x,
         .y = track_rect.y + 8.0,
         .w = track_w,
@@ -185,7 +185,7 @@ pub fn renderSlider(
     }
 
     // 4. Thumb Knob Handle
-    const knob_rect = FRect{
+    const knob_rect: FRect = .{
         .x = cur_x + knob_x,
         .y = track_rect.y + @round((20.0 - knob_d) * 0.5),
         .w = knob_d,
@@ -238,7 +238,7 @@ pub fn renderEditPanel(
     const content_x = panel_rect.x + panel_padding;
 
     // Header Row: Title & Action Buttons
-    var header_rect = FRect{
+    var header_rect: FRect = .{
         .x = content_x,
         .y = panel_rect.y + 20.0,
         .w = content_width,
@@ -340,7 +340,7 @@ pub fn renderEditPanel(
 
     // Panel Title
     const title_dims = measureText("Adjustments", 0, 16, measure_data);
-    const title_rect = FRect{
+    const title_rect: FRect = .{
         .x = header_rect.x,
         .y = header_rect.y + @round((28.0 - title_dims.h) * 0.5),
         .w = header_rect.w,
@@ -364,7 +364,7 @@ pub fn renderEditPanel(
     });
 
     // Scrollable Adjustments List
-    const scroll_rect = FRect{
+    const scroll_rect: FRect = .{
         .x = content_x,
         .y = panel_rect.y + 81.0,
         .w = content_width,
@@ -469,9 +469,9 @@ test "renderEditPanel emits balanced panel and scroll scissors" {
     var interaction_inst: state.InteractionState = .{};
     interaction_inst.beginFrameLayout();
 
-    var vp = state.ViewportParams{};
+    var vp: state.ViewportParams = .{};
     vp.edits.set(.brightness, 0.5);
-    const model = UiViewModel{
+    const model: UiViewModel = .{
         .is_fullscreen = false,
         .is_loading_files = false,
         .overlays = .{},
@@ -479,9 +479,9 @@ test "renderEditPanel emits balanced panel and scroll scissors" {
         .palette = &pal_state,
     };
 
-    var list = UiDrawList{ .allocator = frame_alloc };
-    const panel_rect = FRect{ .x = 720, .y = 0, .w = panel_width, .h = 360 };
-    const data = MeasureTextUserData{};
+    var list: UiDrawList = .{ .allocator = frame_alloc };
+    const panel_rect: FRect = .{ .x = 720, .y = 0, .w = panel_width, .h = 360 };
+    const data: MeasureTextUserData = .{};
     try renderEditPanel(
         &interaction_inst,
         &list,
@@ -553,10 +553,10 @@ test "renderEditPanel records all slider and header hit rects and NaN safety" {
     var interaction_inst: state.InteractionState = .{};
     interaction_inst.beginFrameLayout();
 
-    var vp = state.ViewportParams{};
+    var vp: state.ViewportParams = .{};
     vp.edits.set(.highlights, 0.45);
     vp.compare_original = true;
-    const model = UiViewModel{
+    const model: UiViewModel = .{
         .is_fullscreen = false,
         .is_loading_files = false,
         .overlays = .{},
@@ -565,10 +565,10 @@ test "renderEditPanel records all slider and header hit rects and NaN safety" {
         .active_slider = .highlights,
     };
 
-    var list = UiDrawList{ .allocator = frame_alloc };
+    var list: UiDrawList = .{ .allocator = frame_alloc };
     // Tall panel keeps all 13 sliders visible inside scroll_rect.
-    const panel_rect = FRect{ .x = 720, .y = 0, .w = panel_width, .h = 1500 };
-    const data = MeasureTextUserData{};
+    const panel_rect: FRect = .{ .x = 720, .y = 0, .w = panel_width, .h = 1500 };
+    const data: MeasureTextUserData = .{};
     try renderEditPanel(
         &interaction_inst,
         &list,
@@ -629,10 +629,10 @@ test "renderEditPanel records all slider and header hit rects and NaN safety" {
     }
 
     // NaN slider value falls back cleanly to default with finite geometry.
-    var nan_list = UiDrawList{ .allocator = frame_alloc };
+    var nan_list: UiDrawList = .{ .allocator = frame_alloc };
     var nan_inter: state.InteractionState = .{};
     nan_inter.beginFrameLayout();
-    const scroll_r = FRect{ .x = 0.0, .y = 0.0, .w = 300.0, .h = 200.0 };
+    const scroll_r: FRect = .{ .x = 0.0, .y = 0.0, .w = 300.0, .h = 200.0 };
     try renderSlider(
         &nan_inter,
         &nan_list,

@@ -37,14 +37,14 @@ test "mapKeyToAction mapping" {
 
 test "processSDLEvent updates FrameInputState" {
     const allocator = std.testing.allocator;
-    var input_state = FrameInputState{
+    var input_state: FrameInputState = .{
         .frame_allocator = allocator,
         .keys_pressed = .empty,
         .mouse_inside = false,
     };
     defer input_state.keys_pressed.deinit(allocator);
 
-    var evt = sdl.Event{
+    var evt: sdl.Event = .{
         .type = sdl.event_type.mouse_enter,
     };
     try processSDLEvent(evt, &input_state);

@@ -234,7 +234,7 @@ test "sysUpdateViewport cancels active panel drag when panel hides" {
         .info = .{ .start_x = 10.0, .start_y = 20.0 },
     };
 
-    const frame_input = state_pkg.FrameInput{
+    const frame_input: state_pkg.FrameInput = .{
         .win_w = 800,
         .win_h = 600,
         .scale_x = 1.0,
@@ -294,7 +294,7 @@ test "sysUpdateViewport clamps mouse drag and scroll to image bounds" {
         .viewport = .{ .last_x = 0.0, .last_y = 0.0 },
     };
 
-    const frame_input = state_pkg.FrameInput{
+    const frame_input: state_pkg.FrameInput = .{
         .win_w = 800,
         .win_h = 600,
         .scale_x = 1.0,

@@ -679,7 +679,7 @@ test "detectMimeType - magic bytes and extension fallback" {
     );
 
     // Fallback by extension
-    const empty_hdr = [_]u8{};
+    const empty_hdr: [0]u8 = .{};
     try std.testing.expectEqualStrings(
         "image/png",
         detectMimeType(&empty_hdr, "pic.png"),
@@ -708,22 +708,22 @@ test "isFujiRafHeader and ThumbnailLocation.sliceInBounds" {
     try std.testing.expect(!isFujiRafHeader("FUJI", "unknown"));
 
     const buf = "0123456789abcdefghij";
-    const valid_loc = ThumbnailLocation{ .file_offset = 5, .length = 4 };
+    const valid_loc: ThumbnailLocation = .{ .file_offset = 5, .length = 4 };
     try std.testing.expectEqualStrings("5678", valid_loc.sliceInBounds(buf).?);
 
-    const empty_loc = ThumbnailLocation{ .file_offset = 5, .length = 0 };
+    const empty_loc: ThumbnailLocation = .{ .file_offset = 5, .length = 0 };
     try std.testing.expectEqual(
         @as(?[]const u8, null),
         empty_loc.sliceInBounds(buf),
     );
 
-    const oob_loc = ThumbnailLocation{ .file_offset = 18, .length = 5 };
+    const oob_loc: ThumbnailLocation = .{ .file_offset = 18, .length = 5 };
     try std.testing.expectEqual(
         @as(?[]const u8, null),
         oob_loc.sliceInBounds(buf),
     );
 
-    const overflow_loc = ThumbnailLocation{
+    const overflow_loc: ThumbnailLocation = .{
         .file_offset = std.math.maxInt(u64) - 2,
         .length = 10,
     };
@@ -1008,16 +1008,16 @@ test "ImageFormat, isValid, and synthetic RAW builders" {
     );
 
     // 2. ThumbnailLocation.isValid
-    const loc = ThumbnailLocation{ .file_offset = 100, .length = 200 };
+    const loc: ThumbnailLocation = .{ .file_offset = 100, .length = 200 };
     try std.testing.expect(loc.isValid(300, null));
     try std.testing.expect(loc.isValid(300, 200));
     try std.testing.expect(!loc.isValid(300, 199));
     try std.testing.expect(!loc.isValid(299, null));
 
-    const zero_loc = ThumbnailLocation{ .file_offset = 100, .length = 0 };
+    const zero_loc: ThumbnailLocation = .{ .file_offset = 100, .length = 0 };
     try std.testing.expect(!zero_loc.isValid(500, null));
 
-    const ovf_loc = ThumbnailLocation{
+    const ovf_loc: ThumbnailLocation = .{
         .file_offset = std.math.maxInt(u64) - 50,
         .length = 100,
     };
@@ -1057,7 +1057,7 @@ test "ImageFormat, isValid, and synthetic RAW builders" {
     );
 
     // 4. RawHeaderProbe.selectPlaceholder
-    const probe_both = RawHeaderProbe{
+    const probe_both: RawHeaderProbe = .{
         .thumbnail = .{ .file_offset = 100, .length = 1000 },
         .medium = .{ .file_offset = 2000, .length = 50000 },
     };
@@ -1072,7 +1072,7 @@ test "ImageFormat, isValid, and synthetic RAW builders" {
         sel_med.?,
     );
 
-    const big_thumb = RawHeaderProbe{
+    const big_thumb: RawHeaderProbe = .{
         .thumbnail = .{ .file_offset = 100, .length = 600 * 1024 },
     };
     try std.testing.expectEqual(
@@ -1081,10 +1081,10 @@ test "ImageFormat, isValid, and synthetic RAW builders" {
     );
 
     // 5. RawHeaderProbe.selectPreviewCandidates
-    const p1 = ThumbnailLocation{ .file_offset = 10, .length = 100 };
-    const p2 = ThumbnailLocation{ .file_offset = 20, .length = 200 };
-    const p3 = ThumbnailLocation{ .file_offset = 30, .length = 300 };
-    const probe_3 = RawHeaderProbe{
+    const p1: ThumbnailLocation = .{ .file_offset = 10, .length = 100 };
+    const p2: ThumbnailLocation = .{ .file_offset = 20, .length = 200 };
+    const p3: ThumbnailLocation = .{ .file_offset = 30, .length = 300 };
+    const probe_3: RawHeaderProbe = .{
         .preview = p1,
         .medium = p2,
         .thumbnail = p3,

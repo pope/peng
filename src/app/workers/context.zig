@@ -67,7 +67,7 @@ pub const EventWaker = union(enum) {
 test "CancellationToken.isCanceled and wrap" {
     var exiting = std.atomic.Value(bool).init(false);
     var cur_gen = std.atomic.Value(usize).init(10);
-    const token = CancellationToken{
+    const token: CancellationToken = .{
         .exiting = &exiting,
         .generation = 10,
         .current_generation = &cur_gen,
@@ -91,7 +91,7 @@ test "CancellationToken - Aborts immediately when job epoch is incremented" {
     var exiting = std.atomic.Value(bool).init(false);
     var cur_gen = std.atomic.Value(usize).init(10);
     var job_epoch = std.atomic.Value(u32).init(1);
-    const token = CancellationToken{
+    const token: CancellationToken = .{
         .exiting = &exiting,
         .generation = 10,
         .current_generation = &cur_gen,

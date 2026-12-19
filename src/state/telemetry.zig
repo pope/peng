@@ -630,7 +630,7 @@ test "MipmapTelemetry - init distinguishes disabled from multi-level" {
 
 test "RenderStats, UiRenderMetrics, and Thumbnail telemetry" {
     // 1. RenderStats empty and single-sample summary
-    var rs = RenderStats{};
+    var rs: RenderStats = .{};
     const empty_ms = rs.summarize();
     try std.testing.expectEqual(@as(f64, 0.0), empty_ms.mean);
     try std.testing.expectEqual(@as(f64, 0.0), empty_ms.stdev);
@@ -650,14 +650,14 @@ test "RenderStats, UiRenderMetrics, and Thumbnail telemetry" {
     try std.testing.expectEqual(@as(f64, 20.0), ms.max);
 
     // 3. UiRenderMetrics & UiRenderMetricsSnapshot defaults
-    const metrics = UiRenderMetrics{
+    const metrics: UiRenderMetrics = .{
         .last_ui_vertex_count = 120,
         .last_ui_batch_count = 4,
     };
     try std.testing.expectEqual(@as(usize, 120), metrics.last_ui_vertex_count);
     try std.testing.expectEqual(@as(usize, 4), metrics.last_ui_batch_count);
 
-    const empty_snap = UiRenderMetricsSnapshot{};
+    const empty_snap: UiRenderMetricsSnapshot = .{};
     try std.testing.expectEqual(@as(usize, 0), empty_snap.last_ui_vertex_count);
     try std.testing.expectEqual(@as(usize, 0), empty_snap.last_ui_batch_count);
     try std.testing.expectEqual(@as(u32, 0), empty_snap.atlas_used_h);
@@ -692,7 +692,7 @@ test "RenderStats, UiRenderMetrics, and Thumbnail telemetry" {
     );
 
     // 5. ThumbnailStats totalLookups
-    const ts = ThumbnailStats{
+    const ts: ThumbnailStats = .{
         .header_hits = 1,
         .positional_hits = 2,
         .cache_hits = 3,
@@ -702,7 +702,7 @@ test "RenderStats, UiRenderMetrics, and Thumbnail telemetry" {
 }
 
 test "RenderStats.summarize evicts early spike after 60 samples" {
-    var rs = RenderStats{};
+    var rs: RenderStats = .{};
     rs.addSample(100.0);
     try std.testing.expectEqual(@as(f64, 100.0), rs.summarize().max);
 
@@ -720,7 +720,7 @@ test "RenderStats.summarize evicts early spike after 60 samples" {
 }
 
 test "FrameSample.totalMs and FrameMetrics record, snapshot, and reset" {
-    const s1 = FrameSample{
+    const s1: FrameSample = .{
         .ingest_ms = 0.5,
         .intents_ms = 1.0,
         .sync_ms = 2.0,
@@ -731,7 +731,7 @@ test "FrameSample.totalMs and FrameMetrics record, snapshot, and reset" {
     // totalMs() excludes swapchain_wait_ms (0.5 + 1.0 + 2.0 + 1.5 + 3.0 = 8.0).
     try std.testing.expectEqual(@as(f64, 8.0), s1.totalMs());
 
-    var fm = FrameMetrics{};
+    var fm: FrameMetrics = .{};
     const ts0 = std.Io.Timestamp.fromNanoseconds(1_000_000_000);
     const ts1 = std.Io.Timestamp.fromNanoseconds(1_016_000_000);
     const ts2 = std.Io.Timestamp.fromNanoseconds(1_080_000_000);
@@ -799,7 +799,7 @@ test "FrameSample.totalMs and FrameMetrics record, snapshot, and reset" {
 }
 
 test "PresentTracker skips cold-wake scanout and latches 500ms windows" {
-    var tracker = PresentTracker{};
+    var tracker: PresentTracker = .{};
     const ts = std.Io.Timestamp.fromNanoseconds;
     try std.testing.expectEqual(@as(?u32, null), tracker.settleTimeoutMs(1000));
 
@@ -859,7 +859,7 @@ test "PresentTracker skips cold-wake scanout and latches 500ms windows" {
     }
 
     // Zero or negative timestamp deltas are ignored safely.
-    var invalid = PresentTracker{};
+    var invalid: PresentTracker = .{};
     invalid.recordPresent(ts(1_000_000_000));
     invalid.recordPresent(ts(1_000_000_000));
     invalid.recordPresent(ts(999_000_000));
@@ -870,7 +870,7 @@ test "PresentTracker skips cold-wake scanout and latches 500ms windows" {
 }
 
 test "PresentTracker survives 400ms OS key-repeat delay and settles at 1000ms" {
-    var tracker = PresentTracker{};
+    var tracker: PresentTracker = .{};
     const ts = std.Io.Timestamp.fromNanoseconds;
     const step_120hz_ns: i96 = 8_333_333;
 
@@ -945,7 +945,7 @@ test "PresentTracker survives 400ms OS key-repeat delay and settles at 1000ms" {
     // 5. Post-scroll ScrollCadence wakeups (+200ms and +251ms) after a 120Hz
     // burst MUST NOT dilute the latched 120.0 FPS or extend last_present_ms,
     // and two late presents straddling +1000ms MUST NOT resurrect .active.
-    var scroll_tracker = PresentTracker{};
+    var scroll_tracker: PresentTracker = .{};
     cur_ns = 5_000_000_000;
     for (0..50) |i| {
         if (i > 0) cur_ns += step_120hz_ns;

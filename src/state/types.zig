@@ -555,7 +555,7 @@ pub const SnackbarDisplay = union(enum) {
 };
 
 test "FrameInput.pixMouseX and pixMouseY scale mouse by display scale" {
-    const input = FrameInput{
+    const input: FrameInput = .{
         .win_w = 1000.0,
         .win_h = 800.0,
         .scale_x = 2.0,
@@ -619,7 +619,7 @@ test "SlideshowMode lifecycle, pause, and unpause" {
 }
 
 test "OverlayState floating panel dismissal" {
-    var overlays = OverlayState{};
+    var overlays: OverlayState = .{};
     try std.testing.expect(!overlays.hasVisibleFloatingPanels());
     try std.testing.expect(!overlays.dismissFloatingPanels());
 
@@ -642,7 +642,7 @@ test "OverlayState floating panel dismissal" {
 }
 
 test "TouchTracker.reset clears active finger count and last distance" {
-    var tracker = TouchTracker{};
+    var tracker: TouchTracker = .{};
     tracker.count = 2;
     tracker.last_dist = 150.0;
     tracker.active_fingers[0] = .{ .finger_id = 1, .x = 0.2, .y = 0.3 };

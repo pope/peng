@@ -1049,7 +1049,7 @@ fn renderSelectionList(
         const is_selected = (match_count == palette.selected_idx);
         const item_y = list_rect.y + resolved_scroll_y +
             @as(f32, @floatFromInt(match_count)) * item_stride;
-        const item_rect = FRect{
+        const item_rect: FRect = .{
             .x = list_rect.x,
             .y = item_y,
             .w = list_rect.w,
@@ -1154,8 +1154,8 @@ fn renderDirectoryLegend(
 
     for (legend_items, 0..) |item, i| {
         const item_w = item_widths[i];
-        const pill_rect =
-            FRect{ .x = cur_x, .y = pill_y, .w = item_w, .h = pill_h };
+        const pill_rect: FRect =
+            .{ .x = cur_x, .y = pill_y, .w = item_w, .h = pill_h };
         try list.addRect(pill_rect, .{
             .background_color = withAlpha(theme.crust, progress),
             .corner_radius = .all(4),
@@ -1169,7 +1169,7 @@ fn renderDirectoryLegend(
         const key_w = key_widths[i];
         const key_badge_w = key_w + 8.0;
         const key_badge_h: f32 = 14.0;
-        const key_badge_rect = FRect{
+        const key_badge_rect: FRect = .{
             .x = cur_x + 5.0,
             .y = pill_y + (pill_h - key_badge_h) * 0.5,
             .w = key_badge_w,
@@ -1252,8 +1252,8 @@ pub fn renderPalette(
     const modal_x: f32 = (win_dims.w - modal_w) * 0.5;
     const modal_y: f32 =
         (win_dims.h - modal_h) * 0.5 + (1.0 - progress) * -18.0;
-    const modal_rect =
-        FRect{ .x = modal_x, .y = modal_y, .w = modal_w, .h = modal_h };
+    const modal_rect: FRect =
+        .{ .x = modal_x, .y = modal_y, .w = modal_w, .h = modal_h };
 
     interaction.setPaletteModalRect(modal_rect, palette.isAcceptingInput());
 
@@ -1304,8 +1304,8 @@ pub fn renderPalette(
     );
     cur_y += search_h + 10.0;
 
-    const list_rect =
-        FRect{ .x = content_x, .y = cur_y, .w = content_w, .h = content_h };
+    const list_rect: FRect =
+        .{ .x = content_x, .y = cur_y, .w = content_w, .h = content_h };
     if (is_text_dialog) {
         try renderTextInputDialog(
             list,
@@ -1348,12 +1348,12 @@ test "renderPalette - closing palette passes pointer through to parent" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var data = MeasureTextUserData{};
+    var data: MeasureTextUserData = .{};
     var pal_state = try PaletteState.init(std.testing.allocator);
     defer pal_state.deinit(std.testing.allocator);
     pal_state.lifecycle = .{ .open = .actions };
 
-    const model = UiViewModel{
+    const model: UiViewModel = .{
         .is_fullscreen = false,
         .current_entry = null,
         .view_mode = .default,
@@ -1371,14 +1371,14 @@ test "renderPalette - closing palette passes pointer through to parent" {
         .current_time_ms = 100,
     };
 
-    const win_dims = LogicalDims{ .w = 1000.0, .h = 800.0 };
+    const win_dims: LogicalDims = .{ .w = 1000.0, .h = 800.0 };
 
     // 1. Open palette captures pointer over center -> viewport is not hit
     {
         interaction_inst.beginFrameLayout();
         interaction_inst.viewport =
             .{ .x = 0.0, .y = 0.0, .w = 1000.0, .h = 800.0 };
-        var draw_list = UiDrawList{ .allocator = arena.allocator() };
+        var draw_list: UiDrawList = .{ .allocator = arena.allocator() };
         try renderPalette(
             &interaction_inst,
             &draw_list,
@@ -1398,7 +1398,7 @@ test "renderPalette - closing palette passes pointer through to parent" {
         interaction_inst.beginFrameLayout();
         interaction_inst.viewport =
             .{ .x = 0.0, .y = 0.0, .w = 1000.0, .h = 800.0 };
-        var draw_list = UiDrawList{ .allocator = arena.allocator() };
+        var draw_list: UiDrawList = .{ .allocator = arena.allocator() };
         try renderPalette(
             &interaction_inst,
             &draw_list,
@@ -1431,7 +1431,7 @@ test "renderGoToImageFeedback displays filename for non-current target index" {
 
     var pal_state = try PaletteState.init(allocator);
     defer pal_state.deinit(allocator);
-    const model = UiViewModel{
+    const model: UiViewModel = .{
         .is_fullscreen = false,
         .items = items.slice(),
         .visible_state = .{ .selected = .{
@@ -1447,8 +1447,8 @@ test "renderGoToImageFeedback displays filename for non-current target index" {
         .palette = &pal_state,
     };
 
-    var draw_list = UiDrawList{ .allocator = arena.allocator() };
-    var data = MeasureTextUserData{};
+    var draw_list: UiDrawList = .{ .allocator = arena.allocator() };
+    var data: MeasureTextUserData = .{};
     try renderGoToImageFeedback(
         &draw_list,
         .{ .x = 0.0, .y = 0.0, .w = 400.0, .h = 20.0 },
@@ -1511,8 +1511,8 @@ test "renderPalette records action, file, and prompt layouts and hit rects" {
 
     var pal_state = try PaletteState.init(allocator);
     defer pal_state.deinit(allocator);
-    const data = MeasureTextUserData{};
-    const win_dims = LogicalDims{ .w = 1000.0, .h = 800.0 };
+    const data: MeasureTextUserData = .{};
+    const win_dims: LogicalDims = .{ .w = 1000.0, .h = 800.0 };
 
     // 1. Actions mode records visible rows and resolves item clicks accurately.
     pal_state.lifecycle = .{ .open = .actions };
@@ -1521,7 +1521,7 @@ test "renderPalette records action, file, and prompt layouts and hit rects" {
 
     var inter_act: state.InteractionState = .{};
     inter_act.beginFrameLayout();
-    var list_act = UiDrawList{ .allocator = frame_alloc };
+    var list_act: UiDrawList = .{ .allocator = frame_alloc };
     try renderPalette(
         &inter_act,
         &list_act,
@@ -1560,7 +1560,7 @@ test "renderPalette records action, file, and prompt layouts and hit rects" {
 
     var inter_files: state.InteractionState = .{};
     inter_files.beginFrameLayout();
-    var list_files = UiDrawList{ .allocator = frame_alloc };
+    var list_files: UiDrawList = .{ .allocator = frame_alloc };
     try renderPalette(
         &inter_files,
         &list_files,
@@ -1593,7 +1593,7 @@ test "renderPalette records action, file, and prompt layouts and hit rects" {
 
     var inter_prompt: state.InteractionState = .{};
     inter_prompt.beginFrameLayout();
-    var list_prompt = UiDrawList{ .allocator = frame_alloc };
+    var list_prompt: UiDrawList = .{ .allocator = frame_alloc };
     try renderPalette(
         &inter_prompt,
         &list_prompt,

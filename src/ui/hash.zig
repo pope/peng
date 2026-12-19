@@ -127,7 +127,7 @@ pub fn computeDrawListHash(
 
 test "computeDrawListHash detects visual, edit, and atlas changes" {
     const allocator = std.testing.allocator;
-    var list_a = UiDrawList{ .allocator = allocator };
+    var list_a: UiDrawList = .{ .allocator = allocator };
     defer list_a.commands.deinit(allocator);
     try list_a.addRect(.{ .x = 0.0, .y = 0.0, .w = 100.0, .h = 50.0 }, .{
         .background_color = .{ 10, 20, 30, 255 },
@@ -138,7 +138,7 @@ test "computeDrawListHash detects visual, edit, and atlas changes" {
     });
 
     // -0.0 and +0.0 canonicalize to the same hash.
-    var list_neg_zero = UiDrawList{ .allocator = allocator };
+    var list_neg_zero: UiDrawList = .{ .allocator = allocator };
     defer list_neg_zero.commands.deinit(allocator);
     try list_neg_zero.addRect(.{
         .x = -0.0,
@@ -153,9 +153,9 @@ test "computeDrawListHash detects visual, edit, and atlas changes" {
         .color = .{ 255, 255, 255, 255 },
     });
 
-    const dims = LogicalDims{ .w = 1280.0, .h = 720.0 };
+    const dims: LogicalDims = .{ .w = 1280.0, .h = 720.0 };
     const scale = DpiScale.init(1.0, 1.0);
-    const vp = ViewportParams{};
+    const vp: ViewportParams = .{};
 
     const h_base = computeDrawListHash(
         list_a.commands.items,

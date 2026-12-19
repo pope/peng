@@ -35,7 +35,7 @@ fn emitPillBadge(
     const bw = dims.w + style.pad_x * 2.0;
     const bh = if (dims.h > 0.0) dims.h + style.pad_y * 2.0 else style.min_h;
     const y = center_y - bh * 0.5;
-    const rect = FRect{ .x = x, .y = y, .w = bw, .h = bh };
+    const rect: FRect = .{ .x = x, .y = y, .w = bw, .h = bh };
 
     try list.addRect(rect, .{
         .background_color = style.bg_color,
@@ -121,9 +121,9 @@ test "renderPillBadge and renderPillBadgeRight align bounds and centering" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var list = UiDrawList{ .allocator = arena.allocator() };
-    const measure_data = MeasureTextUserData{};
-    const style = PillBadgeStyle{
+    var list: UiDrawList = .{ .allocator = arena.allocator() };
+    const measure_data: MeasureTextUserData = .{};
+    const style: PillBadgeStyle = .{
         .bg_color = theme.surface0,
         .border_color = theme.surface1,
         .text_color = theme.text,
@@ -202,10 +202,10 @@ test "renderFrostedSurface emits optional drop shadow and blur tag" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    const bounds = FRect{ .x = 10.0, .y = 20.0, .w = 200.0, .h = 100.0 };
+    const bounds: FRect = .{ .x = 10.0, .y = 20.0, .w = 200.0, .h = 100.0 };
 
     // 1. Blur enabled + drop shadow alpha -> shadow, blurred_surface, border.
-    var list_blur = UiDrawList{ .allocator = arena.allocator() };
+    var list_blur: UiDrawList = .{ .allocator = arena.allocator() };
     try renderFrostedSurface(
         &list_blur,
         bounds,
@@ -248,7 +248,7 @@ test "renderFrostedSurface emits optional drop shadow and blur tag" {
     }
 
     // 2. Blur disabled + no shadow -> fill (.none) + border only.
-    var list_plain = UiDrawList{ .allocator = arena.allocator() };
+    var list_plain: UiDrawList = .{ .allocator = arena.allocator() };
     try renderFrostedSurface(
         &list_plain,
         bounds,

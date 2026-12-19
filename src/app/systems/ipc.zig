@@ -475,7 +475,7 @@ test "sysExecuteIpcCommands - drains pending commands and mutates state" {
     };
 
     try state.pending_ipc_commands.append(allocator, cmd_data);
-    const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
+    const ctx: FrameContext = .{ .state = &state, .frame_allocator = allocator };
     sysExecuteIpcCommands(ctx);
     try intents_system.sysExecuteIntents(ctx);
 
@@ -517,7 +517,7 @@ test "sysExecuteIpcCommands - multiple queued commands and adjust command" {
     cmd1_data.* = .{ .command = cmd1_str, .client_stream = accepted };
     try state.pending_ipc_commands.append(allocator, cmd1_data);
 
-    const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
+    const ctx: FrameContext = .{ .state = &state, .frame_allocator = allocator };
     sysExecuteIpcCommands(ctx);
     try intents_system.sysExecuteIntents(ctx);
 
@@ -583,7 +583,7 @@ test "sysExecuteIpcCommands - reactive wait_load barrier waits until ready" {
     };
     try state.pending_ipc_commands.append(allocator, cmd1_data);
 
-    const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
+    const ctx: FrameContext = .{ .state = &state, .frame_allocator = allocator };
     sysExecuteIpcCommands(ctx);
     try cache_system.sysUpdateCache(ctx);
 
@@ -647,7 +647,7 @@ test "sysExecuteIpcCommands - set_palette frame_allocator OOM replies error" {
         allocator,
         .{ .fail_index = 0 },
     );
-    const ctx = FrameContext{
+    const ctx: FrameContext = .{
         .state = &state,
         .frame_allocator = failing.allocator(),
     };
@@ -704,7 +704,7 @@ test "sysExecuteIpcCommands - screenshot spaces and swapchain miss error" {
     };
     try state.pending_ipc_commands.append(allocator, cmd_data);
 
-    const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
+    const ctx: FrameContext = .{ .state = &state, .frame_allocator = allocator };
     sysExecuteIpcCommands(ctx);
 
     try std.testing.expect(state.screenshot == .capturing);
@@ -764,7 +764,7 @@ test "sysExecuteIpcCommands - open command dupes into arena and rejects error" {
         };
         try state.pending_ipc_commands.append(allocator, cmd_data);
 
-        const ctx = FrameContext{
+        const ctx: FrameContext = .{
             .state = &state,
             .frame_allocator = frame_arena.allocator(),
         };
@@ -800,7 +800,7 @@ test "sysExecuteIpcCommands - open command dupes into arena and rejects error" {
         };
         try state.pending_ipc_commands.append(allocator, cmd_data);
 
-        const ctx = FrameContext{
+        const ctx: FrameContext = .{
             .state = &state,
             .frame_allocator = frame_arena.allocator(),
         };
@@ -856,7 +856,7 @@ test "sysExecuteIpcCommands - selections and clear_selections JSON workflow" {
     var server = try addr.listen(io, .{});
     defer server.deinit(io);
 
-    const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
+    const ctx: FrameContext = .{ .state = &state, .frame_allocator = allocator };
 
     // Pick first image, advance to second, reject second, then query selections
     const c_pick = try addr.connect(io);
@@ -989,7 +989,7 @@ test "sysExecuteIpcCommands - rejects navigation when hidden (WindowHidden)" {
     };
     try state.pending_ipc_commands.append(allocator, d_next);
 
-    const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
+    const ctx: FrameContext = .{ .state = &state, .frame_allocator = allocator };
     sysExecuteIpcCommands(ctx);
 
     var rbuf: [256]u8 = undefined;
@@ -1040,7 +1040,7 @@ test "sysExecuteIpcCommands - preview while hidden and bare open window" {
     };
     try state.pending_ipc_commands.append(allocator, d_prev);
 
-    const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
+    const ctx: FrameContext = .{ .state = &state, .frame_allocator = allocator };
     sysExecuteIpcCommands(ctx);
     try std.testing.expect(state.display.isHidden());
 

@@ -146,7 +146,7 @@ test "formatWindowTitle: returns default title when entry is null" {
 
 test "formatWindowTitle: returns basename for filesystem entry" {
     const allocator = std.testing.allocator;
-    const entry = MediaEntry{
+    const entry: MediaEntry = .{
         .filesystem = .{ .path = "/photos/summer/vacation.jpg" },
     };
     const title = formatWindowTitle(entry, allocator);
@@ -155,7 +155,7 @@ test "formatWindowTitle: returns basename for filesystem entry" {
 
 test "formatWindowTitle: appends [RAW+JPG] for pair entry" {
     const allocator = std.testing.allocator;
-    const entry = MediaEntry{
+    const entry: MediaEntry = .{
         .pair = .{
             .raw_path = "/photos/summer/vacation.ARW",
             .jpeg_path = "/photos/summer/vacation.JPG",
@@ -231,7 +231,7 @@ test "sysSyncWindowVisibility updates suspension state and settles animations" {
     app_st.viewer.drag_state = .{ .viewport = .{ .last_x = 10, .last_y = 20 } };
     try std.testing.expect(app_st.viewer.hasActiveAnimation());
 
-    const base_input = state_pkg.FrameInput{
+    const base_input: state_pkg.FrameInput = .{
         .win_w = 800,
         .win_h = 600,
         .scale_x = 1,

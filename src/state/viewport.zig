@@ -619,7 +619,7 @@ pub const ZoomController = struct {
 };
 
 test "PanController and ZoomController settleTap complete motion in 1 step" {
-    var pan = PanController{
+    var pan: PanController = .{
         .tap = .{
             .active = .{
                 .direction = .{ .left = true, .up = true },
@@ -641,7 +641,7 @@ test "PanController and ZoomController settleTap complete motion in 1 step" {
     );
     try std.testing.expect(pan.settleTap() == null);
 
-    var zoom = ZoomController{};
+    var zoom: ZoomController = .{};
     zoom.triggerTap(.in);
     const z_ratio = zoom.settleTap() orelse return error.TestUnexpectedNull;
     try std.testing.expect(!zoom.isBusy());
@@ -651,7 +651,7 @@ test "PanController and ZoomController settleTap complete motion in 1 step" {
         1e-4,
     );
 
-    var vp = ViewportParams{ .zoom_factor = ZoomFactor.init(0.9) };
+    var vp: ViewportParams = .{ .zoom_factor = ZoomFactor.init(0.9) };
     vp.zoomBy(z_ratio);
     try std.testing.expectEqual(ZoomMode.manual, vp.mode);
     try std.testing.expectApproxEqAbs(
@@ -662,7 +662,7 @@ test "PanController and ZoomController settleTap complete motion in 1 step" {
 }
 
 test "ViewportParams.zoomAtPoint anchors zoom relative to focus point" {
-    var vp = ViewportParams{};
+    var vp: ViewportParams = .{};
     try std.testing.expectEqual(@as(f32, 1.0), vp.zoom_factor.get());
     try std.testing.expectEqual(@as(f32, 0.0), vp.pan_x);
     try std.testing.expectEqual(@as(f32, 0.0), vp.pan_y);
@@ -680,7 +680,7 @@ test "ViewportParams.zoomAtPoint anchors zoom relative to focus point" {
 }
 
 test "ViewportParams isOverflowing and effectiveZoom" {
-    var vp = ViewportParams{};
+    var vp: ViewportParams = .{};
     // 1024x682 in 1024x768 with .fit (.full) mode does not overflow
     try std.testing.expect(!vp.isOverflowing(
         .{ .w = 1024.0, .h = 682.0 },
@@ -779,7 +779,7 @@ test "ViewportParams isOverflowing and effectiveZoom" {
 }
 
 test "ViewportParams Before/After comparison lifecycle" {
-    var vp = ViewportParams{};
+    var vp: ViewportParams = .{};
     try std.testing.expect(!vp.hasAdjustments());
     try std.testing.expect(!vp.compare_original);
 
@@ -822,7 +822,7 @@ test "ViewportParams Before/After comparison lifecycle" {
 }
 
 test "ImageEdits and ParamSpec exhaustive verification" {
-    var edits = ImageEdits{};
+    var edits: ImageEdits = .{};
     try std.testing.expect(!edits.hasEdits());
 
     for (std.enums.values(EditParam)) |param| {
@@ -918,8 +918,8 @@ test "ZoomController triggerTap, isBusy, and suppress" {
 }
 
 test "ViewportParams.overflowRatio handles modes, rotation, and bad dims" {
-    const view = PhysicalDims{ .w = 1000.0, .h = 500.0 };
-    const img = PhysicalDims{ .w = 2000.0, .h = 1000.0 };
+    const view: PhysicalDims = .{ .w = 1000.0, .h = 500.0 };
+    const img: PhysicalDims = .{ .w = 2000.0, .h = 1000.0 };
 
     // .fit matches viewport -> overflow 1.0
     var vp: ViewportParams = .{};
@@ -973,8 +973,8 @@ test "ViewportParams.overflowRatio handles modes, rotation, and bad dims" {
 }
 
 test "ViewportParams.clampPan keeps image within viewport bounds" {
-    const view = PhysicalDims{ .w = 1000.0, .h = 600.0 };
-    const img = PhysicalDims{ .w = 2000.0, .h = 1000.0 };
+    const view: PhysicalDims = .{ .w = 1000.0, .h = 600.0 };
+    const img: PhysicalDims = .{ .w = 2000.0, .h = 1000.0 };
 
     // 1. Fitted image locks both axes to +0.0 (no negative zero)
     var vp: ViewportParams = .{};
@@ -1187,7 +1187,7 @@ fn verifyViewportZoomAndClamp(
     const z1 = ZoomFactor.init(z1_raw);
     const z2 = ZoomFactor.init(z2_raw);
 
-    var vp = ViewportParams{
+    var vp: ViewportParams = .{
         .mode = .manual,
         .zoom_factor = z1,
         .pan_x = pan_x0,
@@ -1241,11 +1241,11 @@ fn verifyViewportZoomAndClamp(
 }
 
 fn fuzzViewportZoomClamp(_: void, smith: *std.testing.Smith) !void {
-    const auth = PhysicalDims{
+    const auth: PhysicalDims = .{
         .w = @floatFromInt(smith.valueRangeAtMost(u16, 16, 8192)),
         .h = @floatFromInt(smith.valueRangeAtMost(u16, 16, 8192)),
     };
-    const view = PhysicalDims{
+    const view: PhysicalDims = .{
         .w = @floatFromInt(smith.valueRangeAtMost(u16, 16, 4096)),
         .h = @floatFromInt(smith.valueRangeAtMost(u16, 16, 4096)),
     };
@@ -1255,11 +1255,11 @@ fn fuzzViewportZoomClamp(_: void, smith: *std.testing.Smith) !void {
         @as(f32, @floatFromInt(smith.valueRangeAtMost(u16, 10, 2000))) / 100.0;
     const pan_x: f32 = @floatFromInt(smith.valueRangeAtMost(i16, -4000, 4000));
     const pan_y: f32 = @floatFromInt(smith.valueRangeAtMost(i16, -4000, 4000));
-    const focus = PhysicalPoint{
+    const focus: PhysicalPoint = .{
         .x = @floatFromInt(smith.valueRangeAtMost(i16, -2000, 4000)),
         .y = @floatFromInt(smith.valueRangeAtMost(i16, -2000, 4000)),
     };
-    const center = PhysicalPoint{ .x = view.w * 0.5, .y = view.h * 0.5 };
+    const center: PhysicalPoint = .{ .x = view.w * 0.5, .y = view.h * 0.5 };
 
     try verifyViewportZoomAndClamp(
         auth,
@@ -1282,11 +1282,11 @@ test "property state viewport zoom anchor, clamp idempotence, and rotation" {
     const rng = prng.random();
 
     for (0..256) |_| {
-        const auth = PhysicalDims{
+        const auth: PhysicalDims = .{
             .w = @floatFromInt(rng.intRangeAtMost(u16, 16, 8192)),
             .h = @floatFromInt(rng.intRangeAtMost(u16, 16, 8192)),
         };
-        const view = PhysicalDims{
+        const view: PhysicalDims = .{
             .w = @floatFromInt(rng.intRangeAtMost(u16, 16, 4096)),
             .h = @floatFromInt(rng.intRangeAtMost(u16, 16, 4096)),
         };
@@ -1294,11 +1294,11 @@ test "property state viewport zoom anchor, clamp idempotence, and rotation" {
         const z2 = 0.1 + rng.float(f32) * 19.9;
         const pan_x: f32 = @floatFromInt(rng.intRangeAtMost(i16, -4000, 4000));
         const pan_y: f32 = @floatFromInt(rng.intRangeAtMost(i16, -4000, 4000));
-        const focus = PhysicalPoint{
+        const focus: PhysicalPoint = .{
             .x = @floatFromInt(rng.intRangeAtMost(i16, -2000, 4000)),
             .y = @floatFromInt(rng.intRangeAtMost(i16, -2000, 4000)),
         };
-        const center = PhysicalPoint{ .x = view.w * 0.5, .y = view.h * 0.5 };
+        const center: PhysicalPoint = .{ .x = view.w * 0.5, .y = view.h * 0.5 };
 
         try verifyViewportZoomAndClamp(
             auth,

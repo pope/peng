@@ -504,7 +504,7 @@ fn createTextureWithFallback(
         tex_usage |= sdl.gpu.TextureUsage.compute_storage_write;
     }
 
-    var img_tex_info = sdl.gpu.TextureCreateInfo{
+    var img_tex_info: sdl.gpu.TextureCreateInfo = .{
         .type = .type_2d,
         .format = gpu_format,
         .usage = tex_usage,
@@ -974,7 +974,7 @@ pub fn cancelAsyncUpload(
 }
 
 test "UploadStagingBuffer - capacity growth and clean deinit" {
-    var staging = UploadStagingBuffer{};
+    var staging: UploadStagingBuffer = .{};
     try std.testing.expect(staging.transfer == .unallocated);
     try std.testing.expect(staging.storage == .unallocated);
 
@@ -1038,7 +1038,7 @@ test "uploadSurfaceToGpu - staging buffer reuse across consecutive uploads" {
     const dev = dev_opt orelse return error.SkipZigTest;
     defer dev.destroy();
 
-    var staging = UploadStagingBuffer{};
+    var staging: UploadStagingBuffer = .{};
     defer staging.deinit(dev);
 
     const surf1 = sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
@@ -1156,7 +1156,7 @@ test "uploadSurfaceToGpu - compute pipeline unpacks RGB24 and BGR24 pixels" {
     const is_spirv = (shader_formats & sdl.gpu.ShaderFormat.spirv) != 0;
     const comp_code = if (is_spirv) comp_code_spv else comp_code_msl;
 
-    const comp_info = sdl.gpu.ComputePipelineCreateInfo{
+    const comp_info: sdl.gpu.ComputePipelineCreateInfo = .{
         .code = comp_code,
         .entrypoint = if (is_spirv) "main" else "main0",
         .format = if (is_spirv)
@@ -1174,7 +1174,7 @@ test "uploadSurfaceToGpu - compute pipeline unpacks RGB24 and BGR24 pixels" {
         return error.ComputePipelineCreationFailed;
     defer dev.releaseComputePipeline(comp_pipeline);
 
-    var staging = UploadStagingBuffer{};
+    var staging: UploadStagingBuffer = .{};
     defer staging.deinit(dev);
 
     const Case = struct { fmt: u32, src: [3]u8, expected: [4]u8 };
@@ -1264,7 +1264,7 @@ test "uploadSurfaceToGpu - compute pipeline unpacks RGB24 and BGR24 pixels" {
 test "UploadStagingBuffer.decayTimeoutMs reports remaining cooldown" {
     const decay_ms = UploadStagingBuffer.idle_decay_ms;
     const decay_u32: u32 = @intCast(decay_ms);
-    var staging = UploadStagingBuffer{};
+    var staging: UploadStagingBuffer = .{};
     try std.testing.expectEqual(@as(?u32, null), staging.decayTimeoutMs(1000));
 
     // Timestamp 0 is distinct from null
@@ -1314,7 +1314,7 @@ test "UploadStagingBuffer.maybeShrinkIdle keeps warm and decays oversized" {
     const dev = dev_opt orelse return error.SkipZigTest;
     defer dev.destroy();
 
-    var staging = UploadStagingBuffer{};
+    var staging: UploadStagingBuffer = .{};
     defer staging.deinit(dev);
 
     // Buffers <= warm_staging_cap_bytes remain warm
@@ -1388,7 +1388,7 @@ test "UploadStagingBuffer.maybeShrinkIdle decays oversized storage only" {
     const dev = dev_opt orelse return error.SkipZigTest;
     defer dev.destroy();
 
-    var staging = UploadStagingBuffer{};
+    var staging: UploadStagingBuffer = .{};
     defer staging.deinit(dev);
 
     try std.testing.expect(staging.getOrCreateTransferBuffer(

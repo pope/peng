@@ -351,7 +351,7 @@ test "sysUpdateCache - empty image list" {
     var state = try AppState.initHeadless(allocator, std.Io.Threaded.global_single_threaded.io());
     defer state.deinit();
 
-    const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
+    const ctx: FrameContext = .{ .state = &state, .frame_allocator = allocator };
     try sysUpdateCache(ctx);
     try std.testing.expectEqual(@as(usize, 0), state.cache.count());
 }
@@ -387,7 +387,7 @@ test "sysUpdateCache - populates prefetch window and evicts unwanted entries" {
     );
     try std.testing.expectEqual(@as(usize, 1), state.cache.count());
 
-    const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
+    const ctx: FrameContext = .{ .state = &state, .frame_allocator = allocator };
     try sysUpdateCache(ctx);
 
     // Index 99 should have been evicted, and current index 0 should be present
@@ -470,7 +470,7 @@ test "sysUpdateCache - retains loaded entries outside prefetch window until budg
         .{ .resident = .{ .asset = .failed } },
     );
 
-    const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
+    const ctx: FrameContext = .{ .state = &state, .frame_allocator = allocator };
     try sysUpdateCache(ctx);
 
     // Slot 7 (.failed outside window) should be evicted
@@ -509,7 +509,7 @@ test "sysUpdateCache max decode threads telemetry" {
     );
     state.viewer.navigation.current_index = 0;
 
-    const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
+    const ctx: FrameContext = .{ .state = &state, .frame_allocator = allocator };
     try sysUpdateCache(ctx);
     const stats = state.snapshotStats();
     try std.testing.expectEqual(
@@ -553,7 +553,7 @@ test "sysUpdateCache - directional speculative preloading during fast scrolling"
         },
     });
 
-    const ctx = FrameContext{
+    const ctx: FrameContext = .{
         .state = &state,
         .frame_allocator = allocator,
         .now_ms = 1000,
@@ -605,7 +605,7 @@ test "sysUpdateCache - defers header probing off render thread" {
     state.viewer.navigation.current_index = 0;
     const id0 = state.viewer.navigation.getIdAt(0).?;
 
-    const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
+    const ctx: FrameContext = .{ .state = &state, .frame_allocator = allocator };
     try sysUpdateCache(ctx);
 
     const entry = state.cache.get(state.cache.activeKey(id0));
@@ -644,7 +644,7 @@ test "sysUpdateCache - active image without thumb decodes in fast scroll" {
     // Fast scrolling is active
     state.viewer.navigation.cadence.recordNavigation(1000);
 
-    const ctx = FrameContext{
+    const ctx: FrameContext = .{
         .state = &state,
         .frame_allocator = allocator,
         .now_ms = 1000,
@@ -719,7 +719,7 @@ test "sysUpdateCache - zoom promotion on downscaled RAW preview" {
     }
 
     // When zoom is 1.0x, inflight remains .idle
-    const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
+    const ctx: FrameContext = .{ .state = &state, .frame_allocator = allocator };
     try sysUpdateCache(ctx);
     try std.testing.expect(state.cache.get(key).?.inflight.isIdle());
     try std.testing.expect(
@@ -778,7 +778,7 @@ test "sysUpdateCache - caps prefetch radius when window exceeds VRAM budget" {
         );
     }
 
-    const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
+    const ctx: FrameContext = .{ .state = &state, .frame_allocator = allocator };
     try sysUpdateCache(ctx);
 
     // Distance 2 slots (indices 3 and 4 relative to 1) should be evicted,
@@ -874,7 +874,7 @@ test "sysUpdateCache - respects ViewMode visibility filtering" {
         .{ .w = 100, .h = 100 },
         200,
     );
-    const ctx = FrameContext{ .state = &state, .frame_allocator = allocator };
+    const ctx: FrameContext = .{ .state = &state, .frame_allocator = allocator };
     try sysUpdateCache(ctx);
 
     // Visible neighbor 4 must be populated, while hidden raw neighbor 2 is NOT!
@@ -1112,7 +1112,7 @@ test "sysUpdateCache fast-scroll throttling deterministic with ctx.now_ms" {
 
     // 1. diff 20ms < 35ms threshold: fast-scrolling active, only speculative
     state.viewer.navigation.cadence.recordNavigation(980);
-    const ctx_fast = FrameContext{
+    const ctx_fast: FrameContext = .{
         .state = &state,
         .frame_allocator = allocator,
         .now_ms = 1000,
@@ -1122,7 +1122,7 @@ test "sysUpdateCache fast-scroll throttling deterministic with ctx.now_ms" {
     try std.testing.expect(state.cache.get(state.cache.activeKey(id2)) == null);
 
     // 2. diff 120ms >= 35ms: fast-scrolling inactive, settles neighbor slot 2
-    const ctx_settled = FrameContext{
+    const ctx_settled: FrameContext = .{
         .state = &state,
         .frame_allocator = allocator,
         .now_ms = 1100,

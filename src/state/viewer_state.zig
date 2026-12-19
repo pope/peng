@@ -138,7 +138,7 @@ pub const ViewerState = struct {
         var ui = try UiState.init(allocator);
         errdefer ui.palette.deinit(allocator);
 
-        var vs = ViewerState{
+        var vs: ViewerState = .{
             .navigation = nav,
             .ui = ui,
             .animations = .{},

@@ -317,7 +317,7 @@ pub const SnackbarState = struct {
 
     /// Sets both message text and auto-hide deadline in a single call.
     pub fn show(self: *SnackbarState, text: []const u8, timeout_ms: u64) void {
-        var active = ActiveNotification{
+        var active: ActiveNotification = .{
             .phase = .{ .visible = timeout_ms },
         };
         const copy_len = @min(text.len, max_snackbar_len);
@@ -369,7 +369,7 @@ pub const SnackbarState = struct {
 };
 
 test "Snackbar formatters produce expected text" {
-    var vp = ViewportParams{};
+    var vp: ViewportParams = .{};
     var buf: [max_snackbar_len]u8 = undefined;
 
     // Filter
@@ -547,7 +547,7 @@ test "findRule maps intents to declarative rules" {
 }
 
 test "SnackbarState buffer operations and bitmask" {
-    var state = SnackbarState{};
+    var state: SnackbarState = .{};
     try std.testing.expectEqual(@as(usize, 0), state.getMessage().len);
     try std.testing.expect(state.notification == .none);
     try std.testing.expect(state.isTriggerEnabled(.filter));
@@ -568,7 +568,7 @@ test "SnackbarState buffer operations and bitmask" {
 }
 
 test "formatClassification without and with advance" {
-    var vp = ViewportParams{};
+    var vp: ViewportParams = .{};
     var buf: [64]u8 = undefined;
 
     // Normal (non-advancing) formatting

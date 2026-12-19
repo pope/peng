@@ -319,7 +319,7 @@ test "Generational.resolve validates generation counter" {
 
 test "SlotBound.resolve validates cache key and presence" {
     const allocator = std.testing.allocator;
-    var cache = ImageCache{};
+    var cache: ImageCache = .{};
     defer cache.deinit(allocator, null);
 
     const id3 = MediaId.fromU32(3);
@@ -354,7 +354,7 @@ test "SlotBound.resolve validates cache key and presence" {
 
 test "SlotBound - Direct resolution by MediaId with zero alias_index" {
     const allocator = std.testing.allocator;
-    var cache = ImageCache{};
+    var cache: ImageCache = .{};
     defer cache.deinit(allocator, null);
 
     const id1 = MediaId.fromU32(1);
@@ -381,7 +381,7 @@ test "SlotBound - Direct resolution by MediaId with zero alias_index" {
 
 test "SlotBound - resolve rejects payload when job epoch has advanced" {
     const allocator = std.testing.allocator;
-    var cache = ImageCache{};
+    var cache: ImageCache = .{};
     defer cache.deinit(allocator, null);
 
     const id = MediaId.fromU32(42);
@@ -440,7 +440,7 @@ test "DirectoryScanResultPayload O(1) deinit without memory leaks" {
     }
 
     const target = try scan_alloc.dupe(u8, "img_00500.jpg");
-    const payload = DirectoryScanResultPayload{
+    const payload: DirectoryScanResultPayload = .{
         .arena = scan_arena,
         .target_path = target,
         .is_dir = false,
@@ -463,7 +463,7 @@ test "PaletteDirLoadedPayload O(1) deinit without memory leaks" {
             .scan = .unscanned,
         },
     });
-    const payload = PaletteDirLoadedPayload{
+    const payload: PaletteDirLoadedPayload = .{
         .arena = arena,
         .entries = entries,
         .resolved_dir = try arena_alloc.dupe(u8, "/tmp"),

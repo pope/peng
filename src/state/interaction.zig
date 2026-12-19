@@ -610,7 +610,7 @@ test "InteractionState syncFrameInput scroll clamp, palette scroll, and reset" {
     try std.testing.expectEqual(@as(f32, 400.0), vp_center.x);
     try std.testing.expectEqual(@as(f32, 300.0), vp_center.y);
 
-    var base_input = FrameInput{
+    var base_input: FrameInput = .{
         .win_w = 1000.0,
         .win_h = 800.0,
         .scale_x = 1.0,

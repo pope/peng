@@ -66,7 +66,7 @@ pub const ShelfPacker = struct {
             return null;
         }
 
-        const pos = AtlasPos{
+        const pos: AtlasPos = .{
             .x = self.cur_x,
             .y = self.cur_y,
         };
@@ -724,7 +724,7 @@ pub const FontMeasurer = struct {
 };
 
 test "ShelfPacker packs shelves, wraps rows, and detects overflow" {
-    var packer = ShelfPacker{};
+    var packer: ShelfPacker = .{};
     try std.testing.expectEqual(@as(u32, 0), packer.cur_x);
     try std.testing.expectEqual(white_block_size, packer.cur_y);
 
@@ -766,7 +766,7 @@ test "TextCache.putGlyph populates ASCII page and non-ASCII map" {
 
     try std.testing.expect(!cache.hasResources());
 
-    const ascii_key = GlyphCacheKey{
+    const ascii_key: GlyphCacheKey = .{
         .font_id = 0,
         .font_size = 14,
         .codepoint = 'A',
@@ -791,7 +791,7 @@ test "TextCache.putGlyph populates ASCII page and non-ASCII map" {
     try std.testing.expect(found.cached);
 
     // Non-ASCII codepoint falls back to hash map
-    const unicode_key = GlyphCacheKey{
+    const unicode_key: GlyphCacheKey = .{
         .font_id = 0,
         .font_size = 14,
         .codepoint = 0x2026,
@@ -849,7 +849,7 @@ test "FontMeasurer maps logical sizes to HiDPI physical TextCache pages" {
         .codepoint = 0x00E9, // 'é'
     }, .{ .advance = 12.0 });
 
-    const measurer = FontMeasurer{
+    const measurer: FontMeasurer = .{
         .cache = &cache,
         .dpi_scale = 2.0,
     };
@@ -869,7 +869,7 @@ test "FontMeasurer maps logical sizes to HiDPI physical TextCache pages" {
         .font_size = 20,
         .codepoint = 'A',
     }, .{ .advance = 12.0 });
-    const frac_measurer = FontMeasurer{
+    const frac_measurer: FontMeasurer = .{
         .cache = &cache,
         .dpi_scale = 1.5,
     };
@@ -878,7 +878,7 @@ test "FontMeasurer maps logical sizes to HiDPI physical TextCache pages" {
     try std.testing.expectApproxEqAbs(@as(f32, 16.0), frac_dims.h, 0.001);
 
     // Non-finite and out-of-range inputs must not panic
-    const inf_measurer = FontMeasurer{
+    const inf_measurer: FontMeasurer = .{
         .cache = &cache,
         .dpi_scale = std.math.inf(f32),
     };
@@ -941,7 +941,7 @@ test "TextCache.resetAtlas clears ASCII pages and bumps reset_epoch" {
 
 test "FontMeasurer.measureSuffix respects ASCII and UTF-8 boundaries" {
     const alloc = std.testing.allocator;
-    var cache = TextCache{};
+    var cache: TextCache = .{};
     defer cache.deinit(alloc, null);
 
     const page = cache.getOrCreatePage(0, 14, 16.0).?;
@@ -960,7 +960,7 @@ test "FontMeasurer.measureSuffix respects ASCII and UTF-8 boundaries" {
         .codepoint = 0x65E5,
     }, .{ .advance = 14.0 });
 
-    const measurer = FontMeasurer{ .cache = &cache, .dpi_scale = 1.0 };
+    const measurer: FontMeasurer = .{ .cache = &cache, .dpi_scale = 1.0 };
 
     // "abé日c" -> widths [10, 10, 12, 14, 10], byte lens [1, 1, 2, 3, 1]
     const text = "ab\xC3\xA9\xE6\x97\xA5c";
