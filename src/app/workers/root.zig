@@ -81,8 +81,8 @@ pub fn spawnIpcServer(
 pub fn readPipedStdin(
     workers: *WorkerManager,
     active_file_scans: *std.atomic.Value(usize),
-    io: std.Io,
     gpa: std.mem.Allocator,
+    io: std.Io,
 ) !void {
     const is_stdin_piped = !(std.Io.File.stdin().isTty(io) catch false);
     if (is_stdin_piped) {

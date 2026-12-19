@@ -29,6 +29,7 @@ pub fn parallelRanges(
     min_chunk: usize,
     max_workers: usize,
     ctx: anytype,
+    // ziglint-ignore: Z023
     comptime workFn: fn (@TypeOf(ctx), usize, usize, usize) void,
 ) void {
     if (total_items == 0) return;

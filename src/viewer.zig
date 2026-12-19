@@ -52,9 +52,9 @@ pub fn updateFrame(
     const frame_allocator = frame_arena.allocator();
     const pre_ingest_end = std.Io.Clock.awake.now(app_state.io);
     const input = try input_pkg.pollFrameInput(
+        frame_allocator,
         app_state.io,
         window,
-        frame_allocator,
         last_time,
         app_state.viewer.mouse_inside,
         app_state.viewer.touch_tracker,

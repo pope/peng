@@ -430,9 +430,9 @@ pub fn selectEventWaitStrategy(
 /// Pumps pending SDL events, queries cursor and keyboard states, and
 /// constructs a new `FrameInput` snapshot.
 pub fn pollFrameInput(
+    frame_allocator: std.mem.Allocator,
     io: std.Io,
     window: sdl.Window,
-    frame_allocator: std.mem.Allocator,
     last_time: *u64,
     prev_mouse_inside: bool,
     prev_touch_tracker: state.TouchTracker,

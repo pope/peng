@@ -1016,7 +1016,7 @@ pub fn executeFrame(
     frame_allocator: std.mem.Allocator,
     target: FrameTargetOptions,
     context: anytype,
-    comptime build_packet_fn: fn (
+    comptime build_packet_fn: fn ( // ziglint-ignore: Z023
         ctx: @TypeOf(context),
         build_ctx: PacketBuildContext,
     ) anyerror!RenderPacket,
@@ -1054,7 +1054,7 @@ pub fn executeOffscreenTermReadback(
     readback_region: ?ReadbackRegion,
     mode: TermReadbackMode,
     context: anytype,
-    comptime build_packet_fn: fn (
+    comptime build_packet_fn: fn ( // ziglint-ignore: Z023
         ctx: @TypeOf(context),
         build_ctx: PacketBuildContext,
     ) anyerror!RenderPacket,
@@ -1113,7 +1113,7 @@ fn executeFrameImpl(
     target: FrameTargetOptions,
     capture: FrameCapture,
     context: anytype,
-    comptime build_packet_fn: fn (
+    comptime build_packet_fn: fn ( // ziglint-ignore: Z023
         ctx: @TypeOf(context),
         build_ctx: PacketBuildContext,
     ) anyerror!RenderPacket,

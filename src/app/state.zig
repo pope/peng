@@ -101,8 +101,8 @@ pub const ActiveScreenshot = struct {
     /// Sends `{"ok":true}\n` via `ipc.respondOk` and frees request resources.
     pub fn respondOk(
         self: *ActiveScreenshot,
-        io: std.Io,
         gpa: std.mem.Allocator,
+        io: std.Io,
     ) void {
         ipc.respondOk(io, self.stream) catch |err| {
             std.log.warn("Screenshot response failed: {}", .{err});
@@ -113,28 +113,28 @@ pub const ActiveScreenshot = struct {
     /// Sends `{"ok":false,"error":"<name>"}\n` and frees request resources.
     pub fn respondErr(
         self: *ActiveScreenshot,
-        io: std.Io,
         gpa: std.mem.Allocator,
+        io: std.Io,
         err: anyerror,
     ) void {
-        self.respondErrName(io, gpa, @errorName(err));
+        self.respondErrName(gpa, io, @errorName(err));
     }
 
     /// Sends `{"ok":false,"error":"quit"}\n` on shutdown and frees resources.
     pub fn respondQuit(
         self: *ActiveScreenshot,
-        io: std.Io,
         gpa: std.mem.Allocator,
+        io: std.Io,
     ) void {
-        self.respondErrName(io, gpa, "quit");
+        self.respondErrName(gpa, io, "quit");
     }
 
     /// Sends `{"ok":false,"error":"<err_name>"}\n` via `ipc.respondErrorName`
     /// and frees request resources.
     pub fn respondErrName(
         self: *ActiveScreenshot,
-        io: std.Io,
         gpa: std.mem.Allocator,
+        io: std.Io,
         err_name: []const u8,
     ) void {
         ipc.respondErrorName(io, self.stream, err_name);
@@ -390,8 +390,8 @@ pub const AppState = struct {
             try workers_mod.readPipedStdin(
                 &self.workers,
                 &self.viewer.navigation.active_file_scans,
-                self.io,
                 self.allocator,
+                self.io,
             );
         }
     }
@@ -908,7 +908,7 @@ pub const AppState = struct {
         switch (self.screenshot) {
             .idle => {},
             .capturing => |*s| {
-                s.respondQuit(self.io, self.allocator);
+                s.respondQuit(self.allocator, self.io);
                 self.screenshot = .idle;
             },
         }
@@ -1165,9 +1165,9 @@ pub const AppState = struct {
             .idle => {},
             .capturing => |*s| {
                 if (render_err) |err| {
-                    s.respondErr(self.io, self.allocator, err);
+                    s.respondErr(self.allocator, self.io, err);
                 } else {
-                    s.respondOk(self.io, self.allocator);
+                    s.respondOk(self.allocator, self.io);
                 }
                 self.screenshot = .idle;
             },
@@ -1242,7 +1242,7 @@ pub const AppState = struct {
         switch (self.screenshot) {
             .idle => {},
             .capturing => |*s| {
-                s.respondErrName(self.io, self.allocator, "WindowHidden");
+                s.respondErrName(self.allocator, self.io, "WindowHidden");
                 self.screenshot = .idle;
             },
         }

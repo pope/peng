@@ -154,7 +154,7 @@ pub fn failDecodeWorker(
     io: std.Io,
     key: ImageCacheKey,
     job_epoch: u32,
-    comptime fmt: []const u8,
+    comptime fmt: []const u8, // ziglint-ignore: Z023
     fmt_args: anytype,
 ) void {
     std.log.err(fmt, fmt_args);
