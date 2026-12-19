@@ -1,134 +1,68 @@
-# Peng — GPU-Accelerated Image Viewer
+# Peng
 
-Peng is a modern, high-performance, GPU-accelerated image viewer built in **Zig** using **SDL3** (Vulkan/Metal) and a custom immediate-mode UI engine. It is designed to be extremely fast, memory-safe, and scriptable via a thread-safe UNIX Domain Socket (UDS) IPC interface.
+Peng is a GPU-accelerated image viewer and triage tool, written in Zig with
+SDL3. It runs on desktop and in the terminal, and opens raster images, Camera
+RAW files, and comic archives.
 
 ______________________________________________________________________
 
 ## Features
 
-- **GPU Acceleration:** Uses the modern SDL3 GPU API with Vulkan and Metal backends.
-- **Camera RAW Zero-Copy Streaming:** High-performance viewing of Camera RAW images (`.arw`, `.raf`, `.cr2`, `.nef`, `.dng`, `.orf`, `.rw2`, `.pef`) with zero full-file allocations in RAM. Streams 256KB Stage-1 headers on background worker threads for off-render-thread metadata probing, range-limited positional reads for preview JPEGs, and instant embedded thumbnail rendering during fast navigation.
-- **RAW+JPEG Stacking & Progressive Streaming:** Sibling RAW and JPEG files
-  with identical stems (e.g. `DSC00941.ARW` + `DSC00941.JPG`) automatically
-  collapse into a single logical photo entry. Employs a 4-tier loading pipeline:
-  RAW header thumbnail during rapid scrubbing, crisp RAW embedded preview for
-  settled viewing, and zero-flash promotion to companion JPEG lazily when
-  screen pixel demand exceeds preview resolution ($M\_{\\text{tex}} > 1.05$) or
-  upon pressing `j`.
-- **CBZ & Manga Mode Support:** Instant $O(1)$ page seeking inside `.cbz` comic archives with toggleable Right-to-Left (RTL) Manga reading mode (`M` key).
-- **Advanced Filtering & Resampling:** Features a 7-filter GPU resampling suite including Nearest, Bilinear, Pixel Art (AA-Nearest), Mitchell-Netravali, Analytical Lanczos3, AMD FSR 1.0, and Tiny CNN (ESPCN).
-- **Command Palette:** Built-in searchable palettes for commands (`F1` or `Ctrl+Shift+P`), file search (`Ctrl+P`), and directory navigator (`Ctrl+O`).
-- **Docked Image Adjustments Panel:** Interactive side panel (`e` key)
-  featuring a 13-parameter photographic color and presence pipeline across
-  Light & Tone (Exposure, Contrast, Contrast Blend, Highlights, Shadows, Whites,
-  Blacks), White Balance (Temperature, Tint), Color (Vibrance, Saturation),
-  and Presence (Clarity, Texture) with live slider dragging, reset shortcuts
-  (`Shift+R`), and instant before/after comparison (`\` key).
-- **Lightroom-Style Image Triage & SIMD Filtering:** Instant photo triage with Pick (`z`), Reject (`x`), and Unflag (`u`) shortcuts. Filtered view modes (`v` / `Shift+V`) cycle between Default (hides rejected images), Picks Only, Rejects Only, Unflagged Only, and All Images. Filtering and visible count calculations are accelerated via 256-bit SIMD vector instructions (`@Vector(32, u8)`) and hardware popcounting (`POPCNT`), enabling sub-microsecond filtering across collections of 10,000+ photos.
-- **UNIX Pipeline Integration & Triage Export:** On application exit, classifications are streamed cleanly to standard output as tab-separated rows (`PICK\t/path/to/image.jpg` or `REJECT\t/path/to/image.jpg`), allowing direct integration with shell tools (`awk`, `xargs`, `cp`, `mv`).
-- **GPU-Accelerated Terminal Viewer (`peng-tui`):** Full interactive terminal viewer and photo triage tool powered by headless SDL3 GPU rendering and `libvaxis`, auto-detecting Kitty/Ghostty (including `tmux` passthrough), WezTerm iTerm2 (TurboJPEG), Sixel, and Unicode Halfblocks.
-- **Non-Blocking Headless Mode:** Runs offscreen without X11 or Wayland (ideal for CI and servers) with `--headless`.
-- **Scriptable IPC Control:** External client controls the viewer's zoom, pan, filters, and takes screenshots in real-time.
+- Renders images on Vulkan and Metal GPUs with high-DPI support.
+- Opens Camera RAW files (`.arw`, `.raf`, `.cr2`, `.nef`, `.dng`, `.orf`,
+  `.rw2`, `.pef`) with fast thumbnail scrubbing and automatic RAW+JPEG stacking.
+- Reads `.cbz` comic archives with direct page jumps and Right-to-Left (RTL)
+  manga mode (`m`).
+- Resamples images with seven GPU filters: Nearest, Bilinear, Pixel Art
+  (AA-Nearest), Mitchell-Netravali, Lanczos3, AMD FSR 1.0, and Tiny CNN (ESPCN).
+- Searches commands (`F1` or `Ctrl+Shift+P`), files (`Ctrl+P`), and directories
+  (`Ctrl+O`) from built-in palettes.
+- Adjusts tone, white balance, color, and presence live in a docked edit panel
+  (`e`), with before/after toggle (`\`) and reset (`Shift+R`).
+- Flags photos as Pick (`z`), Reject (`x`), or Unflagged (`u`), filters views
+  (`v`), and prints tab-separated results to `stdout` on exit.
+- Runs interactively in the terminal (`peng-tui`) over Kitty and Ghostty
+  (including `tmux`), iTerm2 and WezTerm, Sixel, or Unicode halfblocks.
+- Runs offscreen without X11 or Wayland (`--headless`) and accepts live commands
+  from `peng-msg` for scripting and CI.
 
 ______________________________________________________________________
 
-## Supported Formats
+## Supported formats
 
-| Category            | Formats / Extensions                                                      | Highlights                                                                                                                                                                |
-| :------------------ | :------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Standard Raster** | `.png`, `.jpg`, `.jpeg`, `.webp`, `.avif`, `.bmp`, `.tga`, `.svg`, `.gif` | High-DPI mipmapped GPU rendering, SIMD color conversions                                                                                                                  |
-| **Comic Archives**  | `.cbz`                                                                    | Central Directory parsing with $O(1)$ page seeking and RTL Manga mode                                                                                                     |
-| **Camera RAW**      | `.arw`, `.raf`, `.cr2`, `.nef`, `.dng`, `.orf`, `.rw2`, `.pef`            | Zero full-file allocations, sub-0.1ms probe, range-limited embedded previews, instant thumbnail scrubbing, RAW+JPEG automatic pairing, and raw sensor dimension reporting |
-
-______________________________________________________________________
-
-## Keyboard Shortcuts
-
-| Shortcut                                | Action                                                              |
-| :-------------------------------------- | :------------------------------------------------------------------ |
-| `n` / `]` / `Space` / `Right`           | Next Image                                                          |
-| `p` / `[` / `Backspace` / `Left`        | Previous Image                                                      |
-| `Home` / `End`                          | Jump to First / Last Image                                          |
-| `Shift+G`                               | Go to Image Dialog (Numeric Jump)                                   |
-| `i` / `+` / `=`                         | Zoom In                                                             |
-| `o` / `-`                               | Zoom Out                                                            |
-| `Shift+I` / `Shift+O`                   | Zoom Step In / Out (predefined levels: fit, fill, 100%, 200%, 400%) |
-| `a`                                     | Actual Size (1:1 / 100% Universal Pixel Zoom)                       |
-| `r` / `0`                               | Reset Zoom & Pan                                                    |
-| `h` / `j` / `k` / `l`                   | Pan Left / Down / Up / Right (when zoomed)                          |
-| `>`                                     | Rotate Clockwise (90°)                                              |
-| `<`                                     | Rotate Counter-Clockwise (90°)                                      |
-| `e`                                     | Toggle Edit Side Panel (Image Adjustments)                          |
-| `Alt+J`                                 | Toggle RAW+JPEG Stacking (Group / Separate Files)                   |
-| `j`                                     | Toggle RAW / Companion JPEG Stream (when pair is active)            |
-| `s`                                     | Cycle Scale Mode (Shrink, Full, Crop, Actual, Fit W/H)              |
-| `S` (Shift+s)                           | Cycle Resampling Filter Forward (Nearest, Linear, Mitchell, etc)    |
-| `Alt+Shift+S`                           | Cycle Resampling Filter Backward                                    |
-| `b` / `B` (Shift+b)                     | Increase / Decrease Brightness                                      |
-| `c` / `C` (Shift+c)                     | Increase / Decrease Contrast                                        |
-| `\`                                     | Toggle Before / After (Original vs Adjusted)                        |
-| `Shift+R`                               | Reset Brightness & Contrast                                         |
-| `d`                                     | Toggle Image Info Overlay                                           |
-| `Shift+D`                               | Toggle Stats for Nerds / Performance Overlay                        |
-| `Ctrl+T`                                | Toggle Embedded Thumbnail Debug Overlay                             |
-| `t`                                     | Toggle Title Bar Overlay                                            |
-| `m`                                     | Toggle Manga Mode (Right-to-Left)                                   |
-| `f` / `F11`                             | Toggle Borderless Fullscreen                                        |
-| `F5` / `Ctrl+R`                         | Refresh / Rescan Directory                                          |
-| `z`                                     | Flag Current Image as Pick                                          |
-| `x`                                     | Flag Current Image as Reject                                        |
-| `u`                                     | Unflag Classification on Current Image                              |
-| `v`                                     | Cycle View Mode Forward (Default, Unflagged, Picks, Rejects, All)   |
-| `Shift+V`                               | Cycle View Mode Backward                                            |
-| `:` / `?` / `/` / `F1` / `Ctrl+Shift+P` | Open Command Palette (Actions)                                      |
-| `Ctrl+P`                                | Open File Search Palette                                            |
-| `Ctrl+O`                                | Open Directory Navigator Palette                                    |
-| `q` / `Esc`                             | Close Palette / Dismiss Dialogs / Hide Window (`--server`) / Exit   |
-| `Ctrl+Q`                                | Quit Server / Exit Application Unconditionally                      |
-
-### Command Palette & Line Editor Navigation
-
-When search or input palettes are active:
-
-- `Down` / `Ctrl+N` / `Ctrl+J`: Select next candidate
-- `Up` / `Ctrl+P`: Select previous candidate
-- `PageDown` / `Ctrl+V`: Page list down
-- `PageUp` / `Alt+V`: Page list up
-- `Tab` / `Right`: In Directory Navigator, enter selected folder
-- `Shift+Tab` / `Left` / `Backspace`: In Directory Navigator, step out to parent folder
-- `Ctrl+W` / `Alt+Backspace`: Delete word backward
-- `Ctrl+U`: Clear entire search query
-- `Enter`: Confirm selection
-- `Esc` / `Ctrl+G`: Dismiss palette
+| Category            | Formats and extensions                                         | Highlights                                                                     |
+| :------------------ | :------------------------------------------------------------- | :----------------------------------------------------------------------------- |
+| **Standard raster** | `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tga`, `.gif`       | High-DPI mipmapped GPU rendering                                               |
+| **Comic archives**  | `.cbz`                                                         | Direct page jumping and RTL manga mode                                         |
+| **Camera RAW**      | `.arw`, `.raf`, `.cr2`, `.nef`, `.dng`, `.orf`, `.rw2`, `.pef` | Instant thumbnail scrubbing, embedded previews, RAW+JPEG stacking, sensor info |
 
 ______________________________________________________________________
 
-## Build Targets
+## Build and quick start
 
-Compile all components using the standard Zig build system:
+Enter the Nix development shell (which provides Zig 0.17.0 and SDL3
+dependencies) and build all targets:
 
 ```bash
-# Enter the Nix development shell (contains Zig 0.17.0 and SDL3 dependencies)
+# Enter the Nix development shell
 direnv allow
 # OR: nix develop
 
-# Build all executables in release or debug mode
+# Build all executables
 zig build
 ```
 
-This compiles five executables to `./zig-out/bin/`:
+This builds five binaries under `./zig-out/bin/`:
 
-1. `peng`: The primary GUI image viewer and resident `--server`.
-2. `peng-tui`: The interactive GPU-accelerated terminal image viewer and triage tool.
-3. `peng-msg`: A lightweight CLI client for sending IPC control messages.
-4. `peng-preview`: Standalone Kitty Graphics Protocol (`t=t`) terminal image previewer.
-5. `peng-precache`: Standalone parallel Freedesktop thumbnail pre-cacher.
+1. `peng`: Primary GUI image viewer and resident `--server`.
+2. `peng-tui`: Interactive GPU-accelerated terminal image viewer and triage
+   tool.
+3. `peng-msg`: CLI client for sending IPC commands to a running `peng` instance.
+4. `peng-preview`: Standalone terminal image previewer (Kitty, Sixel, iTerm2,
+   halfblocks, or file output).
+5. `peng-precache`: Standalone parallel Freedesktop thumbnail generator.
 
-______________________________________________________________________
-
-## Running the Viewer
-
-Start the image viewer by passing a file or directory path:
+Open a single image or a directory with `peng`:
 
 ```bash
 # View a specific image
@@ -138,91 +72,96 @@ Start the image viewer by passing a file or directory path:
 ./zig-out/bin/peng path/to/images_dir/
 ```
 
-### CLI Flags
+______________________________________________________________________
 
-| Flag                  | Argument                                                    | Description                                                   |
-| :-------------------- | :---------------------------------------------------------- | :------------------------------------------------------------ |
-| `-h`, `--help`        | None                                                        | Displays the help message and available options.              |
-| `-W`, `--windowless`  | None                                                        | Runs in borderless/windowless mode (no titlebar chrome).      |
-| `--scale`             | `none`, `shrink`, `full`, `crop`, `fit_width`, `fit_height` | Sets default image scaling / zoom preset.                     |
-| `--blur`              | None                                                        | Enables background glassmorphism blur effect (default).       |
-| `--no-blur`           | None                                                        | Disables background glassmorphism blur effect.                |
-| `--title`             | None                                                        | Shows floating title bar overlay on startup.                  |
-| `--headless`          | None                                                        | Runs without opening an OS display window.                    |
-| `--profile-startup`   | None                                                        | Logs cold-start milestone timings in milliseconds.            |
-| `--stack-raw-jpeg`    | None                                                        | Group RAW and companion JPEG files into a single image.       |
-| `--no-stack-raw-jpeg` | None                                                        | Display RAW and companion JPEG files as separate images.      |
-| `--thumb-cache`       | `all`, `missing`, `read_only`, `off`                        | Sets the XDG shared thumbnail cache policy.                   |
-| `--thumb-size`        | `normal`, `large`, `x-large`, `xx-large`                    | Overrides the XDG thumbnail write tier (auto-DPI by default). |
-| `--no-thumb-cache`    | None                                                        | Disables the Freedesktop XDG shared thumbnail cache.          |
-| `--server`            | None                                                        | Runs as a resident background server (`q` hides window).      |
-| `--ipc`               | None                                                        | Enables the IPC UNIX Domain Socket server.                    |
-| `-S`, `--socket`      | `<PATH>`                                                    | Enables the IPC server bound to an explicit socket path.      |
+## Running the viewer
+
+### Desktop viewer (`peng`) CLI flags
+
+| Flag                  | Argument                                                    | Description                                                      |
+| :-------------------- | :---------------------------------------------------------- | :--------------------------------------------------------------- |
+| `-h`, `--help`        | None                                                        | Displays the help message and available options.                 |
+| `-W`, `--windowless`  | None                                                        | Runs in borderless/windowless mode (no titlebar chrome).         |
+| `--scale`             | `none`, `shrink`, `full`, `crop`, `fit_width`, `fit_height` | Sets default image scaling / zoom preset.                        |
+| `--blur`              | None                                                        | Enables background glassmorphism blur effect (default).          |
+| `--no-blur`           | None                                                        | Disables background glassmorphism blur effect.                   |
+| `--title`             | None                                                        | Shows floating title bar overlay on startup.                     |
+| `--headless`          | None                                                        | Runs without opening an OS display window.                       |
+| `--profile-startup`   | None                                                        | Logs cold-start milestone timings in milliseconds.               |
+| `--stack-raw-jpeg`    | None                                                        | Group RAW and companion JPEG files into a single image.          |
+| `--no-stack-raw-jpeg` | None                                                        | Display RAW and companion JPEG files as separate images.         |
+| `--thumb-cache`       | `all`, `missing`, `read_only`, `off`                        | Sets the XDG shared thumbnail cache policy.                      |
+| `--thumb-size`        | `normal`, `large`, `x-large`, `xx-large`                    | Overrides the XDG thumbnail write tier (auto-DPI by default).    |
+| `--no-thumb-cache`    | None                                                        | Disables the Freedesktop XDG shared thumbnail cache.             |
+| `--server`            | None                                                        | Runs as a resident background server (`q` hides window).         |
+| `--idle-timeout`      | `<DUR>`                                                     | Auto-shuts down an idle `--server` (e.g., `5m`, `300`; `0`=off). |
+| `--ipc`               | None                                                        | Enables the IPC UNIX Domain Socket server.                       |
+| `-S`, `--socket`      | `<PATH>`                                                    | Enables the IPC server bound to an explicit socket path.         |
 
 Aliases:
 
-- `--windowless` can also be specified as `--borderless` or `--undecorated`.
-- `--scale` supports preset aliases: `fit` (alias for `full`), `fill` (alias
-  for `crop`), `1:1` or `actual` (alias for `none`).
-- `--server` can also be specified as `--daemon`; `--socket` as `--ipc-socket`.
+- `--windowless` also accepts `--borderless` or `--undecorated`.
+- `--scale` accepts `fit` (`full`), `fill` (`crop`), `1:1` or `actual`
+  (`none`), `width` (`fit_width`), and `height` (`fit_height`).
+- `--blur` accepts `--enable-blur`, `--no-blur` accepts `--disable-blur`, and
+  `--title` accepts `--title-overlay`.
+- `--server` accepts `--daemon`, `--ipc` accepts `--enable-ipc`, and `--socket`
+  accepts `--ipc-socket`.
 
-### Terminal Image Viewer (`peng-tui`)
+### Terminal viewer (`peng-tui`)
 
-`peng-tui` brings Peng's headless GPU shader pipeline, RAW+JPEG stacking, CBZ
-archives, command/file palettes, and photo triage workflow directly to the
-terminal.
+`peng-tui` runs Peng's GPU shader pipeline, RAW+JPEG stacking, CBZ reader,
+palettes, and photo triage inside your terminal.
 
 ```bash
-# View and triage a directory of images (auto-detects terminal graphics protocol)
+# View and triage a directory (auto-detects terminal graphics protocol)
 ./zig-out/bin/peng-tui path/to/photos/
 
-# Force a specific protocol and move the infobar to the top
+# Force a specific protocol and place the infobar at the top
 ./zig-out/bin/peng-tui --protocol sixel --infobar top path/to/photos/
 
 # Export picked photos via stdout TSV on exit
 ./zig-out/bin/peng-tui path/to/photos/ | awk -F'\t' '$1 == "PICK" { print $2 }'
 ```
 
-#### Supported Graphics Protocols
+#### Supported graphics protocols
 
-- **Kitty (`kitty`)**: Native Kitty/Ghostty graphics via shared memory (`t=s`),
-  temp files (`t=t`), direct base64 (`t=d`), or `tmux` DCS passthrough (`U=1`
-  Unicode placeholders when supported).
-- **iTerm2 (`iterm2`)**: OSC 1337 inline images (WezTerm, iTerm2) encoded via
-  `libturbojpeg` with PNG fallback.
-- **Sixel (`sixel`)**: 256-color median-cut palette with Bayer dithering for
-  Sixel-capable terminals.
-- **Halfblocks (`halfblocks`)**: Universal 24-bit truecolor Unicode `▀`/`▄`
-  fallback for any terminal.
+| Protocol     | Terminals and behavior                                                                                                              |
+| :----------- | :---------------------------------------------------------------------------------------------------------------------------------- |
+| `kitty`      | Native Kitty and Ghostty graphics via shared memory (`t=s`), temp files (`t=t`), base64 (`t=d`), or `tmux` DCS passthrough (`U=1`). |
+| `iterm2`     | OSC 1337 inline images (WezTerm, iTerm2) encoded as JPEG with PNG fallback.                                                         |
+| `sixel`      | 256-color dithered Sixel output for Sixel-capable terminals.                                                                        |
+| `halfblocks` | 24-bit truecolor Unicode `▀`/`▄` fallback for any terminal.                                                                         |
 
-#### `peng-tui` CLI Flags
+#### `peng-tui` CLI flags
 
-| Flag                  | Argument                                                                    | Description                                                       |
-| :-------------------- | :-------------------------------------------------------------------------- | :---------------------------------------------------------------- |
-| `--protocol`          | `auto`, `kitty`, `sixel`, `iterm2`, `halfblocks`                            | Terminal graphics protocol (default: `auto`).                     |
-| `--infobar`           | `bottom`, `top`, `none`                                                     | Infobar placement (default: `bottom`).                            |
-| `-s`, `--scale`       | `fit`, `fill`, `shrink`, `1:1`, `width`, `height`                           | Default image scale mode (default: `fit`).                        |
-| `--filter`            | `nearest`, `linear`, `pixel_art`, `mitchell`, `lanczos3`, `fsr`, `tiny_cnn` | GPU resampling filter (default: `linear`).                        |
-| `--slideshow`         | `<SECONDS>`                                                                 | Start slideshow with the given interval in seconds.               |
-| `--stack-raw-jpeg`    | None                                                                        | Group RAW and companion JPEG files into a single entry (default). |
-| `--no-stack-raw-jpeg` | None                                                                        | Display RAW and companion JPEG files separately.                  |
-| `--thumb-cache`       | `all`, `missing`, `read_only`, `off`                                        | XDG shared thumbnail cache policy (default: `all`).               |
-| `--no-thumb-cache`    | None                                                                        | Disable the Freedesktop XDG shared thumbnail cache.               |
-| `--log-file`          | `<PATH>`                                                                    | Write debug logs to a file instead of muting stderr.              |
-| `-h`, `--help`        | None                                                                        | Show help message.                                                |
+| Flag                  | Argument                                                                                                  | Description                                                       |
+| :-------------------- | :-------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------- |
+| `--protocol`          | `auto`, `kitty`, `kitty-shm`, `kitty-temp`, `kitty-direct`, `kitty-rgba`, `sixel`, `iterm2`, `halfblocks` | Terminal graphics protocol (default: `auto`).                     |
+| `--compress`          | `auto`, `always`, `never`                                                                                 | Payload compression override (default: `auto`).                   |
+| `--infobar`           | `bottom`, `top`, `none`                                                                                   | Infobar placement (default: `bottom`).                            |
+| `-s`, `--scale`       | `fit`, `fill`, `shrink`, `1:1`, `width`, `height`                                                         | Default image scale mode (default: `fit`).                        |
+| `--filter`            | `nearest`, `linear`, `pixel_art`, `mitchell`, `lanczos3`, `fsr`, `tiny_cnn`                               | GPU resampling filter (default: `linear`).                        |
+| `--slideshow`         | `<SECONDS>`                                                                                               | Start slideshow with the given interval in seconds.               |
+| `--stack-raw-jpeg`    | None                                                                                                      | Group RAW and companion JPEG files into a single entry (default). |
+| `--no-stack-raw-jpeg` | None                                                                                                      | Display RAW and companion JPEG files separately.                  |
+| `--thumb-cache`       | `all`, `missing`, `read_only`, `off`                                                                      | XDG shared thumbnail cache policy (default: `all`).               |
+| `--no-thumb-cache`    | None                                                                                                      | Disable the Freedesktop XDG shared thumbnail cache.               |
+| `--log-file`          | `<PATH>`                                                                                                  | Write debug logs to a file instead of muting stderr.              |
+| `-h`, `--help`        | None                                                                                                      | Show help message.                                                |
 
-`peng-tui` shares Peng's standard keyboard shortcuts for navigation, zoom, pan,
-rotation, triage (`z`/`x`/`u`/`v`), palettes (`:` / `Ctrl+P` / `Ctrl+O`), and
-image info/stats overlays (`d` / `Shift+D`), with a few TUI-specific bindings:
+`peng-tui` shares `peng`'s keyboard shortcuts for navigation, zoom, pan,
+rotation, triage, palettes, and overlays. It adds these terminal-specific
+bindings:
 
-- `f`: Open File Search palette (replaces GUI fullscreen).
+- `f`: Open the File Search palette (replaces GUI fullscreen).
 - `V` (`Shift+v`): Cycle infobar placement (`bottom` → `top` → `none`).
 - `Ctrl+C`: Exit cleanly.
-- **Simultaneous Diagonal Panning**: On terminals supporting the Kitty keyboard
-  protocol (`report_events`, e.g. Kitty/Ghostty), holding two directional keys
-  (`h`/`j`/`k`/`l` or arrow keys) pans diagonally when zoomed in.
+- Hold two direction keys (`h`/`j`/`k`/`l` or arrows) while zoomed in to pan
+  diagonally. This requires Kitty keyboard events (`report_events`, supported in
+  Kitty and Ghostty).
 
-### Standalone CLI Utilities (`peng-preview` & `peng-precache`)
+### Standalone CLI utilities (`peng-preview` and `peng-precache`)
 
 ```bash
 # Render a standalone Kitty terminal preview (no server or GUI window needed)
@@ -239,22 +178,100 @@ fd . -e jpg -e raf | fzf --preview './zig-out/bin/peng-preview -c 800 600 {}'
 
 ______________________________________________________________________
 
-## Remote IPC Control (`peng-msg`) & Resident Server Mode
+## Keyboard shortcuts
 
-When `peng` is launched with `--server`, `--ipc` (default `/tmp/peng-$PID.sock`), or `--socket <path>`, it starts a UDS server and prints the socket path to `stdout`.
+| Shortcut                                | Action                                                              |
+| :-------------------------------------- | :------------------------------------------------------------------ |
+| `n` / `]` / `Space` / `Right`           | Next Image                                                          |
+| `p` / `[` / `Backspace` / `Left`        | Previous Image                                                      |
+| `Home` / `End`                          | Jump to First / Last Image                                          |
+| `Shift+G`                               | Go to Image Dialog (Numeric Jump)                                   |
+| `i` / `=` / Keypad `+`                  | Zoom In                                                             |
+| `o` / `-`                               | Zoom Out                                                            |
+| `Shift+I` / `Shift+O`                   | Zoom Step In / Out (predefined levels: fit, fill, 100%, 200%, 400%) |
+| `a`                                     | Actual Size (1:1 / 100% Universal Pixel Zoom)                       |
+| `r` / `0`                               | Reset Zoom & Pan                                                    |
+| `h` / `j` / `k` / `l`                   | Pan Left / Down / Up / Right (when zoomed)                          |
+| `>`                                     | Rotate Clockwise (90°)                                              |
+| `<`                                     | Rotate Counter-Clockwise (90°)                                      |
+| `e`                                     | Toggle Edit Side Panel (Image Adjustments)                          |
+| `Alt+J`                                 | Toggle RAW+JPEG Stacking (Group / Separate Files)                   |
+| `j`                                     | Toggle RAW / Companion JPEG Stream (when pair is active)            |
+| `s`                                     | Cycle Scale Mode (Shrink, Full, Crop, Actual, Fit W/H)              |
+| `S` (Shift+s)                           | Cycle Resampling Filter Forward (Nearest, Linear, Mitchell, etc)    |
+| `Alt+Shift+S`                           | Cycle Resampling Filter Backward                                    |
+| `b` / `B` (Shift+b)                     | Increase / Decrease Brightness                                      |
+| `c` / `C` (Shift+c)                     | Increase / Decrease Contrast                                        |
+| `\`                                     | Toggle Before / After (Original vs Adjusted)                        |
+| `Shift+R`                               | Reset All Image Adjustments                                         |
+| `d`                                     | Toggle Image Info Overlay                                           |
+| `Shift+D`                               | Toggle Stats for Nerds / Performance Overlay                        |
+| `Shift+A`                               | Toggle Font Atlas Debug Overlay                                     |
+| `Ctrl+T`                                | Toggle Embedded Thumbnail Debug Overlay                             |
+| `t`                                     | Toggle Title Bar Overlay                                            |
+| `m`                                     | Toggle Manga Mode (Right-to-Left)                                   |
+| `f` / `F11`                             | Toggle Borderless Fullscreen                                        |
+| `F5` / `Ctrl+R`                         | Refresh / Rescan Directory                                          |
+| `z`                                     | Flag Current Image as Pick                                          |
+| `x`                                     | Flag Current Image as Reject                                        |
+| `u`                                     | Unflag Classification on Current Image                              |
+| `v`                                     | Cycle View Mode (Default, Picks, Rejects, Unflagged, All)           |
+| `:` / `?` / `/` / `F1` / `Ctrl+Shift+P` | Open Command Palette (Actions)                                      |
+| `Ctrl+P`                                | Open File Search Palette                                            |
+| `Ctrl+O`                                | Open Directory Navigator Palette                                    |
+| `q` / `Esc`                             | Close Palette / Dismiss Dialogs / Hide Window (`--server`) / Exit   |
+| `Ctrl+Q`                                | Quit Server / Exit Application Unconditionally                      |
 
-In `--server` mode (or when auto-spawned via `peng-msg --spawn`), `peng` keeps its GPU device and compiled shaders warm in the background. When no `--socket <path>` is specified, both `peng --server` and `peng-msg` resolve the default socket path from `$XDG_RUNTIME_DIR/peng.sock`, falling back to `/tmp/peng-$UID.sock` (or `$TMPDIR/peng.sock` on macOS and `%TEMP%\peng.sock` on Windows). Pressing `q`, `Esc`, clicking the window close button, or sending `peng-msg close` hides the window and unloads the active image cache and directory playlist (preserving only the warm GPU device, shaders, and picks/rejects selections). While hidden, view/navigation IPC commands return `{"ok":false,"error":"WindowHidden"}`, while `open`, `preview`, `selections`, `clear_selections`, `close`, and `quit` remain available. Sending bare `peng-msg --spawn open` shows the window with the File Picker palette open when no media is loaded. Pressing `Ctrl+Q`, selecting **Quit Server** in the Command Palette, or sending `peng-msg quit` terminates the server process.
+### Command palette and line editor navigation
 
-You can send commands to a running instance using the `peng-msg` utility.
-Every `peng-msg` invocation writes a single-line JSON response to `stdout`
+When a search or input palette is open:
+
+- `Down` / `Ctrl+N` / `Ctrl+J`: Select next candidate
+- `Up` / `Ctrl+P`: Select previous candidate
+- `PageDown` / `Ctrl+V`: Page list down
+- `PageUp` / `Alt+V`: Page list up
+- `Tab` / `Right`: In Directory Navigator, enter selected folder
+- `Shift+Tab` / `Left` / `Backspace`: In Directory Navigator, step out to parent
+  folder
+- `Ctrl+W` / `Alt+Backspace`: Delete word backward
+- `Ctrl+U`: Clear entire search query
+- `Enter`: Confirm selection
+- `Esc` / `Ctrl+G`: Dismiss palette
+
+______________________________________________________________________
+
+## Remote IPC control (`peng-msg`) and resident server mode
+
+Start `peng` with `--server`, `--ipc` (default `/tmp/peng-$PID.sock`), or
+`--socket <path>` to enable the UNIX Domain Socket (UDS) server. Peng prints the
+active socket path to `stdout`.
+
+In `--server` mode (or when auto-spawned with `peng-msg --spawn`), `peng` keeps
+its GPU device and compiled shaders warm in the background. Without `--socket`,
+both `peng --server` and `peng-msg` use `$XDG_RUNTIME_DIR/peng.sock` first. If
+unset, they use `/tmp/peng-$UID.sock` when `$UID` is set, then fall back to
+`$TMPDIR/peng.sock` on macOS or `%TEMP%\peng.sock` (`%TMP%\peng.sock`) on
+Windows.
+
+Pressing `q` or `Esc`, closing the window, or sending `peng-msg close` hides the
+window and unloads the active cache and playlist. Only the GPU device, compiled
+shaders, and triage selections stay resident. While hidden, view and navigation
+commands return `{"ok":false,"error":"WindowHidden"}`, while `open`, `preview`,
+`selections`, `clear_selections`, `close`, and `quit` remain available.
+
+Sending bare `peng-msg --spawn open` shows the window and opens the Directory
+Navigator palette when no media is loaded. To stop the server, press `Ctrl+Q`,
+pick **Quit Server** in the Command Palette, or run `peng-msg quit`.
+
+Each `peng-msg` command writes a single-line JSON reply to `stdout`
 (`{"ok":true}` on success, or `{"ok":false,"error":"<reason>"}` with exit code
-`1` on failure, except `preview` / `clear-and-preview`, which emit a Kitty
-Graphics Protocol `t=t` escape sequence on success), making it easy to inspect
-or pipe into `jq`:
+`1`). On success, `preview` and `clear-and-preview` instead write terminal
+graphics escape sequences (Kitty, Sixel, iTerm2, or halfblocks), or JSON when
+writing to `-o`/`--output`.
 
 ```bash
 # General Usage:
-./zig-out/bin/peng-msg [-s|--spawn] [-S|--socket <path>] [socket_path] <command_words...>
+./zig-out/bin/peng-msg [-s|--spawn|--autospawn] [--idle-timeout <DUR>] [-S|--socket <path>] [socket_path] <command_words...>
 
 # Resident Server Workflow (auto-spawns peng --server on default socket if not running):
 ./zig-out/bin/peng-msg --spawn open
@@ -271,7 +288,7 @@ or pipe into `jq`:
 # Pan coordinates (x, y)
 ./zig-out/bin/peng-msg /tmp/peng-1234.sock pan 100 -50
 
-# Set Scale Mode / Preset (none, shrink, full, crop, fit, fill, 1:1, actual)
+# Set Scale Mode / Preset (none, shrink, full, crop, fit_width, fit_height, fit, fill, 1:1, actual, width, height)
 ./zig-out/bin/peng-msg /tmp/peng-1234.sock scale fit
 ./zig-out/bin/peng-msg /tmp/peng-1234.sock scale fill
 ./zig-out/bin/peng-msg /tmp/peng-1234.sock scale 1:1
@@ -327,8 +344,7 @@ or pipe into `jq`:
 ./zig-out/bin/peng-msg /tmp/peng-1234.sock edit on
 ./zig-out/bin/peng-msg /tmp/peng-1234.sock edit reset
 
-
-# Apply Resampling Filter (mitchell, lanczos3, fsr, tiny_cnn, linear, pixel_art)
+# Apply Resampling Filter (nearest, linear, pixel_art, mitchell, lanczos3, fsr, tiny_cnn)
 ./zig-out/bin/peng-msg /tmp/peng-1234.sock filter mitchell
 ./zig-out/bin/peng-msg /tmp/peng-1234.sock filter lanczos3
 ./zig-out/bin/peng-msg /tmp/peng-1234.sock filter fsr
@@ -354,7 +370,7 @@ or pipe into `jq`:
 ./zig-out/bin/peng-msg /tmp/peng-1234.sock view rejects
 ./zig-out/bin/peng-msg /tmp/peng-1234.sock view default
 
-# Toggle UI Palettes (action, files, none)
+# Toggle UI Palettes (action/actions, files, slideshow, none; optional [query])
 ./zig-out/bin/peng-msg /tmp/peng-1234.sock palette action
 ./zig-out/bin/peng-msg /tmp/peng-1234.sock palette none
 
@@ -386,11 +402,11 @@ fd . testfiles/images -e jpg | \
 
 ______________________________________________________________________
 
-## Architecture
+## Architecture and implementation details
 
-Peng is structured around a reactive, unidirectional **game-engine frame
-pipeline** (`src/viewer.zig`, `src/app/systems/root.zig`) backed by an acyclic
-21-package Zig module graph (`build.zig`):
+Peng runs a unidirectional game-engine frame pipeline (`src/viewer.zig`,
+`src/app/systems/root.zig`) over an acyclic 21-package Zig module graph
+(`build.zig`) and a custom immediate-mode UI engine.
 
 ```text
 Phase 1: Ingest          Phase 2a: Reduce Intents      Phase 2b: Sync Hardware & Workers    Phase 3: Render Snapshot
@@ -402,48 +418,88 @@ Phase 1: Ingest          Phase 2a: Reduce Intents      Phase 2b: Sync Hardware &
 └─────────────────────┘  └──────────────────────────┘  └─────────────────────────────────┘  └──────────────────────────┘
 ```
 
-### Key Design Choices
+### Engine design choices
 
-- **Lock-Free Main-Thread State (`ViewerState`)**: `ViewerState` lives 100% on
-  the main thread with zero GPU handles, worker mutexes, or stored allocators.
-  Background `std.Io` workers communicate strictly via an $O(1)$-swapped MPSC
-  event queue and cancel cooperatively via 3-tier generation and per-slot atomic
-  `job_epochs`.
-- **Decoupled Simulation & Presentation (`app` $\\leftrightarrow$ `ui`)**: `app`
-  and `ui` are independent sibling modules (`app` never imports `ui`; `ui` has
-  zero SDL or `core` linkage), bridged in `src/viewer.zig` via an immutable
-  `UiViewModel` snapshot (`*const AppState`) and explicit `*InteractionState`
-  immediate-mode hit rects.
-- **Zero-Lag Pre-Render GPU Promotion**: GPU texture uploads
-  (`sysProcessAssetUploads`) and worker dispatch (`sysUpdateCache`) run at the
-  end of Phase 2—right *before* `renderFrame` rather than after—so CPU-staged
-  thumbnails and full surfaces promote to GPU textures and render on the **same
-  frame** with zero extra frame latency.
-- **Control-Plane vs. Data-Plane Separation**: Control inputs (keyboard, mouse,
-  palette, and UDS `ipc_command`s) reduce through pure value-typed `AppIntent`s,
-  while data-plane worker completions (`sdl.Surface` pixels and directory scans)
-  stage directly onto CPU cache unions (`ThumbnailState.staged_cpu`,
-  `ResidentAsset.loaded_cpu` / `.promoting_gpu`) with zero render-thread disk
-  I/O.
-- **Cold-Start I/O Overlap & Adaptive 0% CPU Sleep**: Startup `openPath`
-  launches initial file/directory workers *before* window and Vulkan pipeline
-  creation to hide cold-start latency, while `computeFrameWaitStrategy` ticks at
-  display refresh rate during active animations/glides and drops to blocking
-  `waitEvent` (`0%` CPU) once settled (including after the 30s `96 MiB` staging
-  buffer idle decay).
+#### Lock-free main-thread state (`ViewerState`)
+
+`ViewerState` lives on the main thread with no GPU handles, worker mutexes, or
+stored allocators. Background `std.Io` workers push results through an
+O(1)-swapped MPSC queue and cancel work using 3-tier generation counters and
+per-slot atomic `job_epochs`.
+
+#### Decoupled simulation and UI (`app` and `ui`)
+
+`app` and `ui` are sibling modules. `app` never imports `ui`, and `ui` links
+against neither SDL nor `core`. `src/viewer.zig` bridges them with an immutable
+`UiViewModel` snapshot (`*const AppState`) and explicit `*InteractionState` hit
+rects.
+
+#### Same-frame GPU uploads
+
+`sysProcessAssetUploads` and `sysUpdateCache` run at the end of Phase 2, right
+before `renderFrame`. CPU-staged thumbnails and full surfaces upload to VRAM and
+draw on the same frame without an extra frame of latency.
+
+#### Control-plane and data-plane separation
+
+Control inputs (keyboard, mouse, palette, and UDS IPC commands) reduce through
+pure value-typed `AppIntent` values. Worker completions (`sdl.Surface` pixels
+and directory scans) stage directly onto CPU cache unions
+(`ThumbnailState.staged_cpu`, `ResidentAsset.loaded_cpu`, and `.promoting_gpu`)
+with zero render-thread disk I/O.
+
+#### Cold-start overlap and idle sleep
+
+Startup `openPath` starts file and directory workers before window and Vulkan
+pipeline creation to hide cold-start latency. Once settled,
+`computeFrameWaitStrategy` drops from display refresh rate to blocking
+`waitEvent` (0% CPU). Staging buffers up to `96 MiB` stay warm across frames,
+while oversized buffers above `96 MiB` decay after 30 seconds idle.
+
+### Media pipelines and acceleration
+
+#### Camera RAW streaming and RAW+JPEG stacking
+
+Camera RAW files load without full-file allocations in RAM. Background workers
+read initial 256 KB headers for sub-0.1 ms metadata probing and use
+range-limited positional reads for embedded preview JPEGs.
+
+Sibling RAW and JPEG files with matching stems (such as `DSC00941.ARW` and
+`DSC00941.JPG`) collapse into one photo entry. A 4-tier pipeline shows the RAW
+header thumbnail during fast scrubbing and switches to the embedded preview once
+settled. It promotes lazily to the companion JPEG on `j`, or when zoom exceeds
+preview resolution (1.05x zoomed, 1.15x fit).
+
+#### Comic archives, triage, and adjustments
+
+- `.cbz` archives parse the ZIP Central Directory upfront for O(1) page seeking
+  without scanning earlier entries.
+- Triage filtering and visible counts run on 256-bit SIMD vectors
+  (`@Vector(32, u8)`) with hardware `POPCNT`, filtering 10,000+ photos in under
+  a microsecond.
+- On exit, triage flags print to `stdout` as tab-separated rows
+  (`PICK\t/path/to/image.jpg` or `REJECT\t/path/to/image.jpg`) for `awk`,
+  `xargs`, `cp`, and `mv`.
+- The docked edit panel drives a 13-parameter GPU color pipeline in three
+  groups. Light & Tone covers Exposure, Contrast, Contrast Blend, Highlights,
+  Shadows, Whites, and Blacks. Color & Balance covers Temperature, Tint,
+  Vibrance, and Saturation; Presence & Detail covers Clarity and Texture.
+- `peng-tui` pairs headless SDL3 GPU rendering with `libvaxis`, using
+  `libturbojpeg` (with PNG fallback) for iTerm2 and a 256-color median-cut
+  palette with Bayer dithering for Sixel.
 
 ______________________________________________________________________
 
-## Performance Telemetry ("Stats for Nerds")
+## Performance telemetry ("Stats for Nerds")
 
-Press `Shift+D` (or select **Toggle Stats for Nerds** in the Command
-Palette) to open the draggable performance overlay. Snapshots are gathered lazily
-in `buildUiViewModel` only while the panel is visible, adding zero overhead
-during normal viewing.
+Press `Shift+D` (or pick `Toggle Stats for Nerds (Performance Overlay)` in the
+Command Palette) to open the draggable performance overlay. Snapshots are
+collected in `buildUiViewModel` only while the panel is visible, adding zero
+overhead during normal viewing.
 
-### Cache & Worker Residency
+### Cache and worker residency
 
-| Metric               | What It Represents                                                                                                          |
+| Metric               | What it represents                                                                                                          |
 | :------------------- | :-------------------------------------------------------------------------------------------------------------------------- |
 | **Source Mode**      | *(Camera RAW only)* Active RAW stream (`RAW Embedded Preview`).                                                             |
 | **RAW Sensor**       | *(Camera RAW only)* Native sensor pixel dimensions and megapixel count parsed from RAW headers.                             |
@@ -452,27 +508,27 @@ during normal viewing.
 | **Total Cache VRAM** | Aggregate GPU VRAM across all resident cached slots vs. the `1024 MB` cache budget, plus resident slot count.               |
 | **Decode Workers**   | Active background decode tasks vs. maximum worker concurrency (`active / max`).                                             |
 
-### Active Image Decode & GPU Upload
+### Active image decode and GPU upload
 
-| Metric                 | What It Represents                                                                                                                                                                              |
-| :--------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Disk Read Time**     | Background worker I/O time spent reading compressed file or Stage-2 range bytes from storage.                                                                                                   |
-| **CBZ Extract Time**   | *(`.cbz` pages only)* Worker time spent inflating the compressed page entry from the ZIP archive.                                                                                               |
-| **Compressed Size**    | *(`.cbz` pages only)* Compressed byte size of the page inside the `.cbz` archive.                                                                                                               |
-| **Decode Time**        | Worker CPU image decompression duration (`SDL_image` / format decoder).                                                                                                                         |
-| **Convert Time**       | Worker CPU pixel-format conversion duration (e.g., SIMD `RGB24`/`BGR24` $\\to$ `RGBA32` when GPU compute unpack is unavailable, or high-bit-depth conversion).                                  |
-| **GPU Upload**         | Main-thread staging transfer, optional `RGB24` compute unpack, and mipmap command recording duration for the active texture.                                                                    |
-| **GPU Upload Mode**    | `Direct VRAM` when uploaded at full resolution; `CPU Downscale Fallback` when source dimensions exceed hardware texture limits (`16384 px`).                                                    |
-| **CPU Fallback Time**  | *(Fallback mode only)* CPU box/bilinear pre-downscale duration prior to GPU upload.                                                                                                             |
-| **Thumb Load Time**    | Progressive thumbnail load + GPU upload duration, tagged by source (`Header` = initial 256 KB EXIF read, `Positional` = range read beyond 256 KB, `XDG Cache` = `$XDG_CACHE_HOME/thumbnails/`). |
-| **Thumb Hit Ratio**    | Session thumbnail lookup counts across tiers (`Hdr` / `Pos` / `Cache` / `Miss`).                                                                                                                |
-| **Thumb Cache Writes** | Completed (and currently `Queued`) background PNG writes to the Freedesktop shared thumbnail cache.                                                                                             |
-| **Mipmap Status**      | Whether trilinear mipmaps are enabled for the active texture and the allocated mip level count.                                                                                                 |
-| **Mipmap Gen**         | GPU mipmap-generation pass recording time during texture upload.                                                                                                                                |
+| Metric                 | What it represents                                                                                                                                                                                                                   |
+| :--------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Disk Read Time**     | Background worker I/O time spent reading compressed file or positional range bytes from storage.                                                                                                                                     |
+| **CBZ Extract Time**   | *(`.cbz` pages only)* Worker time spent inflating the compressed page entry from the ZIP archive.                                                                                                                                    |
+| **Compressed Size**    | *(`.cbz` pages only)* Compressed byte size of the page inside the `.cbz` archive.                                                                                                                                                    |
+| **Decode Time**        | Worker CPU image decompression duration (`SDL_image` / format decoder).                                                                                                                                                              |
+| **Convert Time**       | Worker CPU pixel-format conversion duration (e.g., SIMD `RGB24`/`BGR24` to `RGBA32` when GPU compute unpack is unavailable, or high-bit-depth conversion).                                                                           |
+| **GPU Upload**         | Main-thread staging transfer, optional `RGB24` compute unpack, and mipmap command recording duration for the active texture.                                                                                                         |
+| **GPU Upload Mode**    | `Direct VRAM` when uploaded at full resolution; `CPU Downscale Fallback` when GPU texture allocation fails for the decoded surface size (scaling down in `8192` / `4096` / `2048 px` steps; decoded CPU surfaces cap at `16384 px`). |
+| **CPU Fallback Time**  | *(Fallback mode only)* CPU box/bilinear pre-downscale duration prior to GPU upload.                                                                                                                                                  |
+| **Thumb Load Time**    | Progressive thumbnail load + GPU upload duration, tagged by source (`Header` = initial 256 KB EXIF read, `Positional` = range read beyond 256 KB, `XDG Cache` = `$XDG_CACHE_HOME/thumbnails/`).                                      |
+| **Thumb Hit Ratio**    | Session thumbnail lookup counts across tiers (`Hdr` / `Pos` / `Cache` / `Miss`).                                                                                                                                                     |
+| **Thumb Cache Writes** | Completed (and currently `Queued`) background PNG writes to the Freedesktop shared thumbnail cache.                                                                                                                                  |
+| **Mipmap Status**      | Whether trilinear mipmaps are enabled for the active texture and the allocated mip level count.                                                                                                                                      |
+| **Mipmap Gen**         | GPU mipmap-generation pass recording time during texture upload.                                                                                                                                                                     |
 
-### Frame Pacing, Phase CPU & UI Geometry (Rolling 60-Frame Window)
+### Frame pacing, phase CPU, and UI geometry (rolling 60-frame window)
 
-| Metric              | What It Represents                                                                                                                                                                                                                               |
+| Metric              | What it represents                                                                                                                                                                                                                               |
 | :------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Frame Rate**      | GPU swapchain presentation rate measured directly at `cmd_buf.submit()`, latched every `500 ms` (`100 ms` initial bootstrap, skipping cold-wake scanout) and settling to `Idle` / `Idle (last X FPS)` after `1.0 s` without contiguous presents. |
 | **Frame CPU**       | Total **active** main-thread CPU time per rendered frame (`mean ± stdev` and 60-frame `max` spike), summing Phases `1` through `3b` while **excluding** idle OS event-wait sleep and VSync swapchain wait.                                       |
@@ -485,13 +541,16 @@ during normal viewing.
 | **UI Batches**      | Number of GPU draw batches emitted in the most recent frame.                                                                                                                                                                                     |
 | **UI Vertices**     | Total UI quad vertices uploaded in the most recent frame.                                                                                                                                                                                        |
 
-*(Tip: **Toggle Font Atlas Debug** in the Command Palette opens a companion HUD showing the `1024x1024` glyph shelf cursor, active font-size pages, and cached ASCII/Unicode glyph counts.)*
+Tip: Press `Shift+A` (or run `Toggle Font Atlas Debug Overlay` in the Command
+Palette) to inspect the `1024x1024` glyph shelf cursor, active font-size pages,
+and cached glyph counts.
 
 ______________________________________________________________________
 
-## Running the Automated Test Suite
+## Running the automated test suite
 
-We have a native visual regression testing suite that runs the app in headless mode, drives it over UDS IPC, and compares screenshot outputs against golden baselines using SDL3 surface diffs.
+Peng includes a visual regression suite that runs the viewer in headless mode,
+drives it over UDS IPC, and diffs screenshots against golden baselines.
 
 ```bash
 # Run all unit tests and visual integration tests
@@ -508,10 +567,11 @@ zig build fuzz --fuzz=10K
 zig build test-integration -- --update-baselines
 ```
 
-Mismatched pixels are highlighted in red and saved as a diff image under `testfiles/current-run/diff_*.png`.
+Mismatched pixels appear in red inside `testfiles/current-run/diff_*.png`.
 
 ______________________________________________________________________
 
 ## License
 
-This project is licensed under the [GNU General Public License v3.0](LICENSE) (GPLv3).
+This project is licensed under the [GNU General Public License v3.0](LICENSE)
+(GPLv3).
