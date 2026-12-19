@@ -2,8 +2,6 @@
     // Temporarily disabled rules with existing violations; remove each entry
     // as its dedicated cleanup CL lands.
     .rules = .{
-        // Deprecated standard library calls.
-        .Z011 = .{ .enabled = false },
         // Avoid `try` directly in `return`.
         .Z017 = .{ .enabled = false },
         // Inline `@This()` instead of `const Self = @This()` or named type.

@@ -17,6 +17,21 @@ pub const atlas_size: u32 = 1024;
 /// Width and height in pixels of the reserved solid-white block at `(0, 0)`.
 pub const white_block_size: u32 = 4;
 
+// Repeated in ui/renderer.zig and tui/infobar.zig because ui, gpu, and tui
+// only share `geom`; consider extracting to a non-geom helper module later.
+fn decodeUtf8Seq(bytes: []const u8) !u21 {
+    if (bytes.len == 0) return error.InvalidUtf8;
+    const expected = try std.unicode.utf8ByteSequenceLength(bytes[0]);
+    if (bytes.len != expected) return error.InvalidUtf8;
+    return switch (expected) {
+        1 => bytes[0],
+        2 => std.unicode.utf8Decode2(bytes[0..2].*),
+        3 => std.unicode.utf8Decode3(bytes[0..3].*),
+        4 => std.unicode.utf8Decode4(bytes[0..4].*),
+        else => error.InvalidUtf8,
+    };
+}
+
 /// Maximum number of distinct `(font_id, font_size)` fast-lookup pages.
 pub const max_font_size_pages: usize = 12;
 
@@ -496,9 +511,7 @@ pub const FontMeasurer = struct {
                     first_byte,
                 ) catch 1;
                 const cp: u32 = if (byte_idx + cp_len <= text.len)
-                    std.unicode.utf8Decode(
-                        text[byte_idx .. byte_idx + cp_len],
-                    ) catch 0xFFFD
+                    decodeUtf8Seq(text[byte_idx..][0..cp_len]) catch 0xFFFD
                 else
                     0xFFFD;
                 byte_idx += @min(cp_len, text.len - byte_idx);
@@ -581,7 +594,7 @@ pub const FontMeasurer = struct {
             return 0.0;
         }
         const cp: u32 = if (utf8_bytes.len >= 2)
-            std.unicode.utf8Decode(utf8_bytes) catch 0xFFFD
+            decodeUtf8Seq(utf8_bytes) catch 0xFFFD
         else
             0xFFFD;
         if (self.cache) |c| {

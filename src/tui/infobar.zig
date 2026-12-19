@@ -61,6 +61,21 @@ fn viewModeBadge(mode: ViewMode) ?[]const u8 {
     };
 }
 
+// Repeated in ui/renderer.zig and gpu/text_cache.zig because ui, gpu, and tui
+// only share `geom`; consider extracting to a non-geom helper module later.
+fn decodeUtf8Seq(bytes: []const u8) !u21 {
+    if (bytes.len == 0) return error.InvalidUtf8;
+    const expected = try std.unicode.utf8ByteSequenceLength(bytes[0]);
+    if (bytes.len != expected) return error.InvalidUtf8;
+    return switch (expected) {
+        1 => bytes[0],
+        2 => std.unicode.utf8Decode2(bytes[0..2].*),
+        3 => std.unicode.utf8Decode3(bytes[0..3].*),
+        4 => std.unicode.utf8Decode4(bytes[0..4].*),
+        else => error.InvalidUtf8,
+    };
+}
+
 /// Returns a valid UTF-8 slice free of ASCII/C1 control characters (`< 0x20`,
 /// `0x7F..0x9F`). Borrows `raw` when already clean (using a 16-byte SIMD
 /// printable-ASCII fast-path); otherwise allocates a sanitized copy from
@@ -91,7 +106,7 @@ pub fn sanitizeUtf8(
             clean = false;
             break;
         }
-        const cp = std.unicode.utf8Decode(raw[i..][0..len]) catch {
+        const cp = decodeUtf8Seq(raw[i..][0..len]) catch {
             clean = false;
             break;
         };
@@ -116,7 +131,7 @@ pub fn sanitizeUtf8(
             i += 1;
             continue;
         }
-        const cp = std.unicode.utf8Decode(raw[i..][0..len]) catch {
+        const cp = decodeUtf8Seq(raw[i..][0..len]) catch {
             buf.append(allocator, '?') catch break;
             i += 1;
             continue;

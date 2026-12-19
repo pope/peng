@@ -27,6 +27,21 @@ const UvRect = geom.UvRect;
 const Vertex = gpu_pkg.geometry.Vertex;
 const ViewportParams = state.ViewportParams;
 
+// Repeated in gpu/text_cache.zig and tui/infobar.zig because ui, gpu, and tui
+// only share `geom`; consider extracting to a non-geom helper module later.
+fn decodeUtf8Seq(bytes: []const u8) !u21 {
+    if (bytes.len == 0) return error.InvalidUtf8;
+    const expected = try std.unicode.utf8ByteSequenceLength(bytes[0]);
+    if (bytes.len != expected) return error.InvalidUtf8;
+    return switch (expected) {
+        1 => bytes[0],
+        2 => std.unicode.utf8Decode2(bytes[0..2].*),
+        3 => std.unicode.utf8Decode3(bytes[0..3].*),
+        4 => std.unicode.utf8Decode4(bytes[0..4].*),
+        else => error.InvalidUtf8,
+    };
+}
+
 /// Semantic rendering tag for UI draw commands (blur split, shadow pass,
 /// dashed drop-zone border).
 pub const ElementTag = enum {
@@ -506,9 +521,7 @@ fn appendSingleTextRun(
                 first_byte,
             ) catch 1;
             const cp: u32 = if (byte_idx + cp_len <= text_slice.len)
-                std.unicode.utf8Decode(
-                    text_slice[byte_idx .. byte_idx + cp_len],
-                ) catch 0xFFFD
+                decodeUtf8Seq(text_slice[byte_idx..][0..cp_len]) catch 0xFFFD
             else
                 0xFFFD;
             byte_idx += @min(cp_len, text_slice.len - byte_idx);

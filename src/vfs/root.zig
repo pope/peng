@@ -152,8 +152,7 @@ fn consolidateRawJpegPairs(
                 };
                 const tail_start = secondary_idx + 1;
                 if (tail_start < group_len) {
-                    std.mem.copyForwards(
-                        MediaEntry,
+                    @memmove(
                         group[secondary_idx .. group_len - 1],
                         group[tail_start..group_len],
                     );
@@ -165,8 +164,7 @@ fn consolidateRawJpegPairs(
         }
 
         if (write_idx != read_idx) {
-            std.mem.copyForwards(
-                MediaEntry,
+            @memmove(
                 entries.items[write_idx .. write_idx + group_len],
                 entries.items[read_idx .. read_idx + group_len],
             );
