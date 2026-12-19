@@ -1030,7 +1030,7 @@ fn encodeVaxisKittyRawPayload(
     out_buf: *std.ArrayList(u8),
 ) !EncodedPayload {
     if (w_u16 == 0 or h_u16 == 0) return error.InvalidDimensions;
-    const h_usize: usize = @as(usize, h_u16);
+    const h_usize: usize = h_u16;
     switch (readback.format) {
         .rgb24 => {
             const rgb_row_bytes: usize = @as(usize, w_u16) * 3;
