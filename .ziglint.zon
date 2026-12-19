@@ -22,8 +22,6 @@
         .Z020 = .{ .enabled = false },
         // `Allocator` parameter should precede `Io`.
         .Z023 = .{ .enabled = false },
-        // Line exceeds maximum length.
-        .Z024 = .{ .enabled = false },
         // Empty `catch {}` block suppresses errors.
         .Z026 = .{ .enabled = false },
         // Redundant `@as` in expression where type is known from context.
