@@ -84,32 +84,25 @@ pub const EncodedPayload = union(enum) {
     },
 
     /// Releases heap buffers and cleans up any untransferred SHM/temp files.
-    pub fn deinit( // ziglint-ignore: Z030
+    pub fn deinit(
         self: *EncodedPayload,
         gpa: std.mem.Allocator,
         io: std.Io,
     ) void {
         switch (self.*) {
-            .vaxis_kitty_pre_encoded => |*k| {
-                k.b64.deinit(gpa);
-                k.b64 = .empty;
-            },
-            .vaxis_kitty_transfer => |*t| {
-                if (t.transfer) |tr| {
-                    tr.cleanup(io);
-                    t.transfer = null;
-                }
+            .vaxis_kitty_pre_encoded => |*k| k.b64.deinit(gpa),
+            .vaxis_kitty_transfer => |t| {
+                if (t.transfer) |tr| tr.cleanup(io);
             },
             .post_render => |*pr| {
                 switch (pr.delivery) {
                     .one_shot_pending => |tr| tr.cleanup(io),
                     .reusable, .one_shot_consumed => {},
                 }
-                pr.delivery = .reusable;
                 pr.bytes.deinit(gpa);
-                pr.bytes = .empty;
             },
         }
+        self.* = undefined;
     }
 };
 

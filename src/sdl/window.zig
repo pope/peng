@@ -356,24 +356,19 @@ pub const SoftwarePresenter = union(enum) {
 
     /// Releases all software presentation resources prior to GPU claim or
     /// window teardown.
-    // ziglint-ignore: Z030
     pub fn deinit(self: *SoftwarePresenter, window: Window) void {
         switch (self.*) {
-            .sdl_surface => |*s| {
+            .sdl_surface => {
                 if (window.hasSurface() and !window.destroySurface()) {
                     std.log.warn(
                         "SDL_DestroyWindowSurface failed: {s}",
                         .{c.SDL_GetError()},
                     );
                 }
-                s.has_presented = false;
-                s.last_key = null;
             },
-            .wayland_shm => |*w| {
-                w.shm.deinit();
-                w.last_key = null;
-            },
+            .wayland_shm => |*w| w.shm.deinit(),
         }
+        self.* = undefined;
     }
 };
 

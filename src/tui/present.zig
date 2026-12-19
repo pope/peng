@@ -91,7 +91,7 @@ pub const CachedPostRenderPayload = struct {
     delivery: PostRenderDelivery = .reusable,
 
     /// Cleans up any undelivered SHM/temp file and frees the payload buffer.
-    pub fn deinit( // ziglint-ignore: Z030
+    pub fn deinit(
         self: *CachedPostRenderPayload,
         gpa: std.mem.Allocator,
         io: std.Io,
@@ -100,8 +100,8 @@ pub const CachedPostRenderPayload = struct {
             .one_shot_pending => |tr| tr.cleanup(io),
             .reusable, .one_shot_consumed => {},
         }
-        self.delivery = .reusable;
         self.bytes.deinit(gpa);
+        self.* = undefined;
     }
 
     /// Discards the buffered payload while retaining heap capacity for reuse.

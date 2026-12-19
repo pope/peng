@@ -295,7 +295,7 @@ pub const TextCache = struct {
 
     /// Releases the unified GPU atlas texture, glyph staging buffer, and frees
     /// glyph map allocations.
-    pub fn deinit( // ziglint-ignore: Z030
+    pub fn deinit(
         self: *TextCache,
         allocator: std.mem.Allocator,
         dev_opt: ?sdl.gpu.Device,
@@ -309,18 +309,8 @@ pub const TextCache = struct {
                 .allocated => |a| dev.releaseTransferBuffer(a.handle),
             }
         }
-        for (self.pages[0..self.page_count]) |*page| {
-            page.* = .{};
-        }
-        self.atlas_texture = null;
-        self.glyph_staging = .unallocated;
-        self.glyph_staging_offset = 0;
-        self.page_count = 0;
-        self.packer.reset();
         self.glyphs.deinit(allocator);
-        self.glyphs = .empty;
-        self.atlas_revision +%= 1;
-        self.reset_epoch +%= 1;
+        self.* = undefined;
     }
 
     /// Looks up a cached glyph entry matching `key`.
