@@ -31,5 +31,6 @@ Follow [`AGENTS.md`](../../AGENTS.md) and the glob-scoped rules in
   co-located `errdefer` + `try`, exhaustive `switch`es without `else =>`,
   adjacent `///` docs on `pub` structs/functions, and `<= 80` columns (no
   stacked `} } },`).
-- **Verification**: Run the targeted `zig build test-<mod>` / `zig build test-unit`
-  and `zig fmt --check` on touched files, then return a brief summary of changes.
+- **Verification**: Run `nix fmt` after edits (to format and run `ziglint` and
+  all configured linters) plus the targeted `zig build test-<mod>` /
+  `zig build test-unit`, then return a brief summary of changes.

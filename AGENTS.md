@@ -29,7 +29,10 @@ ______________________________________________________________________
 - `zig build -Dhot_reload=true` — Verify shared-library (`libviewer`) build
   (and `zig build test-hot-reload -Dhot_reload=true`).
 - `zig build shaders` — Compile `src/gpu/shaders/*.glsl` to `.spv` and `.msl`.
-- `zig fmt --check src/ build.zig` — Verify canonical Zig formatting.
+- `nix fmt` — Run `treefmt` across the repo (`zig fmt`, `ziglint`,
+  `clang-format`, `mdformat`, `nixfmt`, `statix`, `deadnix`, `ruff`); **always
+  run after edits** to catch formatting and linting issues.
+- `zig fmt --check src/ build.zig` — Verify canonical Zig formatting (read-only).
 
 ______________________________________________________________________
 

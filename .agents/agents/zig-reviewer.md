@@ -42,7 +42,8 @@ Run the mechanical checks first:
 
 1. `python3 tools/lint_zig_hygiene.py` (column ceiling, stacked braces, acyclic
    `@import` boundaries, legacy Zig patterns on modified files).
-2. `zig fmt --check src/ build.zig`
+2. `zig fmt --check src/ build.zig` and `nix fmt -- --no-cache --formatters ziglint`
+   (read-only formatting and `ziglint` verification).
 3. `zig build test-unit` and `zig build -Dhot_reload=true` (when Zig/build files
    changed).
 
