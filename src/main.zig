@@ -9,6 +9,7 @@ const state_pkg = @import("state");
 const std = @import("std");
 const thumbcache = @import("thumbcache");
 const ui = @import("ui");
+// ziglint-ignore: Z028
 const viewer = if (!build_options.hot_reload) @import("viewer") else struct {};
 
 const ThumbTier = thumbcache.ThumbTier;

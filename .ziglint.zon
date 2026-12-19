@@ -30,8 +30,6 @@
         .Z024 = .{ .enabled = false },
         // Empty `catch {}` block suppresses errors.
         .Z026 = .{ .enabled = false },
-        // Inline `@import` instead of top-level const.
-        .Z028 = .{ .enabled = false },
         // Redundant `@as` in expression where type is known from context.
         .Z029 = .{ .enabled = false },
         // `deinit` should poison `self.* = undefined`.

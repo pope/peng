@@ -10,6 +10,7 @@ const std = @import("std");
 
 /// Whether native `libdeflate` is linked for the current build target.
 pub const available = deflate_options.has_libdeflate;
+// ziglint-ignore: Z028
 const c = if (available) @import("deflate_c") else struct {};
 
 /// Compresses `input` into a freshly allocated zlib-framed byte slice using
