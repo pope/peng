@@ -632,6 +632,7 @@ pub const TriageMap = struct {
     pub fn deinit(self: *TriageMap, allocator: std.mem.Allocator) void {
         self.path_classifications.deinit(allocator);
         self.classification_arena.deinit();
+        self.* = undefined;
     }
 
     /// Resets classification arena retaining at most 64 KiB of memory pages.

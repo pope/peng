@@ -282,6 +282,7 @@ pub const RenderPacket = struct {
         self.vertices.deinit(allocator);
         self.instances.deinit(allocator);
         self.batches.deinit(allocator);
+        self.* = undefined;
     }
 };
 

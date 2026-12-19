@@ -295,7 +295,7 @@ pub const TextCache = struct {
 
     /// Releases the unified GPU atlas texture, glyph staging buffer, and frees
     /// glyph map allocations.
-    pub fn deinit(
+    pub fn deinit( // ziglint-ignore: Z030
         self: *TextCache,
         allocator: std.mem.Allocator,
         dev_opt: ?sdl.gpu.Device,

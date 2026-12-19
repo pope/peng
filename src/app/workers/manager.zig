@@ -41,6 +41,7 @@ pub const ThumbWriteJob = struct {
     pub fn deinit(self: *ThumbWriteJob, allocator: std.mem.Allocator) void {
         self.surface.destroy();
         allocator.free(self.source_path);
+        self.* = undefined;
     }
 };
 
@@ -551,6 +552,7 @@ pub const WorkerManager = struct {
         }
         self.thumb_cache_config.deinit(allocator);
         self.event_queue.deinit(allocator, io);
+        self.* = undefined;
     }
 
     /// Cancels all background tasks in the worker group and blocks until all running worker

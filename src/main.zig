@@ -112,7 +112,7 @@ const LibViewer = struct {
         };
     }
 
-    fn deinit(self: *LibViewer, io: std.Io) void {
+    fn deinit(self: *LibViewer, io: std.Io) void { // ziglint-ignore: Z030
         if (self.loaded) |*lib| {
             lib.handle.close();
             deleteTempPath(io, lib.tempPath());
@@ -293,6 +293,7 @@ const GraphicsBackend = union(enum) {
                 ready.device.destroy();
             },
         }
+        self.* = undefined;
     }
 };
 
@@ -324,6 +325,7 @@ const AppGraphicsAndState = struct {
         self.backend.deinit(self.gpa, self.window);
         self.window.destroy();
         gpu.graphics.quitSdlCore();
+        self.* = undefined;
     }
 
     /// Completes the handoff from software-first presentation to SDL GPU

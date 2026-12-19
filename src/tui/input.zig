@@ -238,6 +238,7 @@ pub const InputAccumulator = struct {
     pub fn deinit(self: *InputAccumulator) void {
         self.keys_pressed.deinit(self.frame_allocator);
         self.text_buf.deinit(self.frame_allocator);
+        self.* = undefined;
     }
 
     /// Consumes a `vaxis.Key` press event. When `text_capture_active` is

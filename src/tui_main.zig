@@ -299,6 +299,7 @@ const TermSignalGuard = if (has_posix_signals) struct {
         self.watcher.await(io);
         self.pipe_read.close(io);
         self.pipe_write.close(io);
+        self.* = undefined;
     }
 } else struct {
     fn init(_: std.Io, _: *vaxis.Loop(TuiEvent)) !TermSignalGuard {
@@ -310,7 +311,7 @@ const TermSignalGuard = if (has_posix_signals) struct {
     fn received(_: *const TermSignalGuard) bool {
         return false;
     }
-    fn deinit(_: *TermSignalGuard, _: std.Io) void {}
+    fn deinit(_: *TermSignalGuard, _: std.Io) void {} // ziglint-ignore: Z030
 };
 
 fn parseProcessArgs(init: std.process.Init) !TuiCliArgs {
@@ -377,6 +378,7 @@ const GpuOffscreenRenderer = struct {
     fn deinit(self: *GpuOffscreenRenderer, gpa: std.mem.Allocator) void {
         self.resources.deinit(gpa);
         self.device.destroy();
+        self.* = undefined;
     }
 
     fn renderTermReadback(

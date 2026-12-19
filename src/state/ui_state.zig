@@ -26,5 +26,6 @@ pub const UiState = struct {
     /// Releases palette allocations.
     pub fn deinit(self: *UiState, allocator: std.mem.Allocator) void {
         self.palette.deinit(allocator);
+        self.* = undefined;
     }
 };

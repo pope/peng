@@ -84,7 +84,7 @@ pub const EncodedPayload = union(enum) {
     },
 
     /// Releases heap buffers and cleans up any untransferred SHM/temp files.
-    pub fn deinit(
+    pub fn deinit( // ziglint-ignore: Z030
         self: *EncodedPayload,
         gpa: std.mem.Allocator,
         io: std.Io,

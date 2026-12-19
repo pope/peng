@@ -145,6 +145,7 @@ pub const PaletteState = struct {
         self.last_child_dir.deinit(allocator);
         self.dir_items = .empty;
         self.dir_arena.deinit();
+        self.* = undefined;
     }
 
     /// Clears directory items and resets the directory arena up to
@@ -978,6 +979,7 @@ pub const FuzzyHighlighter = struct {
         if (self.searcher) |*s| {
             s.deinit();
         }
+        self.* = undefined;
     }
 
     /// Returns matching byte indices within `haystack` matching `query`.

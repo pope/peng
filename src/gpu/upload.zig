@@ -28,6 +28,7 @@ pub const UploadStagingBuffer = struct {
 
     /// Releases retained GPU transfer and compute storage buffers and resets
     /// the idle decay timer.
+    // ziglint-ignore: Z030
     pub fn deinit(self: *UploadStagingBuffer, dev: sdl.gpu.Device) void {
         switch (self.transfer) {
             .unallocated => {},

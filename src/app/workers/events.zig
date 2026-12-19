@@ -250,7 +250,7 @@ pub const BackgroundEvent = union(enum) {
 
     /// Releases heap memory or SDL surfaces owned by this background event
     /// payload.
-    pub fn deinit(
+    pub fn deinit( // ziglint-ignore: Z030
         self: *const BackgroundEvent,
         allocator: std.mem.Allocator,
     ) void {

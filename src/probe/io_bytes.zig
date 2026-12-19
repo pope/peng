@@ -70,6 +70,7 @@ pub const LocationBytes = struct {
     }
 
     /// Frees heap-allocated buffer if present.
+    // ziglint-ignore: Z030
     pub fn deinit(self: *LocationBytes, allocator: std.mem.Allocator) void {
         switch (self.storage) {
             .owned => |buf| {

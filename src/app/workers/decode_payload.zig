@@ -804,6 +804,7 @@ pub const DecodePayload = struct {
             .complete => {},
         }
         alloc.free(self.bytes);
+        self.* = undefined;
     }
 
     /// Returns the loaded header prefix slice (capped to `header_probe_limit`).

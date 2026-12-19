@@ -218,6 +218,7 @@ pub const BlurResources = union(enum) {
         pub fn deinit(self: *Initialized, dev: sdl.gpu.Device) void {
             self.pipelines.deinit(dev);
             self.textures.deinit(dev);
+            self.* = undefined;
         }
     };
 
@@ -244,6 +245,7 @@ pub const BlurResources = union(enum) {
     }
 
     /// Releases blur pipelines and textures and resets state to .uninitialized.
+    // ziglint-ignore: Z030
     pub fn deinit(self: *BlurResources, dev: sdl.gpu.Device) void {
         switch (self.*) {
             .initialized => |*init_res| init_res.deinit(dev),
@@ -1225,6 +1227,7 @@ pub const RenderResources = struct {
         }
         self.device.releaseSampler(self.sampler);
         self.device.releaseTexture(self.white_texture);
+        self.* = undefined;
     }
 };
 

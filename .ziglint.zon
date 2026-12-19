@@ -6,7 +6,5 @@
         .Z017 = .{ .enabled = false },
         // Empty `catch {}` block suppresses errors.
         .Z026 = .{ .enabled = false },
-        // `deinit` should poison `self.* = undefined`.
-        .Z030 = .{ .enabled = false },
     },
 }

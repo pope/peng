@@ -37,6 +37,7 @@ pub const CachedHalfblocks = struct {
     /// Releases the retained cell grid buffer.
     pub fn deinit(self: *CachedHalfblocks, gpa: std.mem.Allocator) void {
         self.cells.deinit(gpa);
+        self.* = undefined;
     }
 
     /// Quantizes `rgba` into `crop.cols x crop.rows` Unicode half-block cells,
@@ -90,7 +91,7 @@ pub const CachedPostRenderPayload = struct {
     delivery: PostRenderDelivery = .reusable,
 
     /// Cleans up any undelivered SHM/temp file and frees the payload buffer.
-    pub fn deinit(
+    pub fn deinit( // ziglint-ignore: Z030
         self: *CachedPostRenderPayload,
         gpa: std.mem.Allocator,
         io: std.Io,

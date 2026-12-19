@@ -82,6 +82,7 @@ pub const ActiveWindow = struct {
 
     /// Frees the cached window title string allocation if present and releases
     /// any active OS screensaver inhibition and system cursor handles.
+    // ziglint-ignore: Z030
     pub fn deinit(self: *ActiveWindow, gpa: std.mem.Allocator) void {
         switch (self.cursor) {
             .uninitialized => {},
@@ -110,7 +111,10 @@ pub const DisplayBackend = union(enum) {
 
     /// Releases any memory allocations held by the backend (such as window
     /// title strings).
-    pub fn deinit(self: *DisplayBackend, allocator: std.mem.Allocator) void {
+    pub fn deinit( // ziglint-ignore: Z030
+        self: *DisplayBackend,
+        allocator: std.mem.Allocator,
+    ) void {
         switch (self.*) {
             .headless => {},
             .windowed => |*w| w.deinit(allocator),
@@ -218,7 +222,10 @@ pub const DisplayState = union(enum) {
 
     /// Releases any memory allocations held by the display state (such as
     /// window title strings).
-    pub fn deinit(self: *DisplayState, allocator: std.mem.Allocator) void {
+    pub fn deinit( // ziglint-ignore: Z030
+        self: *DisplayState,
+        allocator: std.mem.Allocator,
+    ) void {
         self.backendPtr().deinit(allocator);
     }
 };

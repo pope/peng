@@ -383,6 +383,7 @@ pub const ServerSocket = union(enum) {
     custom_socket: []const u8,
 
     /// Frees any owned custom socket path and resets to `.default_socket`.
+    // ziglint-ignore: Z030
     pub fn deinit(self: *ServerSocket, gpa: std.mem.Allocator) void {
         switch (self.*) {
             .default_socket => {},
@@ -443,6 +444,7 @@ pub const IpcMode = union(enum) {
     }
 
     /// Frees any owned custom socket path string and resets to `.disabled`.
+    // ziglint-ignore: Z030
     pub fn deinit(self: *IpcMode, gpa: std.mem.Allocator) void {
         switch (self.*) {
             .disabled, .pid_socket => {},
@@ -479,6 +481,7 @@ pub const ParsedArgs = union(enum) {
         thumb_size: ?ThumbTier = null,
 
         /// Frees allocated memory associated with parsed launch options.
+        // ziglint-ignore: Z030
         pub fn deinit(self: *Run, gpa: std.mem.Allocator) void {
             if (self.arg_path) |p| {
                 gpa.free(p);
@@ -494,6 +497,7 @@ pub const ParsedArgs = union(enum) {
             .help => {},
             .run => |*r| r.deinit(gpa),
         }
+        self.* = undefined;
     }
 };
 
@@ -523,6 +527,7 @@ pub const ParsedIpcArgs = union(enum) {
 
         /// Frees allocated memory for the socket path, command string, and
         /// command argument slices.
+        // ziglint-ignore: Z030
         pub fn deinit(self: *Send, gpa: std.mem.Allocator) void {
             if (self.socket_path) |p| {
                 gpa.free(p);
@@ -540,6 +545,7 @@ pub const ParsedIpcArgs = union(enum) {
             .help => {},
             .send => |*s| s.deinit(gpa),
         }
+        self.* = undefined;
     }
 };
 
@@ -1057,6 +1063,7 @@ pub const PreviewDestination = union(enum) {
     };
 
     /// Releases owned output path memory when targeting `.output_file`.
+    // ziglint-ignore: Z030
     pub fn deinit(self: *PreviewDestination, gpa: std.mem.Allocator) void {
         switch (self.*) {
             .output_file => |p| {
@@ -1084,6 +1091,7 @@ pub const PreviewArgs = union(enum) {
         pub fn deinit(self: *Run, gpa: std.mem.Allocator) void {
             gpa.free(self.path);
             self.destination.deinit(gpa);
+            self.* = undefined;
         }
     };
 
@@ -1093,6 +1101,7 @@ pub const PreviewArgs = union(enum) {
             .help => {},
             .run => |*r| r.deinit(gpa),
         }
+        self.* = undefined;
     }
 };
 
@@ -1362,6 +1371,7 @@ pub const PrecacheArgs = union(enum) {
         thumb_size: ?ThumbTier = null,
 
         /// Releases owned path memory.
+        // ziglint-ignore: Z030
         pub fn deinit(self: *Run, gpa: std.mem.Allocator) void {
             if (self.path) |p| {
                 gpa.free(p);
@@ -1376,6 +1386,7 @@ pub const PrecacheArgs = union(enum) {
             .help => {},
             .run => |*r| r.deinit(gpa),
         }
+        self.* = undefined;
     }
 };
 

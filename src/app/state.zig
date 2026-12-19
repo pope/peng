@@ -928,6 +928,7 @@ pub const AppState = struct {
         self.pending_wait_load_streams.deinit(self.allocator);
         self.pending_intents.deinit(self.allocator);
         self.event_batch.deinit(self.allocator);
+        self.* = undefined;
     }
 
     /// Stores a user-overridden rotation angle for the given media path in the

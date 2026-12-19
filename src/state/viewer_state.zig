@@ -157,6 +157,7 @@ pub const ViewerState = struct {
         self.ui.deinit(allocator);
         self.clearRotationMap(allocator);
         self.rotation_map.deinit(allocator);
+        self.* = undefined;
     }
 
     /// Returns `true` if slideshow mode is active and advancing images on

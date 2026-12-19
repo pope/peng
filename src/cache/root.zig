@@ -44,6 +44,7 @@ pub const CpuAsset = struct {
     /// Destroys the underlying CPU surface.
     pub fn deinit(self: *CpuAsset) void {
         self.cpu.surface.destroy();
+        self.* = undefined;
     }
 };
 
@@ -68,6 +69,7 @@ pub const PendingThumbSurface = struct {
     /// Destroys the staged thumbnail SDL surface.
     pub fn deinit(self: *PendingThumbSurface) void {
         self.surface.destroy();
+        self.* = undefined;
     }
 };
 
@@ -197,7 +199,10 @@ pub const ResidentAsset = union(enum) {
     }
 
     /// Releases resident CPU surface or GPU texture resources.
-    pub fn deinit(self: *ResidentAsset, gpu_device: ?sdl.gpu.Device) void {
+    pub fn deinit( // ziglint-ignore: Z030
+        self: *ResidentAsset,
+        gpu_device: ?sdl.gpu.Device,
+    ) void {
         switch (self.*) {
             .loaded_cpu => |*asset| asset.deinit(),
             .loaded_gpu => |gpu| {
@@ -234,7 +239,7 @@ pub const CacheResident = struct {
     asset: ResidentAsset = .none,
 
     /// Releases both thumbnail and resident primary asset resources.
-    pub fn deinit(
+    pub fn deinit( // ziglint-ignore: Z030
         self: *CacheResident,
         gpu_device: ?sdl.gpu.Device,
     ) void {
@@ -303,7 +308,7 @@ pub const ThumbnailState = union(enum) {
     },
 
     /// Releases any staged CPU surface or uploaded GPU thumbnail texture.
-    pub fn deinit(
+    pub fn deinit( // ziglint-ignore: Z030
         self: *ThumbnailState,
         gpu_device: ?sdl.gpu.Device,
     ) void {
@@ -590,6 +595,7 @@ pub const CacheEntry = struct {
     }
 
     /// Releases resident thumbnail, primary assets, and in-flight state.
+    // ziglint-ignore: Z030
     pub fn deinit(self: *CacheEntry, gpu_device: ?sdl.gpu.Device) void {
         self.resident.deinit(gpu_device);
         self.inflight = .idle;
@@ -744,7 +750,7 @@ pub const ImageCache = struct {
 
     /// Deinitializes all cached GPU textures and releases the multi-array
     /// storage memory.
-    pub fn deinit(
+    pub fn deinit( // ziglint-ignore: Z030
         self: *ImageCache,
         allocator: std.mem.Allocator,
         gpu_device: ?sdl.gpu.Device,

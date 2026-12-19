@@ -75,6 +75,7 @@ pub const NavigationState = struct {
         self.triage.deinit(allocator);
         self.last_scanned_dir.deinit(allocator);
         self.directory_arena.deinit();
+        self.* = undefined;
     }
 
     /// Resets directory arena retaining at most 256 KiB of memory pages.
