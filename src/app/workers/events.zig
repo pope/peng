@@ -250,8 +250,8 @@ pub const BackgroundEvent = union(enum) {
 
     /// Releases heap memory or SDL surfaces owned by this background event
     /// payload.
-    pub fn deinit( // ziglint-ignore: Z030
-        self: *const BackgroundEvent,
+    pub fn deinit(
+        self: *BackgroundEvent,
         allocator: std.mem.Allocator,
     ) void {
         switch (self.*) {
@@ -274,12 +274,13 @@ pub const BackgroundEvent = union(enum) {
             .ipc_command,
             => {},
         }
+        self.* = undefined;
     }
 
     /// Cleans up event resources when draining or tearing down the Mpsc event
     /// queue.
     pub fn deinitQueueItem(
-        self: *const BackgroundEvent,
+        self: *BackgroundEvent,
         allocator: std.mem.Allocator,
         io: std.Io,
     ) void {
@@ -288,6 +289,7 @@ pub const BackgroundEvent = union(enum) {
                 cmd.client_stream.close(io);
                 allocator.free(cmd.command);
                 allocator.destroy(cmd);
+                self.* = undefined;
             },
             .exif_orientation_parsed,
             .dimensions_probed,

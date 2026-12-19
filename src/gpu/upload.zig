@@ -28,8 +28,7 @@ pub const UploadStagingBuffer = struct {
 
     /// Releases retained GPU transfer and compute storage buffers and resets
     /// the idle decay timer.
-    // ziglint-ignore: Z030
-    pub fn deinit(self: *UploadStagingBuffer, dev: sdl.gpu.Device) void {
+    pub fn reset(self: *UploadStagingBuffer, dev: sdl.gpu.Device) void {
         switch (self.transfer) {
             .unallocated => {},
             .allocated => |a| {
@@ -1023,7 +1022,7 @@ test "UploadStagingBuffer - capacity growth and clean deinit" {
     );
 
     // Deinit releases all buffers and resets capacities
-    staging.deinit(dev);
+    staging.reset(dev);
     try std.testing.expect(staging.transfer == .unallocated);
     try std.testing.expect(staging.storage == .unallocated);
 }
@@ -1040,7 +1039,7 @@ test "uploadSurfaceToGpu - staging buffer reuse across consecutive uploads" {
     defer dev.destroy();
 
     var staging: UploadStagingBuffer = .{};
-    defer staging.deinit(dev);
+    defer staging.reset(dev);
 
     const surf1 = sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
         return error.SurfaceCreateFailed;
@@ -1176,7 +1175,7 @@ test "uploadSurfaceToGpu - compute pipeline unpacks RGB24 and BGR24 pixels" {
     defer dev.releaseComputePipeline(comp_pipeline);
 
     var staging: UploadStagingBuffer = .{};
-    defer staging.deinit(dev);
+    defer staging.reset(dev);
 
     const Case = struct { fmt: u32, src: [3]u8, expected: [4]u8 };
     const cases = [_]Case{
@@ -1316,7 +1315,7 @@ test "UploadStagingBuffer.maybeShrinkIdle keeps warm and decays oversized" {
     defer dev.destroy();
 
     var staging: UploadStagingBuffer = .{};
-    defer staging.deinit(dev);
+    defer staging.reset(dev);
 
     // Buffers <= warm_staging_cap_bytes remain warm
     try std.testing.expect(staging.getOrCreateTransferBuffer(
@@ -1390,7 +1389,7 @@ test "UploadStagingBuffer.maybeShrinkIdle decays oversized storage only" {
     defer dev.destroy();
 
     var staging: UploadStagingBuffer = .{};
-    defer staging.deinit(dev);
+    defer staging.reset(dev);
 
     try std.testing.expect(staging.getOrCreateTransferBuffer(
         dev,
@@ -1418,6 +1417,6 @@ test "UploadStagingBuffer.maybeShrinkIdle decays oversized storage only" {
 
     // deinit clears any pending oversized_since_ms
     staging.oversized_since_ms = 1234;
-    staging.deinit(dev);
+    staging.reset(dev);
     try std.testing.expectEqual(@as(?u64, null), staging.oversized_since_ms);
 }

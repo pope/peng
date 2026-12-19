@@ -226,9 +226,10 @@ test "decodeWorker - speculative_thumb skips full decompression on JPEG" {
     var dimensions_probed_seen = false;
     var image_decoded_seen = false;
 
-    while (workers.event_queue.pop()) |*ev| {
+    while (workers.event_queue.pop()) |ev_val| {
+        var ev = ev_val;
         defer ev.deinit(allocator);
-        switch (ev.*) {
+        switch (ev) {
             .dimensions_probed => |d_evt| {
                 const d = d_evt.unwrapForTest();
                 dimensions_probed_seen = true;
@@ -290,9 +291,10 @@ test "decodeWorker - speculative_thumb skips full decompression on PNG" {
     var dimensions_probed_seen = false;
     var image_decoded_seen = false;
 
-    while (workers.event_queue.pop()) |*ev| {
+    while (workers.event_queue.pop()) |ev_val| {
+        var ev = ev_val;
         defer ev.deinit(allocator);
-        switch (ev.*) {
+        switch (ev) {
             .dimensions_probed => |d_evt| {
                 const d = d_evt.unwrapForTest();
                 dimensions_probed_seen = true;
@@ -349,7 +351,8 @@ test "decodeWorker - prunes early when current_generation does not match key.gen
     decodeWorker(args);
 
     var event_seen = false;
-    while (workers.event_queue.pop()) |*ev| {
+    while (workers.event_queue.pop()) |ev_val| {
+        var ev = ev_val;
         defer ev.deinit(allocator);
         event_seen = true;
     }
@@ -432,9 +435,10 @@ test "decodeWorker - Sony ARW range reading and preview extraction" {
         decodeWorker(args);
 
         var image_decoded_seen = false;
-        while (workers.event_queue.pop()) |*ev| {
+        while (workers.event_queue.pop()) |ev_val| {
+            var ev = ev_val;
             defer ev.deinit(allocator);
-            switch (ev.*) {
+            switch (ev) {
                 .image_decoded => |img_evt| {
                     const img_payload = img_evt.unwrapForTest();
                     image_decoded_seen = true;
@@ -483,9 +487,10 @@ test "decodeWorker - Sony ARW range reading and preview extraction" {
         decodeWorker(args);
 
         var thumb_decoded_seen = false;
-        while (workers.event_queue.pop()) |*ev| {
+        while (workers.event_queue.pop()) |ev_val| {
+            var ev = ev_val;
             defer ev.deinit(allocator);
-            switch (ev.*) {
+            switch (ev) {
                 .thumb_decoded => |t_evt| {
                     const t_payload = t_evt.unwrapForTest();
                     thumb_decoded_seen = true;
@@ -578,9 +583,10 @@ test "decodeWorker - Fujifilm RAF range reading and preview extraction" {
     decodeWorker(args);
 
     var image_decoded_seen = false;
-    while (workers.event_queue.pop()) |*ev| {
+    while (workers.event_queue.pop()) |ev_val| {
+        var ev = ev_val;
         defer ev.deinit(allocator);
-        switch (ev.*) {
+        switch (ev) {
             .image_decoded => |img_evt| {
                 const img_payload = img_evt.unwrapForTest();
                 image_decoded_seen = true;
@@ -691,9 +697,10 @@ test "decodeWorker - progressive 3-tier loading for synthetic ARW" {
         decodeWorker(args);
 
         var thumb_seen = false;
-        while (workers.event_queue.pop()) |*ev| {
+        while (workers.event_queue.pop()) |ev_val| {
+            var ev = ev_val;
             defer ev.deinit(allocator);
-            switch (ev.*) {
+            switch (ev) {
                 .thumb_decoded => |t_evt| {
                     const t = t_evt.unwrapForTest();
                     thumb_seen = true;
@@ -734,9 +741,10 @@ test "decodeWorker - progressive 3-tier loading for synthetic ARW" {
 
         var med_thumb_seen = false;
         var full_image_seen = false;
-        while (workers.event_queue.pop()) |*ev| {
+        while (workers.event_queue.pop()) |ev_val| {
+            var ev = ev_val;
             defer ev.deinit(allocator);
-            switch (ev.*) {
+            switch (ev) {
                 .thumb_decoded => |t_evt| {
                     const t = t_evt.unwrapForTest();
                     med_thumb_seen = true;
@@ -834,9 +842,10 @@ test "decodeWorker - progressive pair loading with PairStreamTarget" {
         decodeWorker(args);
 
         var thumb_seen = false;
-        while (workers.event_queue.pop()) |*ev| {
+        while (workers.event_queue.pop()) |ev_val| {
+            var ev = ev_val;
             defer ev.deinit(allocator);
-            if (ev.* == .thumb_decoded) {
+            if (ev == .thumb_decoded) {
                 thumb_seen = true;
                 try std.testing.expect(
                     ev.thumb_decoded.unwrapForTest().raw_metadata.isRaw(),
@@ -871,9 +880,10 @@ test "decodeWorker - progressive pair loading with PairStreamTarget" {
         decodeWorker(args);
 
         var jpeg_seen = false;
-        while (workers.event_queue.pop()) |*ev| {
+        while (workers.event_queue.pop()) |ev_val| {
+            var ev = ev_val;
             defer ev.deinit(allocator);
-            if (ev.* == .image_decoded) {
+            if (ev == .image_decoded) {
                 jpeg_seen = true;
                 const img = ev.image_decoded.unwrapForTest();
                 try std.testing.expect(!img.raw_metadata.isRaw());
@@ -909,9 +919,10 @@ test "decodeWorker - progressive pair loading with PairStreamTarget" {
         decodeWorker(args);
 
         var raw_seen = false;
-        while (workers.event_queue.pop()) |*ev| {
+        while (workers.event_queue.pop()) |ev_val| {
+            var ev = ev_val;
             defer ev.deinit(allocator);
-            if (ev.* == .image_decoded) {
+            if (ev == .image_decoded) {
                 raw_seen = true;
                 try std.testing.expect(
                     ev.image_decoded.unwrapForTest().raw_metadata.isRaw(),
@@ -1109,9 +1120,10 @@ test "decodeWorker - two-stage JPEG read emits header and positional thumbnails 
 
         var orient_seen = false;
         var thumb_seen = false;
-        while (workers.event_queue.pop()) |*ev| {
+        while (workers.event_queue.pop()) |ev_val| {
+            var ev = ev_val;
             defer ev.deinit(allocator);
-            switch (ev.*) {
+            switch (ev) {
                 .exif_orientation_parsed => |o_evt| {
                     orient_seen = true;
                     try std.testing.expectEqual(
@@ -1526,9 +1538,10 @@ test "decodeWorker - active_fast_scroll thumb hit returns early" {
     var thumb_seen = false;
     var image_seen = false;
     var dims_seen = false;
-    while (workers.event_queue.pop()) |*ev| {
+    while (workers.event_queue.pop()) |ev_val| {
+        var ev = ev_val;
         defer ev.deinit(allocator);
-        switch (ev.*) {
+        switch (ev) {
             .thumb_decoded => |t_evt| {
                 const t = t_evt.unwrapForTest();
                 thumb_seen = true;
@@ -1588,9 +1601,10 @@ test "decodeWorker - active_fast_scroll miss falls through to full decode" {
         var image_seen = false;
         var thumb_seen = false;
         var dims_seen = false;
-        while (workers.event_queue.pop()) |*ev| {
+        while (workers.event_queue.pop()) |ev_val| {
+            var ev = ev_val;
             defer ev.deinit(allocator);
-            switch (ev.*) {
+            switch (ev) {
                 .image_decoded => |img_evt| {
                     const img = img_evt.unwrapForTest();
                     image_seen = true;
@@ -1678,9 +1692,10 @@ test "decodeWorker - active_fast_scroll miss falls through to full decode" {
         var image_seen = false;
         var thumb_seen = false;
         var dims_seen = false;
-        while (workers.event_queue.pop()) |*ev| {
+        while (workers.event_queue.pop()) |ev_val| {
+            var ev = ev_val;
             defer ev.deinit(allocator);
-            switch (ev.*) {
+            switch (ev) {
                 .image_decoded => |img_evt| {
                     const img = img_evt.unwrapForTest();
                     image_seen = true;

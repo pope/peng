@@ -1561,7 +1561,7 @@ test "findBlurSplit pairs initialized resources with blurred_surface index" {
     };
 
     var blur_res: BlurResources = .uninitialized;
-    defer blur_res.deinit(dev);
+    defer blur_res.reset(dev);
     var blur_failed: BlurResources = .failed;
 
     try std.testing.expect(findBlurSplit(&batches, &blur_res) == null);
@@ -1626,7 +1626,7 @@ test "findBlurSplit includes leading overlay_shadow in Pass 4b" {
     defer dev.releaseTexture(tex);
 
     var blur_res: BlurResources = .uninitialized;
-    defer blur_res.deinit(dev);
+    defer blur_res.reset(dev);
     blur_res.ensure(dev, .{ .w = 800, .h = 600 }, .rgba8_unorm);
 
     const shadow_only = [_]BatchItem{

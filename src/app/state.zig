@@ -893,7 +893,7 @@ pub const AppState = struct {
         self.workers.deinit(self.allocator, self.io);
 
         if (self.gpu_state.device()) |dev| {
-            self.upload_staging.deinit(dev);
+            self.upload_staging.reset(dev);
 
             switch (self.display.backend()) {
                 .headless => {},
@@ -1265,7 +1265,7 @@ pub const AppState = struct {
         }
         self.cancelPendingGpuUpload();
         if (self.gpu_state.device()) |dev| {
-            self.upload_staging.deinit(dev);
+            self.upload_staging.reset(dev);
         }
         self.clearRotationMap();
         self.viewer.navigation.clearEntries();

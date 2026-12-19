@@ -245,8 +245,7 @@ pub const BlurResources = union(enum) {
     }
 
     /// Releases blur pipelines and textures and resets state to .uninitialized.
-    // ziglint-ignore: Z030
-    pub fn deinit(self: *BlurResources, dev: sdl.gpu.Device) void {
+    pub fn reset(self: *BlurResources, dev: sdl.gpu.Device) void {
         switch (self.*) {
             .initialized => |*init_res| init_res.deinit(dev),
             .pipelines_ready => |pipes| pipes.deinit(dev),
@@ -1199,7 +1198,7 @@ pub const RenderResources = struct {
         for (self.fonts) |f| {
             if (f) |font| font.close();
         }
-        self.blur.deinit(self.device);
+        self.blur.reset(self.device);
         self.device.releaseBuffer(self.fullscreen_vertex_buffer);
         if (self.image_pipeline.get()) |pipe| {
             self.device.releasePipeline(pipe);
@@ -1795,7 +1794,7 @@ test "BlurResources tagged union lifecycle and failure latching" {
     defer dev.destroy();
 
     var blur: BlurResources = .uninitialized;
-    defer blur.deinit(dev);
+    defer blur.reset(dev);
 
     switch (blur) {
         .uninitialized => {},
@@ -1912,7 +1911,7 @@ test "BlurResources tagged union lifecycle and failure latching" {
     );
 
     // Explicit deinit releases textures and pipelines back to .uninitialized.
-    blur.deinit(dev);
+    blur.reset(dev);
     switch (blur) {
         .uninitialized => {},
         .pipelines_ready, .initialized, .failed => {
@@ -1932,7 +1931,7 @@ test "BlurResources tagged union lifecycle and failure latching" {
     }
 
     // Deinit on .failed resets back to .uninitialized cleanly.
-    blur.deinit(dev);
+    blur.reset(dev);
     switch (blur) {
         .uninitialized => {},
         .pipelines_ready, .initialized, .failed => {

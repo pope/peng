@@ -112,7 +112,7 @@ const LibViewer = struct {
         };
     }
 
-    fn deinit(self: *LibViewer, io: std.Io) void { // ziglint-ignore: Z030
+    fn reset(self: *LibViewer, io: std.Io) void {
         if (self.loaded) |*lib| {
             lib.handle.close();
             deleteTempPath(io, lib.tempPath());
@@ -131,7 +131,7 @@ const LibViewer = struct {
     }
 
     fn updateLib(self: *LibViewer, io: std.Io) !void {
-        self.deinit(io);
+        self.reset(io);
 
         const next_gen = self.generation + 1;
         self.generation = next_gen;
@@ -734,7 +734,7 @@ fn runMainLoop(ctx: *AppGraphicsAndState) !void {
 
     if (build_options.hot_reload) {
         var lib_viewer: LibViewer = try .init(ctx.io);
-        defer lib_viewer.deinit(ctx.io);
+        defer lib_viewer.reset(ctx.io);
 
         while (ctx.state.viewer.running) {
             defer _ = frame_arena.reset(.retain_capacity);
@@ -904,7 +904,7 @@ test "hot-reload LibViewer init and reload" {
     const io = std.testing.io;
     const cwd = std.Io.Dir.cwd();
     var lib_viewer: LibViewer = try .init(io);
-    defer lib_viewer.deinit(io);
+    defer lib_viewer.reset(io);
 
     const first_lib = lib_viewer.loaded orelse
         return error.TestUnexpectedResult;
