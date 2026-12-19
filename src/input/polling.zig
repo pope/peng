@@ -7,7 +7,7 @@ const FrameInput = state.FrameInput;
 const Key = intents.Key;
 const KeyModifiers = intents.KeyModifiers;
 
-pub const MOUSE_WHEEL_SCROLL_MULTIPLIER: f32 = 6.0;
+pub const mouse_wheel_scroll_multiplier: f32 = 6.0;
 
 /// Translates an SDL3 keycode into the application's pure `Key` enum variant.
 pub fn mapKeyFromSdl(key: sdl.keys.Keycode) Key {
@@ -231,13 +231,13 @@ pub fn processSDLEvent(event: sdl.Event, frame_input: *FrameInputState) !void {
             if (is_flipped) {
                 // Flipped / Natural scrolling (Touchpads with Natural Scroll):
                 // Swiping UP moves content UP; swiping LEFT moves content LEFT.
-                frame_input.scroll_delta_x += event.wheel.x * MOUSE_WHEEL_SCROLL_MULTIPLIER;
-                frame_input.scroll_delta_y -= event.wheel.y * MOUSE_WHEEL_SCROLL_MULTIPLIER;
+                frame_input.scroll_delta_x += event.wheel.x * mouse_wheel_scroll_multiplier;
+                frame_input.scroll_delta_y -= event.wheel.y * mouse_wheel_scroll_multiplier;
             } else {
                 // Normal / Traditional scrolling (Physical Mouse Wheels):
                 // Rolling DOWN scrolls view DOWN; tilting RIGHT scrolls view RIGHT.
-                frame_input.scroll_delta_x -= event.wheel.x * MOUSE_WHEEL_SCROLL_MULTIPLIER;
-                frame_input.scroll_delta_y += event.wheel.y * MOUSE_WHEEL_SCROLL_MULTIPLIER;
+                frame_input.scroll_delta_x -= event.wheel.x * mouse_wheel_scroll_multiplier;
+                frame_input.scroll_delta_y += event.wheel.y * mouse_wheel_scroll_multiplier;
             }
         },
         sdl.event_type.finger_down => {
@@ -351,7 +351,7 @@ pub const ScancodeDirection = struct {
     direction: state.DirectionFlags,
 };
 
-pub const DIRECTION_SCANCODES = [_]ScancodeDirection{
+pub const direction_scancodes = [_]ScancodeDirection{
     .{ .scancode = sdl.keys.scancode.up, .direction = .{ .up = true } },
     .{ .scancode = sdl.keys.scancode.k, .direction = .{ .up = true } },
     .{ .scancode = sdl.keys.scancode.down, .direction = .{ .down = true } },
@@ -367,7 +367,7 @@ pub fn sampleHeldDirections(
     num_keys: usize,
 ) state.DirectionFlags {
     var raw: u4 = 0;
-    inline for (DIRECTION_SCANCODES) |entry| {
+    inline for (direction_scancodes) |entry| {
         const sc = @as(usize, @intCast(entry.scancode));
         if (sc < num_keys and kb_state[sc]) {
             raw |= entry.direction.raw();
@@ -382,7 +382,7 @@ pub const ScancodeZoom = struct {
     direction: state.ZoomFlags,
 };
 
-pub const ZOOM_SCANCODES = [_]ScancodeZoom{
+pub const zoom_scancodes = [_]ScancodeZoom{
     .{ .scancode = sdl.keys.scancode.i, .direction = .{ .in = true } },
     .{ .scancode = sdl.keys.scancode.equals, .direction = .{ .in = true } },
     .{ .scancode = sdl.keys.scancode.kp_plus, .direction = .{ .in = true } },
@@ -396,7 +396,7 @@ pub fn sampleHeldZoom(
     num_keys: usize,
 ) state.ZoomFlags {
     var raw: u2 = 0;
-    inline for (ZOOM_SCANCODES) |entry| {
+    inline for (zoom_scancodes) |entry| {
         const sc = @as(usize, @intCast(entry.scancode));
         if (sc < num_keys and kb_state[sc]) {
             raw |= entry.direction.raw();
@@ -606,12 +606,12 @@ test "processSDLEvent mouse_wheel normal and flipped directional axes" {
     try processSDLEvent(evt_normal, &fis);
 
     try std.testing.expectApproxEqAbs(
-        -MOUSE_WHEEL_SCROLL_MULTIPLIER,
+        -mouse_wheel_scroll_multiplier,
         fis.scroll_delta_x,
         0.001,
     );
     try std.testing.expectApproxEqAbs(
-        -MOUSE_WHEEL_SCROLL_MULTIPLIER,
+        -mouse_wheel_scroll_multiplier,
         fis.scroll_delta_y,
         0.001,
     );
@@ -630,12 +630,12 @@ test "processSDLEvent mouse_wheel normal and flipped directional axes" {
     try processSDLEvent(evt_flipped, &fis);
 
     try std.testing.expectApproxEqAbs(
-        MOUSE_WHEEL_SCROLL_MULTIPLIER,
+        mouse_wheel_scroll_multiplier,
         fis.scroll_delta_x,
         0.001,
     );
     try std.testing.expectApproxEqAbs(
-        MOUSE_WHEEL_SCROLL_MULTIPLIER,
+        mouse_wheel_scroll_multiplier,
         fis.scroll_delta_y,
         0.001,
     );

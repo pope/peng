@@ -111,12 +111,12 @@ pub const FrameSample = struct {
 
 /// Inactivity threshold in milliseconds (`1.0 s`) without contiguous swapchain
 /// presents before the HUD settles back to `.idle`.
-pub const PRESENT_IDLE_GAP_MS: u64 = 1000;
+pub const present_idle_gap_ms: u64 = 1000;
 
-const PRESENT_BOOTSTRAP_MS: f64 = 100.0;
-const PRESENT_LATCH_WINDOW_MS: f64 = 500.0;
-const PRESENT_MAX_CONTIGUOUS_GAP_MS: u64 = 150;
-const PRESENT_MAX_CONTIGUOUS_GAP_F64_MS: f64 = 150.0;
+const present_bootstrap_ms: f64 = 100.0;
+const present_latch_window_ms: f64 = 500.0;
+const present_max_contiguous_gap_ms: u64 = 150;
+const present_max_contiguous_gap_f64_ms: f64 = 150.0;
 
 /// Swapchain presentation rate reported to the Stats for Nerds HUD.
 pub const PresentCadence = union(enum) {
@@ -167,7 +167,7 @@ pub const PresentTracker = struct {
         switch (self.display) {
             .idle => {},
             .active => |act| {
-                if ((now_ms -| act.last_present_ms) >= PRESENT_IDLE_GAP_MS) {
+                if ((now_ms -| act.last_present_ms) >= present_idle_gap_ms) {
                     self.display = .{
                         .idle = .{ .last_fps = act.fps },
                     };
@@ -186,9 +186,9 @@ pub const PresentTracker = struct {
             .primed => |p| {
                 const dt_ms = durationToMs(p.last_ts.durationTo(present_ts));
                 const tick_gap = now_ms -| p.last_ms;
-                if (tick_gap <= PRESENT_MAX_CONTIGUOUS_GAP_MS and
+                if (tick_gap <= present_max_contiguous_gap_ms and
                     dt_ms > 0.0 and
-                    dt_ms <= PRESENT_MAX_CONTIGUOUS_GAP_F64_MS)
+                    dt_ms <= present_max_contiguous_gap_f64_ms)
                 {
                     // Anchor window_start_ts at the 2nd present so the 1st
                     // cold-wake VRR/compositor scanout interval is skipped.
@@ -212,13 +212,13 @@ pub const PresentTracker = struct {
             .counting => |*c| {
                 const dt_ms = durationToMs(c.last_ts.durationTo(present_ts));
                 const tick_gap = now_ms -| c.last_ms;
-                if (tick_gap > PRESENT_MAX_CONTIGUOUS_GAP_MS or
-                    dt_ms > PRESENT_MAX_CONTIGUOUS_GAP_F64_MS)
+                if (tick_gap > present_max_contiguous_gap_ms or
+                    dt_ms > present_max_contiguous_gap_f64_ms)
                 {
                     // Pause > 150ms (e.g. +200ms ScrollCadence settle wakeup
                     // or 400ms OS initial key-repeat delay): re-prime the
                     // bucket without diluting FPS or dropping an active HUD
-                    // readout before PRESENT_IDLE_GAP_MS (1000ms).
+                    // readout before present_idle_gap_ms (1000ms).
                     self.accum = .{
                         .primed = .{
                             .last_ts = present_ts,
@@ -240,8 +240,8 @@ pub const PresentTracker = struct {
                 }
 
                 const min_window_ms = switch (self.display) {
-                    .idle => PRESENT_BOOTSTRAP_MS,
-                    .active => PRESENT_LATCH_WINDOW_MS,
+                    .idle => present_bootstrap_ms,
+                    .active => present_latch_window_ms,
                 };
                 const window_ms = durationToMs(
                     c.window_start_ts.durationTo(present_ts),
@@ -263,18 +263,18 @@ pub const PresentTracker = struct {
         }
     }
 
-    /// Settles an `.active` readout back to `.idle` once `PRESENT_IDLE_GAP_MS`
+    /// Settles an `.active` readout back to `.idle` once `present_idle_gap_ms`
     /// (`1.0 s`) elapses without contiguous swapchain presents.
     pub fn settle(self: *PresentTracker, now_ms: u64) void {
         switch (self.accum) {
             .empty => {},
             .primed => |p| {
-                if ((now_ms -| p.last_ms) > PRESENT_MAX_CONTIGUOUS_GAP_MS) {
+                if ((now_ms -| p.last_ms) > present_max_contiguous_gap_ms) {
                     self.accum = .empty;
                 }
             },
             .counting => |c| {
-                if ((now_ms -| c.last_ms) > PRESENT_MAX_CONTIGUOUS_GAP_MS) {
+                if ((now_ms -| c.last_ms) > present_max_contiguous_gap_ms) {
                     self.accum = .empty;
                 }
             },
@@ -282,7 +282,7 @@ pub const PresentTracker = struct {
         switch (self.display) {
             .idle => {},
             .active => |act| {
-                if ((now_ms -| act.last_present_ms) >= PRESENT_IDLE_GAP_MS) {
+                if ((now_ms -| act.last_present_ms) >= present_idle_gap_ms) {
                     self.display = .{
                         .idle = .{ .last_fps = act.fps },
                     };
@@ -293,12 +293,12 @@ pub const PresentTracker = struct {
     }
 
     /// Returns remaining milliseconds until an `.active` readout expires at
-    /// `PRESENT_IDLE_GAP_MS`, or `null` when already `.idle`.
+    /// `present_idle_gap_ms`, or `null` when already `.idle`.
     pub fn settleTimeoutMs(self: *const PresentTracker, now_ms: u64) ?u32 {
         return switch (self.display) {
             .idle => null,
             .active => |act| @intCast(
-                PRESENT_IDLE_GAP_MS -| (now_ms -| act.last_present_ms),
+                present_idle_gap_ms -| (now_ms -| act.last_present_ms),
             ),
         };
     }
@@ -915,9 +915,9 @@ test "PresentTracker survives 400ms OS key-repeat delay and settles at 1000ms" {
         },
     }
 
-    // 3. Early wakeup 1ms before PRESENT_IDLE_GAP_MS (999ms) neither settles
+    // 3. Early wakeup 1ms before present_idle_gap_ms (999ms) neither settles
     // nor refreshes last_present_ms into an infinite wakeup loop.
-    const early_ms = last_repeat_ms + PRESENT_IDLE_GAP_MS - 1;
+    const early_ms = last_repeat_ms + present_idle_gap_ms - 1;
     tracker.settle(early_ms);
     tracker.recordPresent(ts(@as(i96, @intCast(early_ms)) * 1_000_000));
     try std.testing.expectEqual(
@@ -927,7 +927,7 @@ test "PresentTracker survives 400ms OS key-repeat delay and settles at 1000ms" {
 
     // 4. At +1000ms, settle() transitions cleanly to .idle(last_fps = 30.0),
     // and the settled HUD repaint keeps settleTimeoutMs == null.
-    const settle_ms = last_repeat_ms + PRESENT_IDLE_GAP_MS;
+    const settle_ms = last_repeat_ms + present_idle_gap_ms;
     tracker.settle(settle_ms);
     tracker.recordPresent(ts(@as(i96, @intCast(settle_ms)) * 1_000_000));
     try std.testing.expectEqual(
@@ -963,7 +963,7 @@ test "PresentTracker survives 400ms OS key-repeat delay and settles at 1000ms" {
         },
     }
     try std.testing.expectEqual(
-        @as(?u32, @intCast(PRESENT_IDLE_GAP_MS - 251)),
+        @as(?u32, @intCast(present_idle_gap_ms - 251)),
         scroll_tracker.settleTimeoutMs(scroll_end_ms + 251),
     );
 
@@ -973,17 +973,17 @@ test "PresentTracker survives 400ms OS key-repeat delay and settles at 1000ms" {
     scroll_tracker.recordPresent(
         ts(@as(i96, @intCast(scroll_end_ms + 850)) * 1_000_000),
     );
-    scroll_tracker.settle(scroll_end_ms + PRESENT_IDLE_GAP_MS - 1);
+    scroll_tracker.settle(scroll_end_ms + present_idle_gap_ms - 1);
     scroll_tracker.recordPresent(
         ts(
-            @as(i96, @intCast(scroll_end_ms + PRESENT_IDLE_GAP_MS + 5)) *
+            @as(i96, @intCast(scroll_end_ms + present_idle_gap_ms + 5)) *
                 1_000_000,
         ),
     );
     try std.testing.expectEqual(
         @as(?u32, null),
         scroll_tracker.settleTimeoutMs(
-            scroll_end_ms + PRESENT_IDLE_GAP_MS + 5,
+            scroll_end_ms + present_idle_gap_ms + 5,
         ),
     );
     switch (scroll_tracker.snapshot()) {

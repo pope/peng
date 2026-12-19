@@ -39,22 +39,22 @@ const WlRegistryListener = extern struct {
     ) callconv(.c) void,
 };
 
-const WL_DISPLAY_GET_REGISTRY: u32 = 1;
-const WL_REGISTRY_BIND: u32 = 0;
-const WL_SHM_CREATE_POOL: u32 = 0;
-const WL_SHM_POOL_CREATE_BUFFER: u32 = 0;
-const WL_SHM_POOL_DESTROY: u32 = 1;
-const WL_BUFFER_DESTROY: u32 = 0;
-const WL_SURFACE_ATTACH: u32 = 1;
-const WL_SURFACE_DAMAGE: u32 = 2;
-const WL_SURFACE_COMMIT: u32 = 6;
-const WL_SURFACE_SET_BUFFER_SCALE: u32 = 8;
-const WL_SHM_FORMAT_XRGB8888: u32 = 1;
-const WL_MARSHAL_FLAG_DESTROY: u32 = 1;
-const MFD_CLOEXEC: c_uint = 0x0001;
+const wl_display_get_registry: u32 = 1;
+const wl_registry_bind: u32 = 0;
+const wl_shm_create_pool: u32 = 0;
+const wl_shm_pool_create_buffer: u32 = 0;
+const wl_shm_pool_destroy: u32 = 1;
+const wl_buffer_destroy: u32 = 0;
+const wl_surface_attach: u32 = 1;
+const wl_surface_damage: u32 = 2;
+const wl_surface_commit: u32 = 6;
+const wl_surface_set_buffer_scale: u32 = 8;
+const wl_shm_format_xrgb8888: u32 = 1;
+const wl_marshal_flag_destroy: u32 = 1;
+const mfd_cloexec: c_uint = 0x0001;
 
-const RTLD_LAZY: c_int = 0x0001;
-const RTLD_NOLOAD: c_int = 0x0004;
+const rtld_lazy: c_int = 0x0001;
+const rtld_noload: c_int = 0x0004;
 
 const WlApi = struct {
     dl_handle: ?*anyopaque = null,
@@ -97,10 +97,10 @@ const WlApi = struct {
         var owned_handle: ?*anyopaque = null;
         if (cDlsym(null, "wl_proxy_marshal_flags") == null) {
             // Static SDL3 builds dlopen libwayland-client with RTLD_LOCAL;
-            // grab the already-loaded handle via RTLD_NOLOAD.
+            // grab the already-loaded handle via rtld_noload.
             owned_handle = cDlopen(
                 "libwayland-client.so.0",
-                RTLD_LAZY | RTLD_NOLOAD,
+                rtld_lazy | rtld_noload,
             );
             handle = owned_handle orelse return error.WaylandClientNotLoaded;
         }
@@ -228,7 +228,7 @@ const ShmSlot = struct {
         if (comptime !is_linux) return error.UnsupportedPlatform;
         const layout = computeShmLayout(w, h) orelse return error.InvalidSize;
 
-        const raw_fd = memfd_create("peng-shm", MFD_CLOEXEC);
+        const raw_fd = memfd_create("peng-shm", mfd_cloexec);
         if (raw_fd < 0) return error.MemfdCreateFailed;
         const fd: std.posix.fd_t = @intCast(raw_fd);
         errdefer _ = std.c.close(fd);
@@ -249,7 +249,7 @@ const ShmSlot = struct {
 
         const pool = api.proxy_marshal_flags(
             shm,
-            WL_SHM_CREATE_POOL,
+            wl_shm_create_pool,
             api.shm_pool_interface,
             1,
             0,
@@ -259,15 +259,15 @@ const ShmSlot = struct {
         ) orelse return error.ShmPoolCreateFailed;
         errdefer _ = api.proxy_marshal_flags(
             pool,
-            WL_SHM_POOL_DESTROY,
+            wl_shm_pool_destroy,
             null,
             1,
-            WL_MARSHAL_FLAG_DESTROY,
+            wl_marshal_flag_destroy,
         );
 
         const buffer = api.proxy_marshal_flags(
             pool,
-            WL_SHM_POOL_CREATE_BUFFER,
+            wl_shm_pool_create_buffer,
             api.buffer_interface,
             1,
             0,
@@ -276,7 +276,7 @@ const ShmSlot = struct {
             w,
             h,
             @as(i32, @intCast(layout.stride)),
-            WL_SHM_FORMAT_XRGB8888,
+            wl_shm_format_xrgb8888,
         ) orelse return error.ShmBufferCreateFailed;
 
         return .{
@@ -294,17 +294,17 @@ const ShmSlot = struct {
         if (comptime !is_linux) return;
         _ = api.proxy_marshal_flags(
             self.buffer,
-            WL_BUFFER_DESTROY,
+            wl_buffer_destroy,
             null,
             1,
-            WL_MARSHAL_FLAG_DESTROY,
+            wl_marshal_flag_destroy,
         );
         _ = api.proxy_marshal_flags(
             self.pool,
-            WL_SHM_POOL_DESTROY,
+            wl_shm_pool_destroy,
             null,
             1,
-            WL_MARSHAL_FLAG_DESTROY,
+            wl_marshal_flag_destroy,
         );
         std.posix.munmap(self.mapped);
         _ = std.c.close(self.fd);
@@ -328,7 +328,7 @@ fn onRegistryGlobal(
     if (std.mem.eql(u8, std.mem.span(interface), "wl_shm")) {
         state.shm = state.api.proxy_marshal_flags(
             registry,
-            WL_REGISTRY_BIND,
+            wl_registry_bind,
             state.api.shm_interface,
             1,
             0,
@@ -380,7 +380,7 @@ pub const ShmPresenter = struct {
 
         const registry = api.proxy_marshal_flags(
             @ptrCast(display),
-            WL_DISPLAY_GET_REGISTRY,
+            wl_display_get_registry,
             api.registry_interface,
             1,
             0,
@@ -461,7 +461,7 @@ pub const ShmPresenter = struct {
         if (self.buffer_scale != self.applied_buffer_scale) {
             _ = self.api.proxy_marshal_flags(
                 self.surface,
-                WL_SURFACE_SET_BUFFER_SCALE,
+                wl_surface_set_buffer_scale,
                 null,
                 3,
                 0,
@@ -471,7 +471,7 @@ pub const ShmPresenter = struct {
         }
         _ = self.api.proxy_marshal_flags(
             self.surface,
-            WL_SURFACE_ATTACH,
+            wl_surface_attach,
             null,
             1,
             0,
@@ -481,7 +481,7 @@ pub const ShmPresenter = struct {
         );
         _ = self.api.proxy_marshal_flags(
             self.surface,
-            WL_SURFACE_DAMAGE,
+            wl_surface_damage,
             null,
             1,
             0,
@@ -492,7 +492,7 @@ pub const ShmPresenter = struct {
         );
         _ = self.api.proxy_marshal_flags(
             self.surface,
-            WL_SURFACE_COMMIT,
+            wl_surface_commit,
             null,
             1,
             0,
@@ -508,7 +508,7 @@ pub const ShmPresenter = struct {
         if (self.applied_buffer_scale != 1) {
             _ = self.api.proxy_marshal_flags(
                 self.surface,
-                WL_SURFACE_SET_BUFFER_SCALE,
+                wl_surface_set_buffer_scale,
                 null,
                 3,
                 0,

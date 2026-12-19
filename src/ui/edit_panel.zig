@@ -22,11 +22,11 @@ const UiViewModel = view_model.UiViewModel;
 const withAlpha = theme.withAlpha;
 
 /// Default docked width of the edit panel in logical UI points.
-pub const PANEL_WIDTH: f32 = state.EDIT_PANEL_WIDTH;
+pub const panel_width: f32 = state.edit_panel_width;
 /// Inset padding inside the edit panel in logical UI points.
-pub const PANEL_PADDING: f32 = state.EDIT_PANEL_PADDING;
+pub const panel_padding: f32 = state.edit_panel_padding;
 /// Usable content width for adjustment sliders and controls.
-pub const CONTENT_WIDTH: f32 = PANEL_WIDTH - (PANEL_PADDING * 2.0);
+pub const content_width: f32 = panel_width - (panel_padding * 2.0);
 
 fn clipRect(r: FRect, sc: FRect) FRect {
     const rx = @max(r.x, sc.x);
@@ -57,7 +57,7 @@ pub fn renderSlider(
     measure_data: *const MeasureTextUserData,
 ) !void {
     const spec = intents.getSpec(param);
-    const track_w = CONTENT_WIDTH;
+    const track_w = content_width;
     const track_rect = FRect{
         .x = cur_x,
         .y = cur_y + 26.0,
@@ -81,7 +81,7 @@ pub fn renderSlider(
         0.0;
 
     const knob_d: f32 = if (is_active or is_hovered)
-        state.SLIDER_KNOB_ACTIVE_DIAMETER
+        state.slider_knob_active_diameter
     else
         14.0;
     const usable_w = @max(track_w - knob_d, 1.0);
@@ -235,13 +235,13 @@ pub fn renderEditPanel(
         .width = .{ .left = 1 },
     });
 
-    const content_x = panel_rect.x + PANEL_PADDING;
+    const content_x = panel_rect.x + panel_padding;
 
     // Header Row: Title & Action Buttons
     var header_rect = FRect{
         .x = content_x,
         .y = panel_rect.y + 20.0,
-        .w = CONTENT_WIDTH,
+        .w = content_width,
         .h = 28.0,
     };
 
@@ -357,7 +357,7 @@ pub fn renderEditPanel(
     try list.addRect(.{
         .x = content_x,
         .y = panel_rect.y + 64.0,
-        .w = CONTENT_WIDTH,
+        .w = content_width,
         .h = 1.0,
     }, .{
         .background_color = withAlpha(theme.surface0, progress),
@@ -367,7 +367,7 @@ pub fn renderEditPanel(
     const scroll_rect = FRect{
         .x = content_x,
         .y = panel_rect.y + 81.0,
-        .w = CONTENT_WIDTH,
+        .w = content_width,
         .h = @max(0.0, panel_rect.h - 81.0 - 20.0),
     };
 
@@ -395,7 +395,7 @@ pub fn renderEditPanel(
         try list.addText(.{
             .x = content_x,
             .y = cur_y,
-            .w = CONTENT_WIDTH,
+            .w = content_width,
             .h = dom_dims.h,
         }, .{
             .text = domain.label(),
@@ -442,7 +442,7 @@ pub fn renderEditPanel(
             try list.addRect(.{
                 .x = content_x,
                 .y = cur_y,
-                .w = CONTENT_WIDTH,
+                .w = content_width,
                 .h = 1.0,
             }, .{
                 .background_color = withAlpha(theme.surface0, progress),
@@ -480,7 +480,7 @@ test "renderEditPanel emits balanced panel and scroll scissors" {
     };
 
     var list = UiDrawList{ .allocator = frame_alloc };
-    const panel_rect = FRect{ .x = 720, .y = 0, .w = PANEL_WIDTH, .h = 360 };
+    const panel_rect = FRect{ .x = 720, .y = 0, .w = panel_width, .h = 360 };
     const data = MeasureTextUserData{};
     try renderEditPanel(
         &interaction_inst,
@@ -567,7 +567,7 @@ test "renderEditPanel records all slider and header hit rects and NaN safety" {
 
     var list = UiDrawList{ .allocator = frame_alloc };
     // Tall panel keeps all 13 sliders visible inside scroll_rect.
-    const panel_rect = FRect{ .x = 720, .y = 0, .w = PANEL_WIDTH, .h = 1500 };
+    const panel_rect = FRect{ .x = 720, .y = 0, .w = panel_width, .h = 1500 };
     const data = MeasureTextUserData{};
     try renderEditPanel(
         &interaction_inst,

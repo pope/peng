@@ -4,7 +4,7 @@ const std = @import("std");
 
 const c = c_pkg.c;
 
-pub const Event = c.SDL_Event;
+pub const Event = c.SDL_Event; // ziglint-ignore: Z006
 
 /// SDL subsystem initialization bitflags.
 pub const init_flags = struct {

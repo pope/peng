@@ -5,7 +5,7 @@ const MediaEntry = vfs.MediaEntry;
 
 const Vec32 = @Vector(32, u8);
 
-const MAX_RETAINED_CLASS_ARENA_BYTES: usize = 64 * 1024;
+const max_retained_class_arena_bytes: usize = 64 * 1024;
 
 /// Tri-state classification for image triage (inspired by Adobe Lightroom).
 /// Uses enum(u2) for high-density flat array storage (fits in 1 byte per
@@ -630,7 +630,7 @@ pub const TriageMap = struct {
     /// Resets classification arena retaining at most 64 KiB of memory pages.
     fn resetArena(self: *TriageMap) void {
         _ = self.classification_arena.reset(.{
-            .retain_with_limit = MAX_RETAINED_CLASS_ARENA_BYTES,
+            .retain_with_limit = max_retained_class_arena_bytes,
         });
     }
 
@@ -1257,14 +1257,14 @@ test "triage - TriageMap resetArena 64 KiB cap" {
 
     try std.testing.expect(
         map.classification_arena.queryCapacity() >
-            MAX_RETAINED_CLASS_ARENA_BYTES,
+            max_retained_class_arena_bytes,
     );
 
     map.resetArena();
 
     try std.testing.expect(
         map.classification_arena.queryCapacity() <=
-            MAX_RETAINED_CLASS_ARENA_BYTES,
+            max_retained_class_arena_bytes,
     );
 }
 

@@ -40,7 +40,7 @@ pub const DirectionMapping = struct {
     direction: state.DirectionFlags,
 };
 
-pub const DIRECTION_KEY_MAP = [_]DirectionMapping{
+pub const direction_key_map = [_]DirectionMapping{
     .{ .key = .up, .direction = .{ .up = true } },
     .{ .key = .char_k, .direction = .{ .up = true } },
     .{ .key = .down, .direction = .{ .down = true } },
@@ -54,7 +54,7 @@ pub const DIRECTION_KEY_MAP = [_]DirectionMapping{
 /// 16-entry precomputed lookup table of normalized unit direction vectors.
 /// Diagonals are pre-normalized by 1 / sqrt(2) to guarantee uniform
 /// linear travel speed.
-pub const DIRECTION_UNIT_LUT: [16]UnitVec2 = blk: {
+pub const direction_unit_lut: [16]UnitVec2 = blk: {
     var lut: [16]UnitVec2 = undefined;
     const inv_sqrt2: f32 = 0.70710678;
     for (0..16) |i| {
@@ -76,33 +76,33 @@ pub const DIRECTION_UNIT_LUT: [16]UnitVec2 = blk: {
 
 comptime {
     // Statically verify mappings and opposing cancellations
-    for (DIRECTION_KEY_MAP) |entry| {
+    for (direction_key_map) |entry| {
         std.debug.assert(@popCount(entry.direction.raw()) == 1);
     }
     const up_down = (state.DirectionFlags{ .up = true, .down = true }).raw();
-    std.debug.assert(DIRECTION_UNIT_LUT[up_down].y == 0.0);
+    std.debug.assert(direction_unit_lut[up_down].y == 0.0);
 
     const left_right = (state.DirectionFlags{
         .left = true,
         .right = true,
     }).raw();
-    std.debug.assert(DIRECTION_UNIT_LUT[left_right].x == 0.0);
+    std.debug.assert(direction_unit_lut[left_right].x == 0.0);
 
     const up_left = (state.DirectionFlags{ .up = true, .left = true }).raw();
     const inv_sqrt2: f32 = 0.70710678;
-    std.debug.assert(DIRECTION_UNIT_LUT[up_left].x == inv_sqrt2);
-    std.debug.assert(DIRECTION_UNIT_LUT[up_left].y == inv_sqrt2);
+    std.debug.assert(direction_unit_lut[up_left].x == inv_sqrt2);
+    std.debug.assert(direction_unit_lut[up_left].y == inv_sqrt2);
 
     const down_right = (state.DirectionFlags{
         .down = true,
         .right = true,
     }).raw();
-    std.debug.assert(DIRECTION_UNIT_LUT[down_right].x == -inv_sqrt2);
-    std.debug.assert(DIRECTION_UNIT_LUT[down_right].y == -inv_sqrt2);
+    std.debug.assert(direction_unit_lut[down_right].x == -inv_sqrt2);
+    std.debug.assert(direction_unit_lut[down_right].y == -inv_sqrt2);
 }
 
 pub inline fn getDirectionForMappedKey(key: Key) ?state.DirectionFlags {
-    inline for (DIRECTION_KEY_MAP) |entry| {
+    inline for (direction_key_map) |entry| {
         if (entry.key == key) return entry.direction;
     }
     return null;
@@ -130,12 +130,12 @@ pub fn updateDirectionalPan(
         metrics.tap_distance_px > 0.0)
         metrics.tap_distance_px
     else
-        state.PanController.TAP_DISTANCE;
+        state.PanController.tap_distance;
     const raw_glide = metrics.glide_speed_px_per_sec;
     const glide_speed = if (std.math.isFinite(raw_glide) and raw_glide > 0.0)
         raw_glide
     else
-        state.PanController.GLIDE_SPEED;
+        state.PanController.glide_speed;
 
     // 1. Update suppressed mask and detect newly pressed keys this frame
     var pressed_mask: u4 = 0;
@@ -188,7 +188,7 @@ pub fn updateDirectionalPan(
             return null;
         },
         .active => |t| blk: {
-            if (t.remaining_px > state.PanController.TAP_EPSILON_PX) {
+            if (t.remaining_px > state.PanController.tap_epsilon_px) {
                 break :blk t.direction;
             }
             ctrl.clearMotion();
@@ -197,7 +197,7 @@ pub fn updateDirectionalPan(
     };
 
     // 4. Branchless unit vector lookup & cancellation check
-    const dir = DIRECTION_UNIT_LUT[active_flags.raw()];
+    const dir = direction_unit_lut[active_flags.raw()];
     if (dir.x == 0.0 and dir.y == 0.0) {
         ctrl.clearMotion();
         return null;
@@ -213,7 +213,7 @@ pub fn updateDirectionalPan(
                 step_dist = @min(step_dist, t.remaining_px);
             }
             const next_rem = t.remaining_px - step_dist;
-            if (next_rem > state.PanController.TAP_EPSILON_PX) {
+            if (next_rem > state.PanController.tap_epsilon_px) {
                 ctrl.tap = .{
                     .active = .{
                         .direction = t.direction,
@@ -316,7 +316,7 @@ pub fn updateZoomMotion(
             return null;
         },
         .tap => |t| blk: {
-            if (t.remaining_log > state.ZoomController.TAP_EPSILON_LOG) {
+            if (t.remaining_log > state.ZoomController.tap_epsilon_log) {
                 break :blk t.direction;
             }
             ctrl.clearMotion();
@@ -334,8 +334,8 @@ pub fn updateZoomMotion(
         }
     }
 
-    // 4. Calculate log-space displacement at constant GLIDE_RATE
-    var step_log = state.ZoomController.GLIDE_RATE * dt_sec;
+    // 4. Calculate log-space displacement at constant glide_rate
+    var step_log = state.ZoomController.glide_rate * dt_sec;
 
     switch (ctrl.phase) {
         .tap => |t| {
@@ -343,7 +343,7 @@ pub fn updateZoomMotion(
                 step_log = @min(step_log, t.remaining_log);
             }
             const next_rem = t.remaining_log - step_log;
-            if (next_rem > state.ZoomController.TAP_EPSILON_LOG) {
+            if (next_rem > state.ZoomController.tap_epsilon_log) {
                 ctrl.phase = .{
                     .tap = .{
                         .direction = t.direction,
@@ -393,10 +393,10 @@ pub fn mapKeyToAction(
     if (ctx == .viewer_zoomed) {
         if (!mod.ctrl and !mod.shift and !mod.alt and !mod.gui) {
             if (getDirectionForMappedKey(key)) |dir| {
-                const vec = DIRECTION_UNIT_LUT[dir.raw()];
+                const vec = direction_unit_lut[dir.raw()];
                 return .{ .pan_by = .{
-                    .dx = vec.x * state.PanController.TAP_DISTANCE,
-                    .dy = vec.y * state.PanController.TAP_DISTANCE,
+                    .dx = vec.x * state.PanController.tap_distance,
+                    .dy = vec.y * state.PanController.tap_distance,
                 } };
             }
         }
@@ -586,33 +586,33 @@ test "mapKeyToAction aligned with palette action items" {
     );
 }
 
-test "DIRECTION_UNIT_LUT precomputed resolutions" {
+test "direction_unit_lut precomputed resolutions" {
     // 0: Neutral
     try std.testing.expectEqual(
         UnitVec2{ .x = 0.0, .y = 0.0 },
-        DIRECTION_UNIT_LUT[0],
+        direction_unit_lut[0],
     );
 
     // Cardinal directions
     const up_flag = state.DirectionFlags{ .up = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = 0.0, .y = 1.0 },
-        DIRECTION_UNIT_LUT[up_flag.raw()],
+        direction_unit_lut[up_flag.raw()],
     );
     const down_flag = state.DirectionFlags{ .down = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = 0.0, .y = -1.0 },
-        DIRECTION_UNIT_LUT[down_flag.raw()],
+        direction_unit_lut[down_flag.raw()],
     );
     const left_flag = state.DirectionFlags{ .left = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = 1.0, .y = 0.0 },
-        DIRECTION_UNIT_LUT[left_flag.raw()],
+        direction_unit_lut[left_flag.raw()],
     );
     const right_flag = state.DirectionFlags{ .right = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = -1.0, .y = 0.0 },
-        DIRECTION_UNIT_LUT[right_flag.raw()],
+        direction_unit_lut[right_flag.raw()],
     );
 
     // Diagonal corner combinations
@@ -620,34 +620,34 @@ test "DIRECTION_UNIT_LUT precomputed resolutions" {
     const up_left = state.DirectionFlags{ .up = true, .left = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = inv_sqrt2, .y = inv_sqrt2 },
-        DIRECTION_UNIT_LUT[up_left.raw()],
+        direction_unit_lut[up_left.raw()],
     );
     const down_right = state.DirectionFlags{ .down = true, .right = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = -inv_sqrt2, .y = -inv_sqrt2 },
-        DIRECTION_UNIT_LUT[down_right.raw()],
+        direction_unit_lut[down_right.raw()],
     );
     const up_right = state.DirectionFlags{ .up = true, .right = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = -inv_sqrt2, .y = inv_sqrt2 },
-        DIRECTION_UNIT_LUT[up_right.raw()],
+        direction_unit_lut[up_right.raw()],
     );
     const down_left = state.DirectionFlags{ .down = true, .left = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = inv_sqrt2, .y = -inv_sqrt2 },
-        DIRECTION_UNIT_LUT[down_left.raw()],
+        direction_unit_lut[down_left.raw()],
     );
 
     // Opposing cancellations
     const up_down = state.DirectionFlags{ .up = true, .down = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = 0.0, .y = 0.0 },
-        DIRECTION_UNIT_LUT[up_down.raw()],
+        direction_unit_lut[up_down.raw()],
     );
     const left_right = state.DirectionFlags{ .left = true, .right = true };
     try std.testing.expectEqual(
         UnitVec2{ .x = 0.0, .y = 0.0 },
-        DIRECTION_UNIT_LUT[left_right.raw()],
+        direction_unit_lut[left_right.raw()],
     );
     const all_four = state.DirectionFlags{
         .up = true,
@@ -657,7 +657,7 @@ test "DIRECTION_UNIT_LUT precomputed resolutions" {
     };
     try std.testing.expectEqual(
         UnitVec2{ .x = 0.0, .y = 0.0 },
-        DIRECTION_UNIT_LUT[all_four.raw()],
+        direction_unit_lut[all_four.raw()],
     );
 }
 
@@ -666,7 +666,7 @@ test "updateDirectionalPan constant speed cardinal and diagonal motion" {
     const empty_keys = [_]Key{};
 
     const inv_sqrt2: f32 = 0.70710678;
-    const exp_cardinal = state.PanController.GLIDE_SPEED * (16.0 / 1000.0);
+    const exp_cardinal = state.PanController.glide_speed * (16.0 / 1000.0);
     const exp_diagonal = inv_sqrt2 * exp_cardinal;
 
     // 1. Up and Left (Diagonal)
@@ -724,7 +724,7 @@ test "updateDirectionalPan smooth tap completion after key release" {
     var ctrl: PanController = .{};
     const empty_keys = [_]Key{};
 
-    const exp_cardinal = state.PanController.GLIDE_SPEED * (16.0 / 1000.0);
+    const exp_cardinal = state.PanController.glide_speed * (16.0 / 1000.0);
 
     // Frame 0: Key pressed for 1 frame
     const f0 = updateDirectionalPan(
@@ -747,7 +747,7 @@ test "updateDirectionalPan smooth tap completion after key release" {
     // Frame 2: Final frame of smooth tap completes remaining 4.4px
     const f2 = updateDirectionalPan(&ctrl, .{}, &empty_keys, .{}, 16.0);
     try std.testing.expect(f2 != null);
-    const exp_rem = state.PanController.TAP_DISTANCE - (exp_cardinal * 2.0);
+    const exp_rem = state.PanController.tap_distance - (exp_cardinal * 2.0);
     try std.testing.expectApproxEqAbs(exp_rem, f2.?.dy, 0.01);
     try std.testing.expect(!ctrl.isBusy());
 
@@ -755,10 +755,10 @@ test "updateDirectionalPan smooth tap completion after key release" {
     const f3 = updateDirectionalPan(&ctrl, .{}, &empty_keys, .{}, 16.0);
     try std.testing.expectEqual(@as(?PanDelta, null), f3);
 
-    // Total distance is exactly TAP_DISTANCE
+    // Total distance is exactly tap_distance
     const total = f0.?.dy + f1.?.dy + f2.?.dy;
     try std.testing.expectApproxEqAbs(
-        state.PanController.TAP_DISTANCE,
+        state.PanController.tap_distance,
         total,
         0.01,
     );
@@ -767,7 +767,7 @@ test "updateDirectionalPan smooth tap completion after key release" {
 test "updateDirectionalPan continuous hold without pauses or jumps" {
     var ctrl: PanController = .{};
     const empty_keys = [_]Key{};
-    const exp_cardinal = state.PanController.GLIDE_SPEED * (16.0 / 1000.0);
+    const exp_cardinal = state.PanController.glide_speed * (16.0 / 1000.0);
 
     // Every frame during hold moves at the exact same constant speed
     var frame: usize = 0;
@@ -790,7 +790,7 @@ test "updateDirectionalPan seamless orthogonal transition without stutter" {
     const empty_keys = [_]Key{};
 
     const inv_sqrt2: f32 = 0.70710678;
-    const exp_cardinal = state.PanController.GLIDE_SPEED * (16.0 / 1000.0);
+    const exp_cardinal = state.PanController.glide_speed * (16.0 / 1000.0);
     const exp_diagonal = inv_sqrt2 * exp_cardinal;
 
     // 1. Moving Up
@@ -882,18 +882,18 @@ test "updateDirectionalPan custom PanMetrics and invalid-input fallbacks" {
     );
     try std.testing.expect(fallback != null);
     try std.testing.expectApproxEqAbs(
-        state.PanController.GLIDE_SPEED * (16.0 / 1000.0),
+        state.PanController.glide_speed * (16.0 / 1000.0),
         fallback.?.dy,
         0.01,
     );
-    // Releasing the key must finish the tap using the fallback TAP_DISTANCE.
+    // Releasing the key must finish the tap using the fallback tap_distance.
     var fallback_total: f32 = fallback.?.dy;
     for (0..30) |_| {
         const step = updateDirectionalPan(&ctrl, .{}, &empty_keys, bad, 16.0);
         if (step) |s| fallback_total += s.dy;
     }
     try std.testing.expectApproxEqAbs(
-        state.PanController.TAP_DISTANCE,
+        state.PanController.tap_distance,
         fallback_total,
         0.01,
     );
@@ -916,7 +916,7 @@ test "updateZoomMotion constant rate continuous hold" {
     var ctrl: ZoomController = .{};
     const empty_keys = [_]Key{};
     const dt_ms = 16.0;
-    const exp_ratio = @exp(state.ZoomController.GLIDE_RATE * (dt_ms / 1000.0));
+    const exp_ratio = @exp(state.ZoomController.glide_rate * (dt_ms / 1000.0));
 
     var frame: usize = 0;
     var current_zoom: f32 = 2.0;
@@ -967,10 +967,10 @@ test "updateZoomMotion smooth tap completion after key release" {
         }
     }
 
-    // Total compound ratio equals TAP_STEP_RATIO (1.25x)
+    // Total compound ratio equals tap_step_ratio (1.25x)
     const total_ratio = current_zoom / start_zoom;
     try std.testing.expectApproxEqAbs(
-        state.ZoomController.TAP_STEP_RATIO,
+        state.ZoomController.tap_step_ratio,
         total_ratio,
         0.01,
     );
@@ -1313,11 +1313,11 @@ test "updateZoomMotion clamping at bounds preserves suppressed_held" {
     const out_keys = [_]Key{.char_o};
     const in_keys = [_]Key{.char_i};
 
-    // 1. At ZoomFactor.MIN with .in suppressed: tap .char_o keeps .in
+    // 1. At ZoomFactor.min with .in suppressed: tap .char_o keeps .in
     // suppressed and does not trigger an uncommanded zoom on the next frame.
     var ctrl: ZoomController = .{};
     ctrl.suppress(.{ .in = true });
-    const min_z = state.ZoomFactor.MIN;
+    const min_z = state.ZoomFactor.min;
     const min_f0 = updateZoomMotion(
         &ctrl,
         .{ .in = true },
@@ -1346,11 +1346,11 @@ test "updateZoomMotion clamping at bounds preserves suppressed_held" {
     try std.testing.expect(!ctrl.suppressed_held.in);
     try std.testing.expect(!ctrl.isBusy());
 
-    // 2. At ZoomFactor.MAX with .out suppressed: tap .char_i keeps .out
+    // 2. At ZoomFactor.max with .out suppressed: tap .char_i keeps .out
     // suppressed and does not trigger an uncommanded zoom on the next frame.
     ctrl.reset();
     ctrl.suppress(.{ .out = true });
-    const max_z = state.ZoomFactor.MAX;
+    const max_z = state.ZoomFactor.max;
     const max_f0 = updateZoomMotion(
         &ctrl,
         .{ .out = true },

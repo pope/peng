@@ -182,8 +182,8 @@ pub fn computePresetZoom(
     };
 }
 
-/// Restricts zoom factor within safe universal bounds [ZoomFactor.MIN,
-/// ZoomFactor.MAX] to avoid excessive under- or over-magnification.
+/// Restricts zoom factor within safe universal bounds [ZoomFactor.min,
+/// ZoomFactor.max] to avoid excessive under- or over-magnification.
 pub fn clampZoomFactor(factor: f32) ZoomFactor {
     return ZoomFactor.init(factor);
 }
@@ -191,7 +191,7 @@ pub fn clampZoomFactor(factor: f32) ZoomFactor {
 /// Computes the next predefined zoom level in `direction` from `current_zoom`
 /// across the sorted, deduplicated levels `[fit, fill, 1.0, 2.0, 4.0]`. Beyond
 /// the extremes, `.in` doubles and `.out` halves symmetrically, clamped to
-/// `[ZoomFactor.MIN, ZoomFactor.MAX]`.
+/// `[ZoomFactor.min, ZoomFactor.max]`.
 pub fn computeZoomStepTarget(
     current_zoom: f32,
     raw_dims: PhysicalDims,

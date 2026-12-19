@@ -190,16 +190,16 @@ pub fn parseArgs(
                             "Expected {d:.1}-{d:.0} seconds.",
                         .{
                             val,
-                            SlideshowMode.MIN_INTERVAL_S,
-                            SlideshowMode.MAX_INTERVAL_S,
+                            SlideshowMode.min_interval_s,
+                            SlideshowMode.max_interval_s,
                         },
                     );
                 }
                 return error.InvalidSlideshowInterval;
             };
             if (!std.math.isFinite(secs) or
-                secs < SlideshowMode.MIN_INTERVAL_S or
-                secs > SlideshowMode.MAX_INTERVAL_S)
+                secs < SlideshowMode.min_interval_s or
+                secs > SlideshowMode.max_interval_s)
             {
                 if (!builtin.is_test) {
                     std.log.err(
@@ -207,8 +207,8 @@ pub fn parseArgs(
                             "Expected {d:.1}-{d:.0} seconds.",
                         .{
                             val,
-                            SlideshowMode.MIN_INTERVAL_S,
-                            SlideshowMode.MAX_INTERVAL_S,
+                            SlideshowMode.min_interval_s,
+                            SlideshowMode.max_interval_s,
                         },
                     );
                 }

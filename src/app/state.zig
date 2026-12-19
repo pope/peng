@@ -951,7 +951,7 @@ pub const AppState = struct {
         const edit_open = self.viewer.ui.overlays.edit_panel.visible;
         if (edit_open or edit_progress > 0.001) {
             const docked_w =
-                state_pkg.EDIT_PANEL_WIDTH * edit_progress * scale_x;
+                state_pkg.edit_panel_width * edit_progress * scale_x;
             available_width = @max(available_width - docked_w, 1.0);
         }
         return .{
@@ -1181,7 +1181,7 @@ pub const AppState = struct {
         self.viewer.animations.startSpring(
             .palette_reveal,
             0.0,
-            state_pkg.SPRING_OMEGA_PALETTE,
+            state_pkg.spring_omega_palette,
         );
     }
 
@@ -1421,7 +1421,7 @@ pub const AppState = struct {
         self.viewer.animations.startSpring(
             .palette_reveal,
             1.0,
-            state_pkg.SPRING_OMEGA_PALETTE,
+            state_pkg.spring_omega_palette,
         );
         self.viewer.ui.palette.selected_idx = switch (active_type) {
             .files => self.viewer.navigation.current_index orelse 0,
@@ -2075,7 +2075,7 @@ test "AppState.openPath acquires job ticket and epoch for single image" {
     };
 
     try std.testing.expectEqual(@as(u64, 7777), dec.start_time_ms);
-    try std.testing.expect(dec.ticket.job_id < cache.MAX_DECODE_JOBS);
+    try std.testing.expect(dec.ticket.job_id < cache.max_decode_jobs);
     try std.testing.expect(dec.ticket.epoch >= 1);
 
     const job_bit = @as(u16, 1) << dec.ticket.job_id;
@@ -2265,8 +2265,8 @@ test "AppState.getWaitTimeoutMs schedules staging decay and clears when null" {
         state.computeFrameWaitStrategy(1024.0, 768.0, false, false, 1000),
     );
 
-    // Near IDLE_DECAY_MS deadline (500ms remaining)
-    const decay_ms = UploadStagingBuffer.IDLE_DECAY_MS;
+    // Near idle_decay_ms deadline (500ms remaining)
+    const decay_ms = UploadStagingBuffer.idle_decay_ms;
     const near_ms = 1000 + decay_ms - 500;
     try std.testing.expectEqual(
         @as(?i32, 500),
@@ -2612,7 +2612,7 @@ test "AppState.getWaitTimeoutMs gates present settle on stats_panel.visible" {
 
     // (c) After settle() + one settled repaint present -> .idle ->
     // wait_indefinite (zero infinite wakeup loop).
-    const settle_ms = active_ms + state_pkg.PRESENT_IDLE_GAP_MS;
+    const settle_ms = active_ms + state_pkg.present_idle_gap_ms;
     state.frame_metrics.present.settle(settle_ms);
     const ts_settle = std.Io.Timestamp.fromNanoseconds(
         @as(i96, @intCast(settle_ms)) * 1_000_000,

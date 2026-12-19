@@ -32,18 +32,18 @@ pub const DecodeTelemetry = telemetry.DecodeTelemetry;
 pub const DirectionFlags = viewport.DirectionFlags;
 pub const DragState = types.DragState;
 pub const durationToMs = telemetry.durationToMs;
-pub const DURATION_IMAGE_DISSOLVE_MS =
-    animation_state.DURATION_IMAGE_DISSOLVE_MS;
-pub const DURATION_THUMB_CROSSFADE_MS =
-    animation_state.DURATION_THUMB_CROSSFADE_MS;
-pub const SPRING_OMEGA_EDIT_PANEL = animation_state.SPRING_OMEGA_EDIT_PANEL;
-pub const SPRING_OMEGA_PALETTE = animation_state.SPRING_OMEGA_PALETTE;
-pub const SPRING_OMEGA_SNACKBAR = animation_state.SPRING_OMEGA_SNACKBAR;
-pub const SPRING_OMEGA_TITLE_OVERLAY =
-    animation_state.SPRING_OMEGA_TITLE_OVERLAY;
+pub const duration_image_dissolve_ms =
+    animation_state.duration_image_dissolve_ms;
+pub const duration_thumb_crossfade_ms =
+    animation_state.duration_thumb_crossfade_ms;
+pub const spring_omega_edit_panel = animation_state.spring_omega_edit_panel;
+pub const spring_omega_palette = animation_state.spring_omega_palette;
+pub const spring_omega_snackbar = animation_state.spring_omega_snackbar;
+pub const spring_omega_title_overlay =
+    animation_state.spring_omega_title_overlay;
 pub const EasingType = easing.EasingType;
-pub const EDIT_PANEL_PADDING = types.EDIT_PANEL_PADDING;
-pub const EDIT_PANEL_WIDTH = types.EDIT_PANEL_WIDTH;
+pub const edit_panel_padding = types.edit_panel_padding;
+pub const edit_panel_width = types.edit_panel_width;
 pub const EditPanelHit = interaction.EditPanelHit;
 pub const EditPanelState = types.EditPanelState;
 pub const FloatingPanel = types.FloatingPanel;
@@ -57,12 +57,12 @@ pub const ImageEdits = viewport.ImageEdits;
 pub const ImageTransition = types.ImageTransition;
 pub const IngestTelemetry = telemetry.IngestTelemetry;
 pub const InteractionState = interaction.InteractionState;
-pub const LOADING_GRACE_PERIOD_MS = types.LOADING_GRACE_PERIOD_MS;
+pub const loading_grace_period_ms = types.loading_grace_period_ms;
 pub const MediaItem = navigation.MediaItem;
 pub const MediaItemSlice = navigation.MediaItemSlice;
 pub const MipmapTelemetry = telemetry.MipmapTelemetry;
-pub const MIN_SLIDESHOW_DISSOLVE_INTERVAL_S =
-    animation_state.MIN_SLIDESHOW_DISSOLVE_INTERVAL_S;
+pub const min_slideshow_dissolve_interval_s =
+    animation_state.min_slideshow_dissolve_interval_s;
 pub const NavigationState = navigation.NavigationState;
 pub const OverlayState = types.OverlayState;
 pub const PaletteClickHit = interaction.PaletteClickHit;
@@ -70,13 +70,13 @@ pub const PaletteItemHit = interaction.PaletteItemHit;
 pub const PanController = viewport.PanController;
 pub const PanMetrics = viewport.PanMetrics;
 pub const PanTap = viewport.PanTap;
-pub const PRESENT_IDLE_GAP_MS = telemetry.PRESENT_IDLE_GAP_MS;
+pub const present_idle_gap_ms = telemetry.present_idle_gap_ms;
 pub const PresentCadence = telemetry.PresentCadence;
 pub const PresentTracker = telemetry.PresentTracker;
 pub const QuitRequest = types.QuitRequest;
 pub const RenderStats = telemetry.RenderStats;
 pub const ScrollCadence = types.ScrollCadence;
-pub const SLIDER_KNOB_ACTIVE_DIAMETER = types.SLIDER_KNOB_ACTIVE_DIAMETER;
+pub const slider_knob_active_diameter = types.slider_knob_active_diameter;
 pub const SlideshowClock = types.SlideshowClock;
 pub const SlideshowMode = types.SlideshowMode;
 pub const SnackbarDisplay = types.SnackbarDisplay;

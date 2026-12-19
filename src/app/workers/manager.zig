@@ -54,9 +54,9 @@ pub const DecodePriority = enum {
 /// WorkerManager manages background thread lifecycle, active thread counts,
 /// concurrency limits, worker cancellation, and event transport.
 pub const WorkerManager = struct {
-    pub const MAX_QUEUED_THUMB_WRITES: usize = 8;
-    pub const FOREGROUND_BURST_SLOTS: usize = 2;
-    pub const MAX_FOREGROUND_DECODES: usize = 12;
+    pub const max_queued_thumb_writes: usize = 8;
+    pub const foreground_burst_slots: usize = 2;
+    pub const max_foreground_decodes: usize = 12;
 
     /// Cached hardware logical CPU core count queried once at startup to eliminate
     /// per-frame `sysconf` or `/proc/cpuinfo` read syscalls.
@@ -128,7 +128,7 @@ pub const WorkerManager = struct {
     }
 
     /// Enqueues a decoded surface for asynchronous Freedesktop thumbnail
-    /// generation. Bounded to `MAX_QUEUED_THUMB_WRITES` (evicting the oldest
+    /// generation. Bounded to `max_queued_thumb_writes` (evicting the oldest
     /// pending item if full) and executes only when
     /// `active_decode_threads == 0`.
     pub fn enqueueThumbWrite(
@@ -157,7 +157,7 @@ pub const WorkerManager = struct {
                 }
             }
 
-            if (self.thumb_write_queue.items.len >= MAX_QUEUED_THUMB_WRITES) {
+            if (self.thumb_write_queue.items.len >= max_queued_thumb_writes) {
                 var dropped = self.thumb_write_queue.orderedRemove(0);
                 dropped.deinit(allocator);
                 _ = self.thumb_cache_write_queued.fetchSub(1, .monotonic);
@@ -502,12 +502,12 @@ pub const WorkerManager = struct {
     }
 
     /// Calculates the maximum concurrent foreground decode tasks, granting
-    /// `FOREGROUND_BURST_SLOTS` burst headroom above
-    /// `getMaxConcurrentDecodes()` capped at `MAX_FOREGROUND_DECODES`.
+    /// `foreground_burst_slots` burst headroom above
+    /// `getMaxConcurrentDecodes()` capped at `max_foreground_decodes`.
     pub fn getMaxForegroundDecodes(self: *const WorkerManager) usize {
         return @min(
-            MAX_FOREGROUND_DECODES,
-            self.getMaxConcurrentDecodes() + FOREGROUND_BURST_SLOTS,
+            max_foreground_decodes,
+            self.getMaxConcurrentDecodes() + foreground_burst_slots,
         );
     }
 

@@ -134,7 +134,7 @@ pub fn sysUpdateCache(ctx: FrameContext) !void {
         neighbors,
         state.viewer.getTransitionPrevIndex(),
         len,
-        ImageCache.DEFAULT_MAX_VRAM_BYTES,
+        ImageCache.default_max_vram_bytes,
     );
 
     const max_dist = state.cache.getMaxPrefetchDist(neighbors);

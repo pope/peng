@@ -450,7 +450,7 @@ fn finalizeStagedGpuUpload(
             thumb_write,
             res,
             gpu_dev,
-            ImageCache.DEFAULT_MAX_VRAM_BYTES,
+            ImageCache.default_max_vram_bytes,
             &surface_transferred,
         );
         return true;
@@ -595,7 +595,7 @@ fn checkLoadedGpuCrossfade(
             .thumb_crossfade,
             0.0,
             1.0,
-            state_pkg.DURATION_THUMB_CROSSFADE_MS,
+            state_pkg.duration_thumb_crossfade_ms,
             .ease_out_quad,
         );
     }
@@ -607,7 +607,7 @@ fn checkLoadedGpuCrossfade(
                 .image_crossfade,
                 0.0,
                 1.0,
-                state_pkg.DURATION_IMAGE_DISSOLVE_MS,
+                state_pkg.duration_image_dissolve_ms,
                 .ease_in_out_cubic,
             );
         },
@@ -1153,7 +1153,7 @@ test "sysProcessAssetUploads - stamps and decays oversized staging buffer" {
     );
     switch (state.upload_staging.transfer) {
         .allocated => |a| try std.testing.expect(
-            a.capacity > gpu.UploadStagingBuffer.WARM_STAGING_CAP_BYTES,
+            a.capacity > gpu.UploadStagingBuffer.warm_staging_cap_bytes,
         ),
         .unallocated => return error.TestExpectedAllocatedTransfer,
     }
@@ -1170,8 +1170,8 @@ test "sysProcessAssetUploads - stamps and decays oversized staging buffer" {
         state.upload_staging.oversized_since_ms,
     );
 
-    // Frame 3: idle just before IDLE_DECAY_MS elapsed -> retained
-    const decay_ms = gpu.UploadStagingBuffer.IDLE_DECAY_MS;
+    // Frame 3: idle just before idle_decay_ms elapsed -> retained
+    const decay_ms = gpu.UploadStagingBuffer.idle_decay_ms;
     state.workers.active_decode_threads.store(0, .release);
     sysProcessAssetUploads(.{
         .state = &state,
@@ -1187,7 +1187,7 @@ test "sysProcessAssetUploads - stamps and decays oversized staging buffer" {
         .unallocated => return error.TestExpectedAllocatedTransfer,
     }
 
-    // Frame 4: idle at IDLE_DECAY_MS elapsed -> decayed to .unallocated
+    // Frame 4: idle at idle_decay_ms elapsed -> decayed to .unallocated
     sysProcessAssetUploads(.{
         .state = &state,
         .frame_allocator = allocator,
@@ -1276,7 +1276,7 @@ test "toggle_pair_stream on loaded_cpu survives completeGpuUpload" {
             .ingest = .{ .upload_time_ms = 0.1, .memory_size_bytes = 4096 },
         },
         test_gpu.dev,
-        ImageCache.DEFAULT_MAX_VRAM_BYTES,
+        ImageCache.default_max_vram_bytes,
         &transferred0,
     );
 
@@ -1559,7 +1559,7 @@ test "neighbor loaded_cpu with decoding ticket survives completeGpuUpload" {
             .ingest = .{ .upload_time_ms = 0.1, .memory_size_bytes = 4096 },
         },
         test_gpu.dev,
-        ImageCache.DEFAULT_MAX_VRAM_BYTES,
+        ImageCache.default_max_vram_bytes,
         &transferred0,
     );
 

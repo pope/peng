@@ -317,7 +317,7 @@ test "resampleBoxDownscale matches scalar oracle across formats and grids" {
     var prng = std.Random.DefaultPrng.init(0x50454e47_626f7832);
     const rng = prng.random();
 
-    const Cases = [_]struct { bpp: u8, swap: bool, shift: u2 }{
+    const cases = [_]struct { bpp: u8, swap: bool, shift: u2 }{
         .{ .bpp = 4, .swap = false, .shift = 1 },
         .{ .bpp = 3, .swap = false, .shift = 2 },
         .{ .bpp = 3, .swap = true, .shift = 1 },
@@ -331,7 +331,7 @@ test "resampleBoxDownscale matches scalar oracle across formats and grids" {
     var dst_buf: [(5 * 4 + 4) * 4]u8 = undefined;
     var exp_buf: [(5 * 4 + 4) * 4]u8 = undefined;
 
-    inline for (Cases) |cfg| {
+    inline for (cases) |cfg| {
         const src_pitch = src_w * cfg.bpp + 5;
         const dst_pitch = dst_w * 4 + 4;
         const src = src_buf[0 .. src_pitch * src_h];
@@ -422,12 +422,12 @@ test "resampleBilinearFixedToRgba32 matches scalar oracle and clamps edges" {
     var dst_buf: [(9 * 4 + 4) * 7]u8 = undefined;
     var exp_buf: [(9 * 4 + 4) * 7]u8 = undefined;
 
-    const Formats = [_]struct { bpp: u8, swap: bool }{
+    const formats = [_]struct { bpp: u8, swap: bool }{
         .{ .bpp = 4, .swap = false },
         .{ .bpp = 3, .swap = false },
         .{ .bpp = 3, .swap = true },
     };
-    inline for (Formats) |fmt| {
+    inline for (formats) |fmt| {
         const src_pitch = src_w * fmt.bpp + 3;
         const dst_pitch = dst_w * 4 + 4;
         const src = src_buf[0 .. src_pitch * src_h];

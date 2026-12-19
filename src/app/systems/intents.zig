@@ -30,7 +30,7 @@ fn showCustomSnackbar(self: *AppState, msg: []const u8, now_ms: u64) void {
     self.viewer.animations.startSpring(
         .snackbar,
         1.0,
-        state.SPRING_OMEGA_SNACKBAR,
+        state.spring_omega_snackbar,
     );
 }
 
@@ -125,7 +125,7 @@ fn precacheCurrentDirectory(self: *AppState, now_ms: u64) !void {
         self.io,
         .{ .arena = arena, .paths = paths.items },
     )) {
-        var buf: [state.snackbar.MAX_SNACKBAR_LEN]u8 = undefined;
+        var buf: [state.snackbar.max_snackbar_len]u8 = undefined;
         if (std.mem.print(
             &buf,
             "Pre-caching {d} thumbnails in background...",
@@ -382,8 +382,8 @@ fn executeIntent(
             if (!std.math.isFinite(interval)) return;
             const clamped = std.math.clamp(
                 interval,
-                state.SlideshowMode.MIN_INTERVAL_S,
-                state.SlideshowMode.MAX_INTERVAL_S,
+                state.SlideshowMode.min_interval_s,
+                state.SlideshowMode.max_interval_s,
             );
             nav.slideshow = .{
                 .active = .{
@@ -542,7 +542,7 @@ fn executeNavigationIntent(
         self.viewer.animations.startSpring(
             .title_overlay,
             1.0,
-            state.SPRING_OMEGA_TITLE_OVERLAY,
+            state.spring_omega_title_overlay,
         );
     }
 
@@ -647,7 +647,7 @@ fn updateImageCrossfade(
     const should_crossfade = !target_failed and if (is_slideshow)
         switch (nav.slideshow) {
             .active => |s| s.interval_s >=
-                state.MIN_SLIDESHOW_DISSOLVE_INTERVAL_S and
+                state.min_slideshow_dissolve_interval_s and
                 old_entry_loaded,
             .inactive => false,
         }
@@ -672,7 +672,7 @@ fn updateImageCrossfade(
             .image_crossfade,
             0.0,
             1.0,
-            state.DURATION_IMAGE_DISSOLVE_MS,
+            state.duration_image_dissolve_ms,
             .ease_in_out_cubic,
         );
     } else {
@@ -728,7 +728,7 @@ fn setEditPanelVisible(self: *AppState, visible: bool) void {
     self.viewer.animations.startSpring(
         .edit_panel,
         if (visible) 1.0 else 0.0,
-        state.SPRING_OMEGA_EDIT_PANEL,
+        state.spring_omega_edit_panel,
     );
 }
 
@@ -737,7 +737,7 @@ fn setTitlePinned(self: *AppState, pinned: bool) void {
     self.viewer.animations.startSpring(
         .title_overlay,
         if (pinned) 1.0 else 0.0,
-        state.SPRING_OMEGA_TITLE_OVERLAY,
+        state.spring_omega_title_overlay,
     );
 }
 
@@ -748,7 +748,7 @@ fn setSnackbarEnabled(self: *AppState, enabled: bool) void {
         self.viewer.animations.startSpring(
             .snackbar,
             0.0,
-            state.SPRING_OMEGA_SNACKBAR,
+            state.spring_omega_snackbar,
         );
     }
 }
@@ -824,7 +824,7 @@ fn triggerSnackbarForIntent(
         else => null,
     };
 
-    var buf: [state.snackbar.MAX_SNACKBAR_LEN]u8 = undefined;
+    var buf: [state.snackbar.max_snackbar_len]u8 = undefined;
     const msg = rule.format_fn(.{
         .viewport = &self.viewer.viewport,
         .manga_mode = self.viewer.navigation.manga_mode,
@@ -842,7 +842,7 @@ fn triggerSnackbarForIntent(
         self.viewer.animations.startSpring(
             .snackbar,
             1.0,
-            state.SPRING_OMEGA_SNACKBAR,
+            state.spring_omega_snackbar,
         );
     }
 }
@@ -2496,17 +2496,17 @@ test "executeIntent - start_slideshow opens prompt and clamps interval" {
         app_st.viewer.ui.palette.query.items,
     );
 
-    // Clamps below minimum to MIN_INTERVAL_S
+    // Clamps below minimum to min_interval_s
     try executeIntent(&app_st, .{ .start_slideshow_interval = 0.005 }, 1000);
     try std.testing.expectEqual(
-        state.SlideshowMode.MIN_INTERVAL_S,
+        state.SlideshowMode.min_interval_s,
         app_st.viewer.navigation.slideshow.active.interval_s,
     );
 
-    // Clamps above maximum to MAX_INTERVAL_S
+    // Clamps above maximum to max_interval_s
     try executeIntent(&app_st, .{ .start_slideshow_interval = 99999.0 }, 1000);
     try std.testing.expectEqual(
-        state.SlideshowMode.MAX_INTERVAL_S,
+        state.SlideshowMode.max_interval_s,
         app_st.viewer.navigation.slideshow.active.interval_s,
     );
 
@@ -2523,7 +2523,7 @@ test "executeIntent - start_slideshow opens prompt and clamps interval" {
     );
 }
 
-test "executeIntent - zoom_by clamps f32 underflow to ZoomFactor.MIN" {
+test "executeIntent - zoom_by clamps f32 underflow to ZoomFactor.min" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
     var app_st = try AppState.initHeadless(allocator, io);
@@ -2531,7 +2531,7 @@ test "executeIntent - zoom_by clamps f32 underflow to ZoomFactor.MIN" {
 
     app_st.viewer.viewport.mode = .manual;
     app_st.viewer.viewport.zoom_factor = state.ZoomFactor.init(
-        state.ZoomFactor.MIN,
+        state.ZoomFactor.min,
     );
     app_st.viewer.viewport.pan_x = 10.0;
     app_st.viewer.viewport.pan_y = -10.0;
@@ -2545,7 +2545,7 @@ test "executeIntent - zoom_by clamps f32 underflow to ZoomFactor.MIN" {
     );
 
     try std.testing.expectEqual(
-        state.ZoomFactor.MIN,
+        state.ZoomFactor.min,
         app_st.viewer.viewport.zoom_factor.get(),
     );
     try std.testing.expectEqual(@as(f32, 10.0), app_st.viewer.viewport.pan_x);

@@ -204,7 +204,7 @@ fn handlePrecacheCompletedEvent(
 ) void {
     if (!state.viewer.ui.snackbar.enabled or state.display.isHidden()) return;
 
-    var buf: [state_pkg.snackbar.MAX_SNACKBAR_LEN]u8 = undefined;
+    var buf: [state_pkg.snackbar.max_snackbar_len]u8 = undefined;
     const msg = if (res.written > 0 and res.already_valid > 0)
         std.mem.print(
             &buf,
@@ -230,7 +230,7 @@ fn handlePrecacheCompletedEvent(
     state.viewer.animations.startSpring(
         .snackbar,
         1.0,
-        state_pkg.SPRING_OMEGA_SNACKBAR,
+        state_pkg.spring_omega_snackbar,
     );
 }
 

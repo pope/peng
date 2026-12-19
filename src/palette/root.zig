@@ -21,7 +21,7 @@ const palette_action_items = intents.actions.palette_action_items;
 const trimTrailingSeparators = vfs.trimTrailingSeparators;
 
 /// Maximum memory bytes retained across directory arena resets (64 KiB).
-const MAX_RETAINED_DIR_ARENA_BYTES: usize = 64 * 1024;
+const max_retained_dir_arena_bytes: usize = 64 * 1024;
 
 /// Lifecycle state of the command palette modal, coupling visibility and
 /// active mode so closed palettes cannot be closing and vice versa.
@@ -148,11 +148,11 @@ pub const PaletteState = struct {
     }
 
     /// Clears directory items and resets the directory arena up to
-    /// `MAX_RETAINED_DIR_ARENA_BYTES`.
+    /// `max_retained_dir_arena_bytes`.
     pub fn clearDirItems(self: *PaletteState) void {
         self.dir_items = .empty;
         _ = self.dir_arena.reset(.{
-            .retain_with_limit = MAX_RETAINED_DIR_ARENA_BYTES,
+            .retain_with_limit = max_retained_dir_arena_bytes,
         });
     }
 
@@ -903,7 +903,7 @@ pub const PaletteState = struct {
 
 /// Height in logical UI points of the scrollable item list viewport inside the
 /// command palette modal.
-pub const PALETTE_VIEWPORT_HEIGHT_LOGICAL: f32 = 320.0;
+pub const palette_viewport_height_logical: f32 = 320.0;
 
 /// Configuration metadata for palette modals (titles, placeholders,
 /// logical item and viewport heights).
@@ -911,7 +911,7 @@ pub const PaletteConfig = struct {
     title: []const u8,
     placeholder: []const u8,
     base_item_height: f32,
-    viewport_height_logical: f32 = PALETTE_VIEWPORT_HEIGHT_LOGICAL,
+    viewport_height_logical: f32 = palette_viewport_height_logical,
 
     /// Clamps `current_scroll_y` to the valid logical content scroll range
     /// `[-max_scroll, 0.0]` and, when `selection_dirty` is true, adjusts the
@@ -2513,14 +2513,14 @@ test "PaletteState.clearDirItems bounds arena and shrink frees all" {
         },
     });
     try std.testing.expect(
-        state.dir_arena.queryCapacity() > MAX_RETAINED_DIR_ARENA_BYTES,
+        state.dir_arena.queryCapacity() > max_retained_dir_arena_bytes,
     );
 
     state.clearDirItems();
     try std.testing.expectEqual(@as(usize, 0), state.dir_items.items.len);
     try std.testing.expectEqual(@as(usize, 0), state.dir_items.capacity);
     try std.testing.expect(
-        state.dir_arena.queryCapacity() <= MAX_RETAINED_DIR_ARENA_BYTES,
+        state.dir_arena.queryCapacity() <= max_retained_dir_arena_bytes,
     );
 
     state.shrinkToWarmCapacity(alloc);

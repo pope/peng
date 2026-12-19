@@ -17,7 +17,7 @@ fn computeSliderValue(
     track_w: f32,
     mouse_x: f32,
 ) f32 {
-    const knob_d: f32 = state.SLIDER_KNOB_ACTIVE_DIAMETER;
+    const knob_d: f32 = state.slider_knob_active_diameter;
     const usable_w = @max(track_w - knob_d, 1.0);
     const rel_x = mouse_x - track_x;
     const offset_x = rel_x - (knob_d * 0.5);

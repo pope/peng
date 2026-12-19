@@ -33,7 +33,7 @@ pub fn sysUpdateAnimations(ctx: FrameContext) void {
                 anim.startSpring(
                     .title_overlay,
                     0.0,
-                    state_pkg.SPRING_OMEGA_TITLE_OVERLAY,
+                    state_pkg.spring_omega_title_overlay,
                 );
             }
         },
@@ -49,7 +49,7 @@ pub fn sysUpdateAnimations(ctx: FrameContext) void {
                     anim.startSpring(
                         .snackbar,
                         0.0,
-                        state_pkg.SPRING_OMEGA_SNACKBAR,
+                        state_pkg.spring_omega_snackbar,
                     );
                 }
             },
@@ -220,7 +220,7 @@ test "sysUpdateAnimations thumb_crossfade lifecycle" {
         .thumb_crossfade,
         0.0,
         1.0,
-        state_pkg.DURATION_THUMB_CROSSFADE_MS,
+        state_pkg.duration_thumb_crossfade_ms,
         .ease_out_quad,
     );
 
@@ -228,7 +228,7 @@ test "sysUpdateAnimations thumb_crossfade lifecycle" {
     try std.testing.expect(state.viewer.animations.isActive(.thumb_crossfade));
 
     // Tick halfway
-    const half = state_pkg.DURATION_THUMB_CROSSFADE_MS / 2.0;
+    const half = state_pkg.duration_thumb_crossfade_ms / 2.0;
     sysUpdateAnimations(.{
         .state = &state,
         .frame_allocator = allocator,
@@ -386,7 +386,7 @@ test "sysUpdateAnimations image_crossfade settling clears image_transition" {
         .image_crossfade,
         0.0,
         1.0,
-        state_pkg.DURATION_IMAGE_DISSOLVE_MS,
+        state_pkg.duration_image_dissolve_ms,
         .ease_in_out_cubic,
     );
 
@@ -397,7 +397,7 @@ test "sysUpdateAnimations image_crossfade settling clears image_transition" {
     sysUpdateAnimations(.{
         .state = &state,
         .frame_allocator = allocator,
-        .delta_time_ms = state_pkg.DURATION_IMAGE_DISSOLVE_MS / 2.0,
+        .delta_time_ms = state_pkg.duration_image_dissolve_ms / 2.0,
     });
     try std.testing.expect(state.viewer.image_transition != .none);
     try std.testing.expect(state.viewer.animations.get(.image_crossfade) > 0.3);
@@ -407,7 +407,7 @@ test "sysUpdateAnimations image_crossfade settling clears image_transition" {
     sysUpdateAnimations(.{
         .state = &state,
         .frame_allocator = allocator,
-        .delta_time_ms = state_pkg.DURATION_IMAGE_DISSOLVE_MS,
+        .delta_time_ms = state_pkg.duration_image_dissolve_ms,
     });
     try std.testing.expectApproxEqAbs(
         @as(f32, 1.0),

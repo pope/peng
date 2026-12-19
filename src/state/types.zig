@@ -163,14 +163,14 @@ pub const TitleDisplay = union(enum) {
     }
 };
 
-pub const EDIT_PANEL_WIDTH: f32 = 280.0;
-pub const EDIT_PANEL_PADDING: f32 = 16.0;
-pub const SLIDER_KNOB_ACTIVE_DIAMETER: f32 = 16.0;
+pub const edit_panel_width: f32 = 280.0;
+pub const edit_panel_padding: f32 = 16.0;
+pub const slider_knob_active_diameter: f32 = 16.0;
 
 /// Side panel state managing visibility and width for image adjustments.
 pub const EditPanelState = struct {
     visible: bool = false,
-    width: f32 = EDIT_PANEL_WIDTH,
+    width: f32 = edit_panel_width,
 };
 
 /// Floating HUD panel state managing visibility and user-dragged 2D offset
@@ -201,8 +201,8 @@ pub const SlideshowMode = union(enum) {
         clock: SlideshowClock = .unarmed,
     },
 
-    pub const MIN_INTERVAL_S: f32 = 0.1;
-    pub const MAX_INTERVAL_S: f32 = 3600.0;
+    pub const min_interval_s: f32 = 0.1;
+    pub const max_interval_s: f32 = 3600.0;
 
     /// Advances the internal slideshow timer using monotonic `now_ms` (arming
     /// `.running` with `0.0` elapsed on the first unpaused frame); returns
@@ -370,7 +370,7 @@ pub const ImageTransition = union(enum) {
 /// Grace period threshold in milliseconds before displaying "Loading image..."
 /// in the UI. Prevents text flickering when scrubbing through thumbnails or
 /// fast-decoding formats (~2 frames at 60Hz).
-pub const LOADING_GRACE_PERIOD_MS: u64 = 35;
+pub const loading_grace_period_ms: u64 = 35;
 
 /// Navigation cadence tracking whether the user is idle, stepping singly, or
 /// briskly scrolling through images, encapsulating fast-scroll,
@@ -381,18 +381,18 @@ pub const ScrollCadence = union(enum) {
     single_step: u64,
     brisk_scroll: u64,
 
-    pub const FAST_SCROLL_MS: u64 = LOADING_GRACE_PERIOD_MS;
-    pub const CROSSFADE_BYPASS_MS: u64 = 200;
-    pub const SETTLED_PROMOTE_MS: u64 = 250;
+    pub const fast_scroll_ms: u64 = loading_grace_period_ms;
+    pub const crossfade_bypass_ms: u64 = 200;
+    pub const settled_promote_ms: u64 = 250;
 
     /// Records a navigation step at `now_ms`, promoting to `.brisk_scroll`
-    /// when consecutive steps arrive within `CROSSFADE_BYPASS_MS` (200ms).
+    /// when consecutive steps arrive within `crossfade_bypass_ms` (200ms).
     pub fn recordNavigation(self: *ScrollCadence, now_ms: u64) void {
         self.* = switch (self.*) {
             .idle => .{ .single_step = now_ms },
             .single_step, .brisk_scroll => |prev_ms| blk: {
                 if (now_ms >= prev_ms and
-                    (now_ms - prev_ms) < CROSSFADE_BYPASS_MS)
+                    (now_ms - prev_ms) < crossfade_bypass_ms)
                 {
                     break :blk .{ .brisk_scroll = now_ms };
                 }
@@ -402,14 +402,14 @@ pub const ScrollCadence = union(enum) {
     }
 
     /// Returns `true` when navigation is within the active fast-scroll window
-    /// (`FAST_SCROLL_MS` for `.single_step`, `CROSSFADE_BYPASS_MS` for
+    /// (`fast_scroll_ms` for `.single_step`, `crossfade_bypass_ms` for
     /// `.brisk_scroll`).
     pub fn isFastScrolling(self: ScrollCadence, now_ms: u64) bool {
         return switch (self) {
             .idle => false,
-            .single_step => |last_ms| (now_ms -| last_ms) < FAST_SCROLL_MS,
+            .single_step => |last_ms| (now_ms -| last_ms) < fast_scroll_ms,
             .brisk_scroll => |last_ms| (now_ms -| last_ms) <
-                CROSSFADE_BYPASS_MS,
+                crossfade_bypass_ms,
         };
     }
 
@@ -419,7 +419,7 @@ pub const ScrollCadence = union(enum) {
         return switch (self) {
             .idle => false,
             .single_step, .brisk_scroll => |last_ms| (now_ms -| last_ms) <
-                CROSSFADE_BYPASS_MS,
+                crossfade_bypass_ms,
         };
     }
 
@@ -429,27 +429,27 @@ pub const ScrollCadence = union(enum) {
         return switch (self) {
             .idle => true,
             .single_step, .brisk_scroll => |last_ms| (now_ms -| last_ms) >
-                SETTLED_PROMOTE_MS,
+                settled_promote_ms,
         };
     }
 
     /// Returns remaining milliseconds until the next cadence settle boundary
-    /// expires (`FAST_SCROLL_MS` for `.single_step`, `CROSSFADE_BYPASS_MS` for
-    /// `.brisk_scroll`, then `SETTLED_PROMOTE_MS + 1`), or `null` when idle or
+    /// expires (`fast_scroll_ms` for `.single_step`, `crossfade_bypass_ms` for
+    /// `.brisk_scroll`, then `settled_promote_ms + 1`), or `null` when idle or
     /// fully settled.
     pub fn settleTimeoutMs(self: ScrollCadence, now_ms: u64) ?u32 {
         const first_boundary, const last_ms = switch (self) {
             .idle => return null,
-            .single_step => |ms| .{ FAST_SCROLL_MS, ms },
-            .brisk_scroll => |ms| .{ CROSSFADE_BYPASS_MS, ms },
+            .single_step => |ms| .{ fast_scroll_ms, ms },
+            .brisk_scroll => |ms| .{ crossfade_bypass_ms, ms },
         };
         const elapsed = now_ms -| last_ms;
         if (elapsed < first_boundary) {
             const rem = first_boundary - elapsed;
             return @intCast(@min(rem, std.math.maxInt(u32)));
         }
-        if (elapsed <= SETTLED_PROMOTE_MS) {
-            const rem = (SETTLED_PROMOTE_MS + 1) - elapsed;
+        if (elapsed <= settled_promote_ms) {
+            const rem = (settled_promote_ms + 1) - elapsed;
             return @intCast(@min(rem, std.math.maxInt(u32)));
         }
         return null;

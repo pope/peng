@@ -15,16 +15,16 @@ const ZoomPreset = intents.ZoomPreset;
 pub const ZoomFactor = struct {
     value: f32 = 1.0,
 
-    pub const MIN: f32 = 0.001;
-    pub const MAX: f32 = 100.0;
+    pub const min: f32 = 0.001;
+    pub const max: f32 = 100.0;
 
-    /// Initializes a sanitized zoom factor clamped to [MIN, MAX], defaulting to
+    /// Initializes a sanitized zoom factor clamped to [min, max], defaulting to
     /// 1.0 on invalid or non-positive input.
     pub fn init(raw: f32) ZoomFactor {
         if (std.math.isNan(raw) or raw <= 0.0) {
             return .{ .value = 1.0 };
         }
-        return .{ .value = std.math.clamp(raw, MIN, MAX) };
+        return .{ .value = std.math.clamp(raw, min, max) };
     }
 
     /// Returns the active zoom scalar, guaranteed to be positive and non-NaN.
@@ -180,7 +180,7 @@ pub const ViewportParams = struct {
         if (ratio <= 0.0 or !std.math.isFinite(ratio)) return;
         self.mode = .manual;
         const old_zoom = self.zoom_factor.get();
-        const target = @max(ZoomFactor.MIN, old_zoom * ratio);
+        const target = @max(ZoomFactor.min, old_zoom * ratio);
         const new_zoom = ZoomFactor.init(target);
         self.zoom_factor = new_zoom;
         const applied_ratio = new_zoom.get() / old_zoom;
@@ -377,31 +377,31 @@ pub const PanTap = union(enum) {
 /// Resolved physical-pixel pan travel and glide velocity for the current
 /// viewport dimensions, display DPI scale, and image overflow ratio.
 pub const PanMetrics = struct {
-    tap_distance_px: f32 = PanController.TAP_DISTANCE,
-    glide_speed_px_per_sec: f32 = PanController.GLIDE_SPEED,
+    tap_distance_px: f32 = PanController.tap_distance,
+    glide_speed_px_per_sec: f32 = PanController.glide_speed,
 
-    const TAP_VIEWPORT_FRACTION: f32 = 0.05;
-    const GLIDE_VIEWPORT_RATE: f32 = 1.2; // Geometric viewport spans / sec
-    const MIN_BASE_TAP_DISTANCE_LOGICAL: f32 = 30.0;
-    const MIN_BASE_GLIDE_SPEED_LOGICAL: f32 = 600.0;
-    const OVERFLOW_SCALE_MIN: f32 = 0.5;
-    const OVERFLOW_RAMP_START: f32 = 1.0;
-    const OVERFLOW_RAMP_END: f32 = 3.0;
+    const tap_viewport_fraction: f32 = 0.05;
+    const glide_viewport_rate: f32 = 1.2; // Geometric viewport spans / sec
+    const min_base_tap_distance_logical: f32 = 30.0;
+    const min_base_glide_speed_logical: f32 = 600.0;
+    const overflow_scale_min: f32 = 0.5;
+    const overflow_ramp_start: f32 = 1.0;
+    const overflow_ramp_end: f32 = 3.0;
 
-    /// Computes the smoothstep speed multiplier in `[OVERFLOW_SCALE_MIN, 1.0]`
-    /// across `[OVERFLOW_RAMP_START, OVERFLOW_RAMP_END]` so panning stays calm
+    /// Computes the smoothstep speed multiplier in `[overflow_scale_min, 1.0]`
+    /// across `[overflow_ramp_start, overflow_ramp_end]` so panning stays calm
     /// when barely zoomed past fit-to-window and reaches full speed zoomed in.
     pub fn overflowScale(overflow_ratio: f32) f32 {
         if (std.math.isPositiveInf(overflow_ratio)) return 1.0;
-        if (!std.math.isFinite(overflow_ratio)) return OVERFLOW_SCALE_MIN;
+        if (!std.math.isFinite(overflow_ratio)) return overflow_scale_min;
         const t = std.math.clamp(
-            (overflow_ratio - OVERFLOW_RAMP_START) /
-                (OVERFLOW_RAMP_END - OVERFLOW_RAMP_START),
+            (overflow_ratio - overflow_ramp_start) /
+                (overflow_ramp_end - overflow_ramp_start),
             0.0,
             1.0,
         );
         const smooth = t * t * (3.0 - 2.0 * t);
-        return OVERFLOW_SCALE_MIN + (1.0 - OVERFLOW_SCALE_MIN) * smooth;
+        return overflow_scale_min + (1.0 - overflow_scale_min) * smooth;
     }
 
     /// Derives physical-pixel tap distance and glide speed from physical
@@ -413,8 +413,8 @@ pub const PanMetrics = struct {
     ) PanMetrics {
         const safe_dpi = DpiScale.init(dpi.x, dpi.y);
         const dpi_factor = @max(safe_dpi.x, safe_dpi.y);
-        const min_base_tap = MIN_BASE_TAP_DISTANCE_LOGICAL * dpi_factor;
-        const min_base_glide = MIN_BASE_GLIDE_SPEED_LOGICAL * dpi_factor;
+        const min_base_tap = min_base_tap_distance_logical * dpi_factor;
+        const min_base_glide = min_base_glide_speed_logical * dpi_factor;
         const scale = overflowScale(overflow_ratio);
 
         const view = view_dims.asPositive() orelse return .{
@@ -423,9 +423,9 @@ pub const PanMetrics = struct {
         };
 
         const ref_span = @sqrt(view.w) * @sqrt(view.h);
-        const base_tap = @max(ref_span * TAP_VIEWPORT_FRACTION, min_base_tap);
+        const base_tap = @max(ref_span * tap_viewport_fraction, min_base_tap);
         const base_glide = @max(
-            ref_span * GLIDE_VIEWPORT_RATE,
+            ref_span * glide_viewport_rate,
             min_base_glide,
         );
         return .{
@@ -441,9 +441,9 @@ pub const PanController = struct {
     prev_held: DirectionFlags = .{},
     suppressed_held: DirectionFlags = .{},
 
-    pub const TAP_DISTANCE: f32 = 30.0;
-    pub const TAP_EPSILON_PX: f32 = 0.001;
-    pub const GLIDE_SPEED: f32 = 800.0; // Default physical pixels per second
+    pub const tap_distance: f32 = 30.0;
+    pub const tap_epsilon_px: f32 = 0.001;
+    pub const glide_speed: f32 = 800.0; // Default physical pixels per second
 
     /// Clears active smooth tap and held motion state.
     pub inline fn clearMotion(self: *PanController) void {
@@ -480,7 +480,7 @@ pub const PanController = struct {
             .active => |tap| blk: {
                 self.tap = .idle;
                 if (!std.math.isFinite(tap.remaining_px) or
-                    tap.remaining_px <= TAP_EPSILON_PX)
+                    tap.remaining_px <= tap_epsilon_px)
                 {
                     break :blk null;
                 }
@@ -555,10 +555,10 @@ pub const ZoomController = struct {
     prev_held: ZoomFlags = .{},
     suppressed_held: ZoomFlags = .{},
 
-    pub const TAP_STEP_RATIO: f32 = 1.25;
-    pub const TAP_LOG_DISTANCE: f32 = 0.22314355; // @log(1.25)
-    pub const TAP_EPSILON_LOG: f32 = 0.0001;
-    pub const GLIDE_RATE: f32 = 1.5; // Log units/sec (~4.5x per sec on hold)
+    pub const tap_step_ratio: f32 = 1.25;
+    pub const tap_log_distance: f32 = 0.22314355; // @log(1.25)
+    pub const tap_epsilon_log: f32 = 0.0001;
+    pub const glide_rate: f32 = 1.5; // Log units/sec (~4.5x per sec on hold)
 
     /// Clears active zoom tap and held motion state.
     pub inline fn clearMotion(self: *ZoomController) void {
@@ -591,7 +591,7 @@ pub const ZoomController = struct {
         self.phase = .{
             .tap = .{
                 .direction = dir,
-                .remaining_log = TAP_LOG_DISTANCE,
+                .remaining_log = tap_log_distance,
             },
         };
     }
@@ -605,7 +605,7 @@ pub const ZoomController = struct {
             .tap => |tap| blk: {
                 self.phase = .idle;
                 if (!std.math.isFinite(tap.remaining_log) or
-                    tap.remaining_log <= TAP_EPSILON_LOG)
+                    tap.remaining_log <= tap_epsilon_log)
                 {
                     break :blk null;
                 }
@@ -646,7 +646,7 @@ test "PanController and ZoomController settleTap complete motion in 1 step" {
     const z_ratio = zoom.settleTap() orelse return error.TestUnexpectedNull;
     try std.testing.expect(!zoom.isBusy());
     try std.testing.expectApproxEqAbs(
-        ZoomController.TAP_STEP_RATIO,
+        ZoomController.tap_step_ratio,
         z_ratio,
         1e-4,
     );
@@ -655,7 +655,7 @@ test "PanController and ZoomController settleTap complete motion in 1 step" {
     vp.zoomBy(z_ratio);
     try std.testing.expectEqual(ZoomMode.manual, vp.mode);
     try std.testing.expectApproxEqAbs(
-        @as(f32, 0.9 * ZoomController.TAP_STEP_RATIO),
+        @as(f32, 0.9 * ZoomController.tap_step_ratio),
         vp.zoom_factor.get(),
         1e-4,
     );
@@ -1046,7 +1046,7 @@ test "ViewportParams.clampPan keeps image within viewport bounds" {
 test "PanMetrics.fromViewport scales with viewport size, DPI, and overflow" {
     const dpi_1x = DpiScale.init(1.0, 1.0);
     const dpi_2x = DpiScale.init(2.0, 2.0);
-    const full_overflow = PanMetrics.OVERFLOW_RAMP_END;
+    const full_overflow = PanMetrics.overflow_ramp_end;
 
     // 1080p @ 1x at full zoom (overflow >= 3.0): sqrt(1920*1080) = 1440
     const m_1080p = PanMetrics.fromViewport(
@@ -1072,12 +1072,12 @@ test "PanMetrics.fromViewport scales with viewport size, DPI, and overflow" {
         1.0,
     );
     try std.testing.expectApproxEqAbs(
-        m_1080p.tap_distance_px * PanMetrics.OVERFLOW_SCALE_MIN,
+        m_1080p.tap_distance_px * PanMetrics.overflow_scale_min,
         m_barely.tap_distance_px,
         0.01,
     );
     try std.testing.expectApproxEqAbs(
-        m_1080p.glide_speed_px_per_sec * PanMetrics.OVERFLOW_SCALE_MIN,
+        m_1080p.glide_speed_px_per_sec * PanMetrics.overflow_scale_min,
         m_barely.glide_speed_px_per_sec,
         0.01,
     );
@@ -1096,15 +1096,15 @@ test "PanMetrics.fromViewport scales with viewport size, DPI, and overflow" {
 
     // Clamping & non-finite overflowScale edge cases
     try std.testing.expectEqual(
-        PanMetrics.OVERFLOW_SCALE_MIN,
+        PanMetrics.overflow_scale_min,
         PanMetrics.overflowScale(-10.0),
     );
     try std.testing.expectEqual(
-        PanMetrics.OVERFLOW_SCALE_MIN,
+        PanMetrics.overflow_scale_min,
         PanMetrics.overflowScale(-std.math.inf(f32)),
     );
     try std.testing.expectEqual(
-        PanMetrics.OVERFLOW_SCALE_MIN,
+        PanMetrics.overflow_scale_min,
         PanMetrics.overflowScale(std.math.nan(f32)),
     );
     try std.testing.expectEqual(
@@ -1148,12 +1148,12 @@ test "PanMetrics.fromViewport scales with viewport size, DPI, and overflow" {
         full_overflow,
     );
     try std.testing.expectApproxEqAbs(
-        PanMetrics.MIN_BASE_TAP_DISTANCE_LOGICAL * 2.0,
+        PanMetrics.min_base_tap_distance_logical * 2.0,
         m_tiny.tap_distance_px,
         0.01,
     );
     try std.testing.expectApproxEqAbs(
-        PanMetrics.MIN_BASE_GLIDE_SPEED_LOGICAL * 2.0,
+        PanMetrics.min_base_glide_speed_logical * 2.0,
         m_tiny.glide_speed_px_per_sec,
         0.01,
     );
@@ -1165,11 +1165,11 @@ test "PanMetrics.fromViewport scales with viewport size, DPI, and overflow" {
         full_overflow,
     );
     try std.testing.expectEqual(
-        PanMetrics.MIN_BASE_TAP_DISTANCE_LOGICAL,
+        PanMetrics.min_base_tap_distance_logical,
         m_bad.tap_distance_px,
     );
     try std.testing.expectEqual(
-        PanMetrics.MIN_BASE_GLIDE_SPEED_LOGICAL,
+        PanMetrics.min_base_glide_speed_logical,
         m_bad.glide_speed_px_per_sec,
     );
 }

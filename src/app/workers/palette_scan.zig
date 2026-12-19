@@ -14,7 +14,7 @@ const scanFolderContents = vfs.scanFolderContents;
 const WorkerManager = manager.WorkerManager;
 
 /// Maximum memory bytes retained across Stage 1 walk-up arena resets (64 KiB).
-const MAX_RETAINED_STAGE1_ARENA_BYTES: usize = 64 * 1024;
+const max_retained_stage1_arena_bytes: usize = 64 * 1024;
 
 /// Arguments passed to the background palette directory scan worker thread.
 pub const PaletteScanArgs = struct {
@@ -151,7 +151,7 @@ pub fn paletteScanWorker(args: *PaletteScanArgs) void {
             );
             entries = .empty;
             _ = arena.reset(.{
-                .retain_with_limit = MAX_RETAINED_STAGE1_ARENA_BYTES,
+                .retain_with_limit = max_retained_stage1_arena_bytes,
             });
             break :blk 0;
         };
@@ -189,7 +189,7 @@ pub fn paletteScanWorker(args: *PaletteScanArgs) void {
         curr_dir = next_dir;
         entries = .empty;
         _ = arena.reset(.{
-            .retain_with_limit = MAX_RETAINED_STAGE1_ARENA_BYTES,
+            .retain_with_limit = max_retained_stage1_arena_bytes,
         });
     }
 

@@ -4,8 +4,6 @@
     .rules = .{
         // Prefer type annotation with anonymous struct initializer.
         .Z004 = .{ .enabled = false },
-        // Variable and constant names should be snake_case.
-        .Z006 = .{ .enabled = false },
         // Prefer `.{...}` when type is known from context.
         .Z010 = .{ .enabled = false },
         // Deprecated standard library calls.

@@ -202,7 +202,7 @@ pub fn sysUpdateViewport(
             const edit_progress = state.viewer.animations.get(.edit_panel);
             const edit_open = state.viewer.ui.overlays.edit_panel.visible;
             const docked_w: f32 = if (edit_open or edit_progress > 0.001)
-                state_pkg.EDIT_PANEL_WIDTH * edit_progress
+                state_pkg.edit_panel_width * edit_progress
             else
                 0.0;
             const logical_center =

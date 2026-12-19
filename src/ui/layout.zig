@@ -60,7 +60,7 @@ pub fn renderFrame(
     interaction.beginFrameLayout();
 
     const edit_progress = ui_model.anim(.edit_panel);
-    const docked_w = edit_panel.PANEL_WIDTH * edit_progress;
+    const docked_w = edit_panel.panel_width * edit_progress;
 
     const available_width = @max(width - docked_w, 1.0);
 
@@ -766,7 +766,7 @@ fn renderImageCanvas(
         .none => {
             if (entry.inflight.startTimeMs()) |start_ms| {
                 const elapsed = ui_model.current_time_ms -| start_ms;
-                const show_loading = elapsed > state.LOADING_GRACE_PERIOD_MS;
+                const show_loading = elapsed > state.loading_grace_period_ms;
                 const font_size: u16 = 22;
 
                 if (show_loading) {
@@ -1193,8 +1193,8 @@ test "renderImageCanvas loading grace period across InFlightState variants" {
     );
     try std.testing.expectEqual(@as(usize, 0), draw_list.commands.items.len);
 
-    // 2. Active variants suppress loading text at <= LOADING_GRACE_PERIOD_MS
-    // and emit loading text once elapsed > LOADING_GRACE_PERIOD_MS.
+    // 2. Active variants suppress loading text at <= loading_grace_period_ms
+    // and emit loading text once elapsed > loading_grace_period_ms.
     const active_states = [_]cache.InFlightState{
         .{
             .queued_decode = .{ .start_time_ms = 100 },
@@ -1213,7 +1213,7 @@ test "renderImageCanvas loading grace period across InFlightState variants" {
         const entry = CacheEntry{ .inflight = inf_state };
 
         draw_list.commands.clearRetainingCapacity();
-        model.current_time_ms = 100 + state.LOADING_GRACE_PERIOD_MS;
+        model.current_time_ms = 100 + state.loading_grace_period_ms;
         try renderImageCanvas(
             &draw_list,
             model,
@@ -1230,7 +1230,7 @@ test "renderImageCanvas loading grace period across InFlightState variants" {
         );
 
         draw_list.commands.clearRetainingCapacity();
-        model.current_time_ms = 100 + state.LOADING_GRACE_PERIOD_MS + 1;
+        model.current_time_ms = 100 + state.loading_grace_period_ms + 1;
         try renderImageCanvas(
             &draw_list,
             model,

@@ -24,7 +24,7 @@ pub const MediaItem = struct {
 pub const MediaItemSlice = std.MultiArrayList(MediaItem).Slice;
 
 /// Maximum memory bytes retained across directory arena resets (256 KiB).
-const MAX_RETAINED_DIR_ARENA_BYTES: usize = 256 * 1024;
+const max_retained_dir_arena_bytes: usize = 256 * 1024;
 
 const Vec8 = @Vector(8, u32);
 
@@ -80,7 +80,7 @@ pub const NavigationState = struct {
     /// Resets directory arena retaining at most 256 KiB of memory pages.
     pub fn resetDirectoryArena(self: *NavigationState) void {
         _ = self.directory_arena.reset(.{
-            .retain_with_limit = MAX_RETAINED_DIR_ARENA_BYTES,
+            .retain_with_limit = max_retained_dir_arena_bytes,
         });
     }
 
@@ -1111,13 +1111,13 @@ test "NavigationState resetDirectoryArena bounds page retention" {
     @memset(big_buf, 0xaa);
 
     try std.testing.expect(
-        nav.directory_arena.queryCapacity() > MAX_RETAINED_DIR_ARENA_BYTES,
+        nav.directory_arena.queryCapacity() > max_retained_dir_arena_bytes,
     );
 
     nav.resetDirectoryArena();
 
     try std.testing.expect(
-        nav.directory_arena.queryCapacity() <= MAX_RETAINED_DIR_ARENA_BYTES,
+        nav.directory_arena.queryCapacity() <= max_retained_dir_arena_bytes,
     );
 }
 

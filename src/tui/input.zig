@@ -22,7 +22,7 @@ comptime {
 }
 
 /// Scroll wheel step in logical units per terminal wheel tick, matching Peng's
-/// `MOUSE_WHEEL_SCROLL_MULTIPLIER` cadence.
+/// `mouse_wheel_scroll_multiplier` cadence.
 pub const wheel_scroll_step: f32 = 6.0;
 
 /// Mapped Peng key and normalized modifier state for a single `vaxis.Key`.
@@ -65,7 +65,7 @@ const CodepointMapping = struct {
 };
 
 fn mapCodepoint(cp: u21) ?CodepointMapping {
-    const KeyTag = @typeInfo(Key).@"enum".tag_type;
+    const KeyTag = @typeInfo(Key).@"enum".tag_type; // ziglint-ignore: Z006
     return switch (cp) {
         vaxis.Key.escape => .{ .key = .escape },
         vaxis.Key.enter, vaxis.Key.kp_enter => .{ .key = .return_key },

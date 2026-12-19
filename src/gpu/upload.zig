@@ -15,12 +15,12 @@ const UploadMode = state_pkg.UploadMode;
 /// Reusable GPU staging buffers for texture uploads, eliminating allocation
 /// and deallocation churn on every frame by retaining and geometrically
 /// growing transfer and storage buffers. Buffers up to
-/// `WARM_STAGING_CAP_BYTES` (96 MiB) remain warm across frames; oversized
-/// buffers decay back to `.unallocated` after `IDLE_DECAY_MS` (30000 ms) of
+/// `warm_staging_cap_bytes` (96 MiB) remain warm across frames; oversized
+/// buffers decay back to `.unallocated` after `idle_decay_ms` (30000 ms) of
 /// upload and decode inactivity.
 pub const UploadStagingBuffer = struct {
-    pub const WARM_STAGING_CAP_BYTES: usize = 96 * 1024 * 1024;
-    pub const IDLE_DECAY_MS: u64 = 30_000;
+    pub const warm_staging_cap_bytes: usize = 96 * 1024 * 1024;
+    pub const idle_decay_ms: u64 = 30_000;
 
     transfer: sdl.gpu.RetainedTransferBuffer = .unallocated,
     storage: sdl.gpu.RetainedBuffer = .unallocated,
@@ -49,14 +49,14 @@ pub const UploadStagingBuffer = struct {
     fn isTransferOversized(self: UploadStagingBuffer) bool {
         return switch (self.transfer) {
             .unallocated => false,
-            .allocated => |a| a.capacity > WARM_STAGING_CAP_BYTES,
+            .allocated => |a| a.capacity > warm_staging_cap_bytes,
         };
     }
 
     fn isStorageOversized(self: UploadStagingBuffer) bool {
         return switch (self.storage) {
             .unallocated => false,
-            .allocated => |a| a.capacity > WARM_STAGING_CAP_BYTES,
+            .allocated => |a| a.capacity > warm_staging_cap_bytes,
         };
     }
 
@@ -64,9 +64,9 @@ pub const UploadStagingBuffer = struct {
         return self.isTransferOversized() or self.isStorageOversized();
     }
 
-    /// Releases retained staging buffers exceeding `WARM_STAGING_CAP_BYTES`
-    /// back to `.unallocated` after `IDLE_DECAY_MS` of upload and decode
-    /// inactivity while keeping buffers at or below `WARM_STAGING_CAP_BYTES`
+    /// Releases retained staging buffers exceeding `warm_staging_cap_bytes`
+    /// back to `.unallocated` after `idle_decay_ms` of upload and decode
+    /// inactivity while keeping buffers at or below `warm_staging_cap_bytes`
     /// warm. Returns `true` if any buffer was released.
     pub fn maybeShrinkIdle(
         self: *UploadStagingBuffer,
@@ -86,13 +86,13 @@ pub const UploadStagingBuffer = struct {
             self.oversized_since_ms = now_ms;
             return false;
         };
-        if (now_ms -| since < IDLE_DECAY_MS) {
+        if (now_ms -| since < idle_decay_ms) {
             return false;
         }
         switch (self.transfer) {
             .unallocated => {},
             .allocated => |a| {
-                if (a.capacity > WARM_STAGING_CAP_BYTES) {
+                if (a.capacity > warm_staging_cap_bytes) {
                     dev.releaseTransferBuffer(a.handle);
                     self.transfer = .unallocated;
                 }
@@ -101,7 +101,7 @@ pub const UploadStagingBuffer = struct {
         switch (self.storage) {
             .unallocated => {},
             .allocated => |a| {
-                if (a.capacity > WARM_STAGING_CAP_BYTES) {
+                if (a.capacity > warm_staging_cap_bytes) {
                     dev.releaseBuffer(a.handle);
                     self.storage = .unallocated;
                 }
@@ -115,7 +115,7 @@ pub const UploadStagingBuffer = struct {
     /// or `null` when no oversized buffer decay is pending.
     pub fn decayTimeoutMs(self: UploadStagingBuffer, now_ms: u64) ?u32 {
         const since = self.oversized_since_ms orelse return null;
-        const rem = IDLE_DECAY_MS -| (now_ms -| since);
+        const rem = idle_decay_ms -| (now_ms -| since);
         return @intCast(@max(1, rem));
     }
 
@@ -1262,7 +1262,7 @@ test "uploadSurfaceToGpu - compute pipeline unpacks RGB24 and BGR24 pixels" {
 }
 
 test "UploadStagingBuffer.decayTimeoutMs reports remaining cooldown" {
-    const decay_ms = UploadStagingBuffer.IDLE_DECAY_MS;
+    const decay_ms = UploadStagingBuffer.idle_decay_ms;
     const decay_u32: u32 = @intCast(decay_ms);
     var staging = UploadStagingBuffer{};
     try std.testing.expectEqual(@as(?u32, null), staging.decayTimeoutMs(1000));
@@ -1303,7 +1303,7 @@ test "UploadStagingBuffer.decayTimeoutMs reports remaining cooldown" {
 }
 
 test "UploadStagingBuffer.maybeShrinkIdle keeps warm and decays oversized" {
-    const decay_ms = UploadStagingBuffer.IDLE_DECAY_MS;
+    const decay_ms = UploadStagingBuffer.idle_decay_ms;
     graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer graphics.quitSdlCore();
 
@@ -1317,10 +1317,10 @@ test "UploadStagingBuffer.maybeShrinkIdle keeps warm and decays oversized" {
     var staging = UploadStagingBuffer{};
     defer staging.deinit(dev);
 
-    // Buffers <= WARM_STAGING_CAP_BYTES remain warm
+    // Buffers <= warm_staging_cap_bytes remain warm
     try std.testing.expect(staging.getOrCreateTransferBuffer(
         dev,
-        UploadStagingBuffer.WARM_STAGING_CAP_BYTES,
+        UploadStagingBuffer.warm_staging_cap_bytes,
     ) != null);
     try std.testing.expect(staging.getOrCreateStorageBuffer(
         dev,
@@ -1343,7 +1343,7 @@ test "UploadStagingBuffer.maybeShrinkIdle keeps warm and decays oversized" {
     // Grow transfer buffer past cap while keeping storage warm at 4 MiB
     try std.testing.expect(staging.getOrCreateTransferBuffer(
         dev,
-        UploadStagingBuffer.WARM_STAGING_CAP_BYTES + 4096,
+        UploadStagingBuffer.warm_staging_cap_bytes + 4096,
     ) != null);
     try std.testing.expect(!staging.maybeShrinkIdle(dev, 1000, true));
     try std.testing.expectEqual(@as(?u64, 1000), staging.oversized_since_ms);
@@ -1352,7 +1352,7 @@ test "UploadStagingBuffer.maybeShrinkIdle keeps warm and decays oversized" {
     try std.testing.expect(!staging.maybeShrinkIdle(dev, 3000, false));
     try std.testing.expectEqual(@as(?u64, 3000), staging.oversized_since_ms);
 
-    // Just before IDLE_DECAY_MS elapsed -> retained
+    // Just before idle_decay_ms elapsed -> retained
     try std.testing.expect(
         !staging.maybeShrinkIdle(dev, 3000 + decay_ms - 1, true),
     );
@@ -1361,7 +1361,7 @@ test "UploadStagingBuffer.maybeShrinkIdle keeps warm and decays oversized" {
         .unallocated => return error.TestExpectedAllocatedTransfer,
     }
 
-    // At IDLE_DECAY_MS elapsed -> oversized transfer released, warm kept
+    // At idle_decay_ms elapsed -> oversized transfer released, warm kept
     try std.testing.expect(
         staging.maybeShrinkIdle(dev, 3000 + decay_ms, true),
     );
@@ -1377,7 +1377,7 @@ test "UploadStagingBuffer.maybeShrinkIdle keeps warm and decays oversized" {
 }
 
 test "UploadStagingBuffer.maybeShrinkIdle decays oversized storage only" {
-    const decay_ms = UploadStagingBuffer.IDLE_DECAY_MS;
+    const decay_ms = UploadStagingBuffer.idle_decay_ms;
     graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer graphics.quitSdlCore();
 
@@ -1397,10 +1397,10 @@ test "UploadStagingBuffer.maybeShrinkIdle decays oversized storage only" {
     ) != null);
     try std.testing.expect(staging.getOrCreateStorageBuffer(
         dev,
-        UploadStagingBuffer.WARM_STAGING_CAP_BYTES + 4096,
+        UploadStagingBuffer.warm_staging_cap_bytes + 4096,
     ) != null);
 
-    // Stamp at timestamp 0; retained before IDLE_DECAY_MS, released at it
+    // Stamp at timestamp 0; retained before idle_decay_ms, released at it
     try std.testing.expect(!staging.maybeShrinkIdle(dev, 0, true));
     try std.testing.expectEqual(@as(?u64, 0), staging.oversized_since_ms);
     try std.testing.expect(!staging.maybeShrinkIdle(dev, decay_ms - 1, true));

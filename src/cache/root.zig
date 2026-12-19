@@ -629,7 +629,7 @@ pub fn calcCyclicDistance(
 }
 
 /// Maximum concurrent background decode jobs tracked in the pinned table.
-pub const MAX_DECODE_JOBS: usize = 16;
+pub const max_decode_jobs: usize = 16;
 
 /// Zero-allocation ticket binding a decode job to a pinned atomic epoch slot.
 pub const JobTicket = struct {
@@ -657,7 +657,7 @@ pub const ImageCache = struct {
     next_texture_upload_id: u64 = 1,
 
     /// Pinned array of atomic job epochs for zero-allocation cancellation.
-    job_epochs: [MAX_DECODE_JOBS]std.atomic.Value(u32) = @splat(.init(1)),
+    job_epochs: [max_decode_jobs]std.atomic.Value(u32) = @splat(.init(1)),
     /// Bitmask tracking active job IDs (0..15).
     job_alloc_mask: u16 = 0,
 
@@ -865,7 +865,7 @@ pub const ImageCache = struct {
         entry.deinit(gpu_device);
     }
 
-    pub const DEFAULT_MAX_VRAM_BYTES: usize = 1024 * 1024 * 1024;
+    pub const default_max_vram_bytes: usize = 1024 * 1024 * 1024;
 
     fn entryVramBytes(entry: CacheEntry) usize {
         return switch (entry.resident.asset) {
@@ -1794,8 +1794,8 @@ test "ImageCache - Job ticket allocation, reuse and epoch incrementing" {
     var cache = ImageCache{};
 
     // Allocate all 16 job tickets
-    var tickets: [MAX_DECODE_JOBS]JobTicket = undefined;
-    for (0..MAX_DECODE_JOBS) |i| {
+    var tickets: [max_decode_jobs]JobTicket = undefined;
+    for (0..max_decode_jobs) |i| {
         tickets[i] = cache.allocJob().?;
         try std.testing.expectEqual(@as(u4, @intCast(i)), tickets[i].job_id);
         try std.testing.expectEqual(@as(u32, 1), tickets[i].epoch);

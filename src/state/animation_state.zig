@@ -17,19 +17,19 @@ pub const CHANNEL_COUNT: usize =
     @typeInfo(AnimationChannel).@"enum".field_names.len;
 
 /// Standard animation duration constants.
-pub const DURATION_THUMB_CROSSFADE_MS: f32 = 120.0;
-pub const DURATION_IMAGE_DISSOLVE_MS: f32 = 200.0;
-pub const MIN_SLIDESHOW_DISSOLVE_INTERVAL_S: f32 = 0.5;
+pub const duration_thumb_crossfade_ms: f32 = 120.0;
+pub const duration_image_dissolve_ms: f32 = 200.0;
+pub const min_slideshow_dissolve_interval_s: f32 = 0.5;
 
 /// Critically-damped spring angular frequencies (`omega`, rad/s) for spatial
 /// UI chrome channels. Higher values settle faster with zero overshoot.
-pub const SPRING_OMEGA_PALETTE: f32 = 28.0;
-pub const SPRING_OMEGA_EDIT_PANEL: f32 = 24.0;
-pub const SPRING_OMEGA_TITLE_OVERLAY: f32 = 26.0;
-pub const SPRING_OMEGA_SNACKBAR: f32 = 26.0;
+pub const spring_omega_palette: f32 = 28.0;
+pub const spring_omega_edit_panel: f32 = 24.0;
+pub const spring_omega_title_overlay: f32 = 26.0;
+pub const spring_omega_snackbar: f32 = 26.0;
 
-const SPRING_SETTLE_POS_EPS: f32 = 0.002;
-const SPRING_SETTLE_VEL_EPS: f32 = 0.01;
+const spring_settle_pos_eps: f32 = 0.002;
+const spring_settle_vel_eps: f32 = 0.01;
 
 fn defaultChannelValue(channel: AnimationChannel) f32 {
     return switch (channel) {
@@ -127,8 +127,8 @@ pub const AnimationState = struct {
         const current_val = self.values[idx];
         const vel = self.velocities[idx];
         if (omega <= 0.0 or
-            (@abs(current_val - target) < SPRING_SETTLE_POS_EPS and
-                @abs(vel) < SPRING_SETTLE_VEL_EPS))
+            (@abs(current_val - target) < spring_settle_pos_eps and
+                @abs(vel) < spring_settle_vel_eps))
         {
             self.setImmediate(channel, target);
             return;
@@ -228,8 +228,8 @@ pub const AnimationState = struct {
                 const x_next = (x0 + c2 * dt_s) * decay;
                 const v_next = (c2 - omega * (x0 + c2 * dt_s)) * decay;
 
-                if (@abs(x_next) < SPRING_SETTLE_POS_EPS and
-                    @abs(v_next) < SPRING_SETTLE_VEL_EPS)
+                if (@abs(x_next) < spring_settle_pos_eps and
+                    @abs(v_next) < spring_settle_vel_eps)
                 {
                     self.values[idx] = target;
                     self.velocities[idx] = 0.0;
@@ -435,19 +435,19 @@ test "AnimationState image_crossfade channel transitions" {
     try std.testing.expectEqual(@as(f32, 1.0), anim.get(.image_crossfade));
     try std.testing.expect(!anim.isActive(.image_crossfade));
 
-    // Start transition from 0.0 to 1.0 over DURATION_IMAGE_DISSOLVE_MS with .ease_in_out_cubic
-    anim.startFrom(.image_crossfade, 0.0, 1.0, DURATION_IMAGE_DISSOLVE_MS, .ease_in_out_cubic);
+    // Start transition from 0.0 to 1.0 over duration_image_dissolve_ms with .ease_in_out_cubic
+    anim.startFrom(.image_crossfade, 0.0, 1.0, duration_image_dissolve_ms, .ease_in_out_cubic);
     try std.testing.expect(anim.isActive(.image_crossfade));
     try std.testing.expect(anim.hasActiveAnimations());
     try std.testing.expectEqual(@as(f32, 0.0), anim.get(.image_crossfade));
 
     // Advance 50%: with ease_in_out_cubic, 50% time evaluates to exactly 0.5
-    anim.tick(DURATION_IMAGE_DISSOLVE_MS / 2.0);
+    anim.tick(duration_image_dissolve_ms / 2.0);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), anim.get(.image_crossfade), 0.001);
     try std.testing.expect(anim.isActive(.image_crossfade));
 
     // Advance remaining 50%: settles at 1.0
-    anim.tick(DURATION_IMAGE_DISSOLVE_MS / 2.0);
+    anim.tick(duration_image_dissolve_ms / 2.0);
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), anim.get(.image_crossfade), 0.001);
     try std.testing.expect(!anim.isActive(.image_crossfade));
     try std.testing.expect(!anim.hasActiveAnimations());
@@ -455,7 +455,7 @@ test "AnimationState image_crossfade channel transitions" {
 
 test "AnimationState critically-damped spring preserves velocity and settles" {
     var anim = AnimationState{};
-    anim.startSpring(.edit_panel, 1.0, SPRING_OMEGA_EDIT_PANEL);
+    anim.startSpring(.edit_panel, 1.0, spring_omega_edit_panel);
     try std.testing.expect(anim.isActive(.edit_panel));
 
     // Step forward 50ms: moves toward 1.0 with positive velocity, no overshoot
@@ -467,7 +467,7 @@ test "AnimationState critically-damped spring preserves velocity and settles" {
     try std.testing.expect(vel_before > 0.0);
 
     // Mid-flight reversal preserves velocity instead of snapping to zero
-    anim.startSpring(.edit_panel, 0.0, SPRING_OMEGA_EDIT_PANEL);
+    anim.startSpring(.edit_panel, 0.0, spring_omega_edit_panel);
     try std.testing.expectEqual(vel_before, anim.velocities[idx]);
 
     // Ticking forward smoothly decelerates, reverses, and settles cleanly at 0

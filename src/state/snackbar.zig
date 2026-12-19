@@ -16,7 +16,7 @@ const ViewMode = triage.ViewMode;
 const ViewportParams = viewport.ViewportParams;
 
 /// Maximum length of a snackbar notification message in bytes.
-pub const MAX_SNACKBAR_LEN: usize = 64;
+pub const max_snackbar_len: usize = 64;
 
 /// Category of action or function triggering a snackbar notification.
 pub const SnackbarTrigger = enum(u8) {
@@ -155,7 +155,7 @@ fn formatViewMode(ctx: SnackbarContext, buf: []u8) []const u8 {
 }
 
 /// Master declarative table of snackbar notification rules.
-pub const DEFAULT_SNACKBAR_RULES = [_]SnackbarRule{
+pub const default_snackbar_rules = [_]SnackbarRule{
     .{
         .trigger = .filter,
         .duration_ms = 1800,
@@ -276,7 +276,7 @@ pub fn findRule(intent: AppIntent) ?SnackbarRule {
         },
         else => {
             const intent_tag = std.meta.activeTag(intent);
-            inline for (DEFAULT_SNACKBAR_RULES) |rule| {
+            inline for (default_snackbar_rules) |rule| {
                 for (rule.intents) |tag| {
                     if (tag == intent_tag) return rule;
                 }
@@ -296,7 +296,7 @@ pub const SnackbarPhase = union(enum) {
 
 /// Notification payload stored in the active variant of `SnackbarNotification`.
 pub const ActiveNotification = struct {
-    message_buf: [MAX_SNACKBAR_LEN]u8 = @splat(0),
+    message_buf: [max_snackbar_len]u8 = @splat(0),
     message_len: u8 = 0,
     phase: SnackbarPhase,
 };
@@ -320,7 +320,7 @@ pub const SnackbarState = struct {
         var active = ActiveNotification{
             .phase = .{ .visible = timeout_ms },
         };
-        const copy_len = @min(text.len, MAX_SNACKBAR_LEN);
+        const copy_len = @min(text.len, max_snackbar_len);
         @memcpy(active.message_buf[0..copy_len], text[0..copy_len]);
         active.message_len = @intCast(copy_len);
         self.notification = .{ .active = active };
@@ -370,7 +370,7 @@ pub const SnackbarState = struct {
 
 test "Snackbar formatters produce expected text" {
     var vp = ViewportParams{};
-    var buf: [MAX_SNACKBAR_LEN]u8 = undefined;
+    var buf: [max_snackbar_len]u8 = undefined;
 
     // Filter
     vp.scale_filter = .mitchell;

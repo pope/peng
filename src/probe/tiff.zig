@@ -90,21 +90,21 @@ const TiffTag = enum(u16) {
 const NewSubfileType = struct {
     /// Primary full-resolution image (raw Bayer sensor CFA array in RAW
     /// containers).
-    const FULL_RESOLUTION: u32 = 0x00000000;
+    const full_resolution: u32 = 0x00000000;
     /// Reduced-resolution version of another image in this file
     /// (thumbnail or medium preview).
-    const REDUCED_IMAGE: u32 = 0x00000001;
+    const reduced_image: u32 = 0x00000001;
     /// Multi-page document page.
-    const PAGE: u32 = 0x00000002;
+    const page: u32 = 0x00000002;
     /// Transparency / alpha mask.
-    const MASK: u32 = 0x00000004;
+    const mask: u32 = 0x00000004;
     /// Alternative processed preview image (Adobe DNG 1.2+).
-    const PREVIEW_IMAGE: u32 = 0x00010000;
+    const preview_image: u32 = 0x00010000;
 
     /// Checks if this subfile represents a reduced-resolution preview or
     /// thumbnail.
     inline fn isReducedImage(val: u32) bool {
-        return (val & REDUCED_IMAGE) != 0;
+        return (val & reduced_image) != 0;
     }
 };
 
