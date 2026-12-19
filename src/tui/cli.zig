@@ -293,8 +293,12 @@ pub fn printHelp(
         \\  --log-file <PATH>      Write debug logs to a file instead of muting
         \\  -h, --help             Show this help message
         \\
-    , .{termgfx.protocolModesString(environ_map)}) catch {};
-    w.interface.flush() catch {};
+    , .{termgfx.protocolModesString(environ_map)}) catch |err| {
+        std.log.warn("Failed to write peng-tui usage: {}", .{err});
+    };
+    w.interface.flush() catch |err| {
+        std.log.warn("Failed to flush peng-tui usage: {}", .{err});
+    };
 }
 
 test "parseArgs parses all flags and positional path" {

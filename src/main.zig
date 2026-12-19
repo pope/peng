@@ -413,12 +413,28 @@ const AppGraphicsAndState = struct {
         // in-place and places a `null` entry inside the startup slice bounds
         // stored in `std.Io.Threaded`, triggering an `unwrapNull` panic and
         // mutex deadlock if `scanEnviron` runs lazily after SDL initialization.
-        _ = std.Options.debug_io.vtable.progressParentFile(
+        if (std.Options.debug_io.vtable.progressParentFile(
             std.Options.debug_io.userdata,
-        ) catch {};
-        _ = proc_init.io.vtable.progressParentFile(
+        )) |_| {} else |err| switch (err) {
+            error.EnvironmentVariableMissing,
+            error.UnsupportedOperation,
+            => {},
+            error.UnrecognizedFormat => std.log.debug(
+                "ZIG_PROGRESS has unrecognized format during debug_io warmup",
+                .{},
+            ),
+        }
+        if (proc_init.io.vtable.progressParentFile(
             proc_init.io.userdata,
-        ) catch {};
+        )) |_| {} else |err| switch (err) {
+            error.EnvironmentVariableMissing,
+            error.UnsupportedOperation,
+            => {},
+            error.UnrecognizedFormat => std.log.debug(
+                "ZIG_PROGRESS has unrecognized format during io warmup",
+                .{},
+            ),
+        }
 
         // 1. Parse command line arguments
         var parsed = switch (app_config.cli.parseCommandLineArgs(
@@ -880,8 +896,12 @@ fn exportClassificationsToStdout(
         &stdout_write_buf,
     );
 
-    nav.writeSelectionsTsv(&stdout_writer.interface) catch {};
-    _ = stdout_writer.interface.flush() catch {};
+    nav.writeSelectionsTsv(&stdout_writer.interface) catch |err| {
+        std.log.warn("Failed to write selections TSV: {}", .{err});
+    };
+    stdout_writer.interface.flush() catch |err| {
+        std.log.warn("Failed to flush selections TSV: {}", .{err});
+    };
 }
 
 /// Application entry point: initializes state and graphics, enters the primary

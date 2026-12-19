@@ -99,7 +99,12 @@ pub const NavigationState = struct {
                 self.first_seq_id = 0;
                 self.out_of_order_slot = null;
             } else {
-                self.items.setCapacity(gpa, target_cap) catch {};
+                self.items.setCapacity(gpa, target_cap) catch |err| {
+                    std.log.debug(
+                        "Failed to shrink navigation item capacity: {}",
+                        .{err},
+                    );
+                };
             }
         }
     }

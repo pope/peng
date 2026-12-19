@@ -78,10 +78,11 @@ fn tuiLogFn(
     args: anytype,
 ) void {
     if (tui_log_file_enabled.load(.acquire)) {
-        const io = tui_log_io.?;
-        tui_log_mutex.lockUncancelable(io);
-        defer tui_log_mutex.unlock(io);
-        if (tui_log_file) |file| {
+        const write_err: ?anyerror = blk: {
+            const io = tui_log_io.?;
+            tui_log_mutex.lockUncancelable(io);
+            defer tui_log_mutex.unlock(io);
+            const file = tui_log_file orelse break :blk null;
             var buf: [2048]u8 = undefined;
             var w = file.writerStreaming(io, &buf);
             const lvl = comptime message_level.asText();
@@ -89,9 +90,21 @@ fn tuiLogFn(
                 lvl ++ ": "
             else
                 lvl ++ "(" ++ @tagName(scope) ++ "): ";
-            w.interface.print(prefix ++ format ++ "\n", args) catch {};
-            w.interface.flush() catch {};
+            w.interface.print(prefix ++ format ++ "\n", args) catch |err| {
+                break :blk w.err orelse err;
+            };
+            w.interface.flush() catch |err| break :blk w.err orelse err;
             return;
+        };
+        if (write_err) |err| {
+            if (!tui_log_muted.load(.acquire)) {
+                std.log.defaultLog(
+                    .err,
+                    .default,
+                    "Failed to write to log file: {}",
+                    .{err},
+                );
+            }
         }
     }
     if (tui_log_muted.load(.acquire)) return;
@@ -174,7 +187,7 @@ const TermSignalGuard = if (has_posix_signals) struct {
             const n = pipe_read.readStreaming(io, &.{&buf}) catch return;
             if (n == 0 or stopping_flag.load(.acquire)) return;
             if (received_sig.load(.acquire) != 0) {
-                _ = loop.tryPostEvent(.terminate_signal) catch {};
+                postTuiEvent(loop, .terminate_signal);
                 return;
             }
         }
@@ -329,9 +342,19 @@ fn parseProcessArgs(init: std.process.Init) !TuiCliArgs {
     return tui.cli.parseArgs(init.gpa, raw.items);
 }
 
+fn postTuiEvent(loop: *vaxis.Loop(TuiEvent), event: TuiEvent) void {
+    _ = loop.tryPostEvent(event) catch |err| {
+        std.log.debug("Failed to post {s} TUI event: {}", .{
+            @tagName(event),
+            err,
+        });
+        return;
+    };
+}
+
 fn wakeVaxisLoop(ptr: *anyopaque) void {
     const loop: *vaxis.Loop(TuiEvent) = @ptrCast(@alignCast(ptr));
-    _ = loop.tryPostEvent(.worker_ready) catch {};
+    postTuiEvent(loop, .worker_ready);
 }
 
 const ImageQuadContext = struct {
@@ -1069,7 +1092,7 @@ const tui_native_codecs: NativeCodecs = .{
 
 fn notifyFrameEncoded(ctx: *anyopaque) void {
     const loop: *vaxis.Loop(TuiEvent) = @ptrCast(@alignCast(ctx));
-    _ = loop.tryPostEvent(.frame_encoded) catch {};
+    postTuiEvent(loop, .frame_encoded);
 }
 
 fn wantsGpuRgb24Pack(
@@ -1312,7 +1335,7 @@ fn timerWakeTask(
     delay_ms: i32,
 ) void {
     io.sleep(.fromMilliseconds(@intCast(delay_ms)), .awake) catch return;
-    _ = loop.tryPostEvent(.timer_tick) catch {};
+    postTuiEvent(loop, .timer_tick);
 }
 
 /// Entry point for the `peng-tui` GPU-accelerated terminal image viewer.
@@ -1395,8 +1418,12 @@ pub fn main(init: std.process.Init) !void {
             if (selections_tsv) |tsv| {
                 var out_buf: [4096]u8 = undefined;
                 var out_w = std.Io.File.stdout().writerStreaming(io, &out_buf);
-                out_w.interface.writeAll(tsv) catch {};
-                out_w.interface.flush() catch {};
+                out_w.interface.writeAll(tsv) catch |err| {
+                    std.log.warn("Failed to write selections TSV: {}", .{err});
+                };
+                out_w.interface.flush() catch |err| {
+                    std.log.warn("Failed to flush selections TSV: {}", .{err});
+                };
             }
         },
         .signal => |sig| {
@@ -1991,7 +2018,9 @@ const TuiSession = struct {
                 self.vx,
                 self.tty.writer(),
             );
-            self.tty.writer().flush() catch {};
+            self.tty.writer().flush() catch |err| {
+                std.log.warn("Failed to flush TTY writer: {}", .{err});
+            };
         }
         self.pres.last_ui_key = null;
         self.last_vp_sig = null;

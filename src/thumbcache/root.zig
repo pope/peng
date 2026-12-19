@@ -1296,7 +1296,12 @@ pub fn precachePathsParallel(
         for (0..worker_count) |_| {
             group.async(io, ParallelPrecacheContext.workerTask, .{&ctx});
         }
-        group.await(io) catch {};
+        group.await(io) catch |err| {
+            std.log.warn(
+                "Thumbnail precache worker group wait failed: {}",
+                .{err},
+            );
+        };
     }
 
     return .{

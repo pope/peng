@@ -575,8 +575,12 @@ fn emitKittyReuseDelete(tty_writer: *std.Io.Writer) void {
         tty_writer,
         .{ .by_id = .{ .id = kitty_reuse_image_id, .free_data = true } },
         .direct,
-    ) catch {};
-    tty_writer.flush() catch {};
+    ) catch |err| {
+        std.log.warn("Failed to emit Kitty delete command: {}", .{err});
+    };
+    tty_writer.flush() catch |err| {
+        std.log.warn("Failed to flush Kitty delete command: {}", .{err});
+    };
 }
 
 /// Emits a Kitty delete-image (`a=d,d=i,i=1,q=2`) escape sequence for the
@@ -589,8 +593,12 @@ pub fn emitKittyDeleteFallback(
         tty_writer,
         .{ .by_id = .{ .id = 1, .free_data = false } },
         transport,
-    ) catch {};
-    tty_writer.flush() catch {};
+    ) catch |err| {
+        std.log.warn("Failed to emit Kitty delete command: {}", .{err});
+    };
+    tty_writer.flush() catch |err| {
+        std.log.warn("Failed to flush Kitty delete command: {}", .{err});
+    };
 }
 
 /// Transmits a local Kitty SHM or temp-file transfer through `vaxis`, cleaning

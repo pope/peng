@@ -665,7 +665,7 @@ test "sysUpdateCache - active image without thumb decodes in fast scroll" {
     }
 
     // Await the .active_fast_scroll worker and verify single-pass fallthrough
-    state.workers.group.await(io) catch {};
+    try state.workers.group.await(io);
     var image_seen = false;
     while (state.workers.event_queue.pop()) |ev_val| {
         var ev = ev_val;
@@ -1378,7 +1378,7 @@ test "sysUpdateCache - brisk scroll keeps staged thumb until settled" {
         },
     }
 
-    state.workers.group.await(io) catch {};
+    try state.workers.group.await(io);
     var full_seen = false;
     while (state.workers.event_queue.pop()) |ev_val| {
         var ev = ev_val;

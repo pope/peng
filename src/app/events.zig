@@ -509,7 +509,12 @@ fn handleDirectoryScanResultEvent(
         nav.items.ensureTotalCapacity(
             state.allocator,
             nav.count() +| result_data.paths.len,
-        ) catch {};
+        ) catch |err| {
+            std.log.debug(
+                "Failed to reserve navigation capacity: {}",
+                .{err},
+            );
+        };
         if (can_transfer_arena) {
             std.mem.swap(
                 std.heap.ArenaAllocator,
@@ -557,7 +562,12 @@ fn handleDirectoryScanResultEvent(
         nav.items.ensureTotalCapacity(
             state.allocator,
             result_data.paths.len,
-        ) catch {};
+        ) catch |err| {
+            std.log.debug(
+                "Failed to reserve navigation capacity: {}",
+                .{err},
+            );
+        };
         for (result_data.paths) |item| {
             const is_target = target_idx_in_dir == null and
                 item.matchesTarget(result_data.target_path);

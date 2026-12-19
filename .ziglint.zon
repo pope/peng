@@ -1,8 +1,0 @@
-.{
-    // Temporarily disabled rules with existing violations; remove each entry
-    // as its dedicated cleanup CL lands.
-    .rules = .{
-        // Empty `catch {}` block suppresses errors.
-        .Z026 = .{ .enabled = false },
-    },
-}

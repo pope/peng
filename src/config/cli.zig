@@ -361,7 +361,9 @@ fn printHelpString(io: std.Io, text: []const u8) void {
         &stdout_write_buf,
     );
     if (stdout_writer.interface.writeAll(text)) {
-        stdout_writer.interface.flush() catch {};
+        stdout_writer.interface.flush() catch |err| {
+            std.log.warn("Failed to flush help text to stdout: {}", .{err});
+        };
     } else |_| {
         std.debug.print("{s}", .{text});
     }
@@ -1114,8 +1116,12 @@ pub fn printPreviewHelp(
             thumb_cache_modes_string ++ ")\n" ++
             "      --no-thumb-cache      Disable XDG shared thumbnail cache\n",
         .{termgfx.protocolModesString(environ_map)},
-    ) catch {};
-    w.interface.flush() catch {};
+    ) catch |err| {
+        std.log.warn("Failed to write preview usage: {}", .{err});
+    };
+    w.interface.flush() catch |err| {
+        std.log.warn("Failed to flush preview usage: {}", .{err});
+    };
 }
 
 fn parsePreviewArgsIterator(

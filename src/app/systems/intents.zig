@@ -1680,7 +1680,7 @@ test "sysExecuteIntents - refresh avoids aliasing and uses archive source" {
         .frame_allocator = allocator,
         .delta_time_ms = 16.0,
     });
-    app_st.workers.group.await(io) catch {};
+    try app_st.workers.group.await(io);
     try testing.expectEqualStrings(
         sub_dir,
         app_st.viewer.navigation.last_scanned_dir.items,
@@ -1706,7 +1706,7 @@ test "sysExecuteIntents - refresh avoids aliasing and uses archive source" {
         .frame_allocator = allocator,
         .delta_time_ms = 16.0,
     });
-    app_st.workers.group.await(io) catch {};
+    try app_st.workers.group.await(io);
     try testing.expectEqualStrings(
         comics_dir,
         app_st.viewer.navigation.last_scanned_dir.items,

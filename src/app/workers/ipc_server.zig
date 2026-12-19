@@ -276,7 +276,12 @@ test "acceptIpcConnections - accepts command and exits cleanly on wakeup" {
             if (now_ns >= deadline.nanoseconds) {
                 return error.TestTimeoutWaitingForIpcCommand;
             }
-            std.Thread.yield() catch {};
+            std.Thread.yield() catch |err| {
+                std.log.debug(
+                    "Thread yield failed while waiting for IPC command: {}",
+                    .{err},
+                );
+            };
         }
     }
 

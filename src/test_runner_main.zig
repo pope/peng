@@ -1463,7 +1463,12 @@ fn verifyPengTuiPtySession(
             break;
         }
         if (rc > 0 and !made_progress) {
-            std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};
+            std.Io.sleep(io, .fromMilliseconds(10), .awake) catch |err| {
+                std.log.debug(
+                    "Test runner poll sleep interrupted: {}",
+                    .{err},
+                );
+            };
         }
     }
 
