@@ -106,10 +106,11 @@ test "CancellationToken - Aborts immediately when job epoch is incremented" {
 
 test "EventWaker.callback invokes wake_fn across threads" {
     const Counter = struct {
+        const Self = @This();
         wakes: std.atomic.Value(u32) = .init(0),
 
         fn onWake(ptr: *anyopaque) void {
-            const self: *@This() = @ptrCast(@alignCast(ptr));
+            const self: *Self = @ptrCast(@alignCast(ptr));
             _ = self.wakes.fetchAdd(1, .release);
         }
 

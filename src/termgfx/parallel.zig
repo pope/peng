@@ -71,10 +71,11 @@ pub fn parallelRanges(
 test "parallelRanges covers all indices exactly once for inline and fan-out" {
     const io = std.testing.io;
     const Ctx = struct {
+        const Self = @This();
         hits: []std.atomic.Value(u32),
         worker_hits: []std.atomic.Value(u32),
         fn fill(
-            self: @This(),
+            self: Self,
             worker_idx: usize,
             start: usize,
             end: usize,

@@ -146,11 +146,12 @@ pub fn encodeParallel(
     }
 
     const Ctx = struct {
+        const Self = @This();
         dst: []u8,
         src: []const u8,
 
         fn work(
-            self: @This(),
+            self: Self,
             _: usize,
             start_triplet: usize,
             end_triplet: usize,

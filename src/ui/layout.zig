@@ -148,11 +148,12 @@ pub fn renderFrame(
     );
 
     const RenderContext = struct {
+        const Self = @This();
         view_params: state.ViewportParams,
         render_commands: []const renderer.UiCommand,
 
         fn buildPacket(
-            ctx: @This(),
+            ctx: Self,
             build_ctx: PacketBuildContext,
         ) anyerror!RenderPacket {
             return renderer.buildRenderPacket(

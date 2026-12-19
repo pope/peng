@@ -549,8 +549,10 @@ pub fn LazyPipeline(comptime Handle: type) type {
         ready: Handle,
         failed,
 
+        const Self = @This();
+
         /// Returns the compiled pipeline handle if ready, or `null` otherwise.
-        pub inline fn get(self: @This()) ?Handle {
+        pub inline fn get(self: Self) ?Handle {
             return switch (self) {
                 .ready => |p| p,
                 .uninitialized, .failed => null,

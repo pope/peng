@@ -904,6 +904,7 @@ test "buildRenderPacket and executeFrame emit TextureRef image batch" {
     });
 
     const ProbeCtx = struct {
+        const Self = @This();
         commands: []const UiCommand,
         view_params: ViewportParams,
         vertex_count: usize = 0,
@@ -913,7 +914,7 @@ test "buildRenderPacket and executeFrame emit TextureRef image batch" {
         alpha_byte: u8 = 0,
 
         fn build(
-            ctx: *@This(),
+            ctx: *Self,
             build_ctx: PacketBuildContext,
         ) anyerror!RenderPacket {
             const pkt = try buildRenderPacket(

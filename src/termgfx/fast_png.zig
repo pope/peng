@@ -612,6 +612,7 @@ pub fn encodeFastPngParallelAlloc(
     const max_w = parallel.workerCount();
 
     const FilterCtx = struct {
+        const Self = @This();
         src: []const u8,
         dst: []u8,
         src_pitch: usize,
@@ -621,7 +622,7 @@ pub fn encodeFastPngParallelAlloc(
         rgb24: bool,
         row_filter: PngFilter,
 
-        fn work(self: @This(), _: usize, start_y: usize, end_y: usize) void {
+        fn work(self: Self, _: usize, start_y: usize, end_y: usize) void {
             for (start_y..end_y) |y| {
                 const src_off = y * self.src_pitch;
                 const dst_off = y * self.dst_row_len;
@@ -744,6 +745,7 @@ pub fn encodeFilteredPngParallelAlloc(
     defer for (&strip_outs) |*s| s.deinit(allocator);
 
     const FlateCtx = struct {
+        const Self = @This();
         alloc: std.mem.Allocator,
         src: []const u8,
         png_mode: FastPngMode,
@@ -754,7 +756,7 @@ pub fn encodeFilteredPngParallelAlloc(
         errs: *[parallel.default_max_workers]?anyerror,
 
         fn work(
-            self: @This(),
+            self: Self,
             worker_idx: usize,
             start: usize,
             end: usize,

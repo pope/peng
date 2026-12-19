@@ -582,7 +582,8 @@ const ArchiveKey = struct {
 };
 
 const ArchiveKeyAdapter = struct {
-    pub fn hash(_: @This(), k: ArchiveKey) u32 { // ziglint-ignore: Z012
+    // ziglint-ignore: Z012
+    pub fn hash(_: ArchiveKeyAdapter, k: ArchiveKey) u32 {
         var hasher = std.hash.Wyhash.init(0);
         hasher.update(k.archive_path);
         hasher.update("#");
@@ -591,7 +592,12 @@ const ArchiveKeyAdapter = struct {
     }
 
     // ziglint-ignore: Z012
-    pub fn eql(_: @This(), a: ArchiveKey, b: []const u8, _: usize) bool {
+    pub fn eql(
+        _: ArchiveKeyAdapter,
+        a: ArchiveKey,
+        b: []const u8,
+        _: usize,
+    ) bool {
         if (b.len <= a.archive_path.len) return false;
         if (b[a.archive_path.len] != '#') return false;
         const tail = b[a.archive_path.len + 1 ..];

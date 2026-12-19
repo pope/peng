@@ -189,8 +189,9 @@ test "readLocationBytes - in-bounds header slice vs positional read" {
     const io = std.Io.Threaded.global_single_threaded.io();
 
     const TestCancel = struct {
+        const Self = @This();
         exiting: *const std.atomic.Value(bool),
-        pub inline fn isCanceled(self: @This()) bool {
+        pub inline fn isCanceled(self: Self) bool {
             return self.exiting.load(.acquire);
         }
     };

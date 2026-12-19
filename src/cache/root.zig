@@ -1423,11 +1423,12 @@ test "ImageCache.enforceVramBudget evicts distant slots first" {
     defer cache.deinit(allocator, test_gpu.dev);
 
     const MockNav = struct {
-        pub fn posOfId(_: @This(), id: MediaId) ?usize {
+        const Self = @This();
+        pub fn posOfId(_: Self, id: MediaId) ?usize {
             if (!id.isValid()) return null;
             return id.toU32() - 1;
         }
-        pub fn getIdAt(_: @This(), idx: usize) ?MediaId {
+        pub fn getIdAt(_: Self, idx: usize) ?MediaId {
             return MediaId.fromU32(@intCast(idx + 1));
         }
     };
@@ -1557,11 +1558,12 @@ test "hasUnreadyPrefetchSlots" {
     defer cache.deinit(allocator, test_gpu.dev);
 
     const MockNav = struct {
-        pub fn posOfId(_: @This(), id: MediaId) ?usize {
+        const Self = @This();
+        fn posOfId(_: Self, id: MediaId) ?usize {
             if (!id.isValid()) return null;
             return id.toU32() - 1;
         }
-        pub fn getIdAt(_: @This(), idx: usize) ?MediaId {
+        fn getIdAt(_: Self, idx: usize) ?MediaId {
             return MediaId.fromU32(@intCast(idx + 1));
         }
     };
@@ -2035,11 +2037,12 @@ test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
     defer cache.deinit(allocator, test_gpu.dev);
 
     const MockNav = struct {
-        pub fn posOfId(_: @This(), id: MediaId) ?usize {
+        const Self = @This();
+        fn posOfId(_: Self, id: MediaId) ?usize {
             if (!id.isValid()) return null;
             return id.toU32() - 1;
         }
-        pub fn getIdAt(_: @This(), idx: usize) ?MediaId {
+        fn getIdAt(_: Self, idx: usize) ?MediaId {
             return MediaId.fromU32(@intCast(idx + 1));
         }
     };

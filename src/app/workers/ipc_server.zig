@@ -229,12 +229,13 @@ test "acceptIpcConnections - accepts command and exits cleanly on wakeup" {
     defer workers.deinit(allocator, io);
 
     const ListenerCtx = struct {
+        const Self = @This();
         srv: *std.Io.net.Server,
         wrk: *WorkerManager,
         alloc: std.mem.Allocator,
         io_ctx: std.Io,
 
-        fn run(ctx: @This()) void {
+        fn run(ctx: Self) void {
             acceptIpcConnections(ctx.srv, ctx.wrk, ctx.alloc, ctx.io_ctx);
         }
     };

@@ -1282,20 +1282,21 @@ test "FrameEncoder encodes Kitty direct PNG, notifies, and recycles staging" {
     const io = std.testing.io;
 
     const NotifyState = struct {
+        const Self = @This();
         io: std.Io,
         mutex: std.Io.Mutex = .init,
         cond: std.Io.Condition = .init,
         count: usize = 0,
 
         fn onComplete(ctx: *anyopaque) void {
-            const self: *@This() = @ptrCast(@alignCast(ctx));
+            const self: *Self = @ptrCast(@alignCast(ctx));
             self.mutex.lockUncancelable(self.io);
             self.count += 1;
             self.cond.signal(self.io);
             self.mutex.unlock(self.io);
         }
 
-        fn waitForCount(self: *@This(), target: usize) void {
+        fn waitForCount(self: *Self, target: usize) void {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             while (self.count < target) {

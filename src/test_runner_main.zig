@@ -1256,7 +1256,9 @@ fn buildPosixEnvp(
     ptrs: [:null]?[*:0]u8,
     entries: [][:0]u8,
 
-    fn deinit(self: *@This(), alloc: std.mem.Allocator) void {
+    const Self = @This();
+
+    fn deinit(self: *Self, alloc: std.mem.Allocator) void {
         for (self.entries) |e| alloc.free(e);
         alloc.free(self.entries);
         alloc.free(self.ptrs);

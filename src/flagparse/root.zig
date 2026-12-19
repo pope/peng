@@ -96,9 +96,10 @@ test "FlagToken splits --flag=value and classifies flags consistently" {
     try testing.expect(FlagToken.isFlag("--protocol=kitty"));
 
     const Iter = struct {
+        const Self = @This();
         items: []const []const u8,
         idx: usize = 0,
-        fn next(self: *@This()) ?[]const u8 {
+        fn next(self: *Self) ?[]const u8 {
             if (self.idx >= self.items.len) return null;
             const out = self.items[self.idx];
             self.idx += 1;

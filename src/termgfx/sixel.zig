@@ -619,6 +619,7 @@ fn writeSixelPreviewImpl(
             @memset(indexed, 0);
         } else {
             const DitherCtx = struct {
+                const Self = @This();
                 px: []const u8,
                 src_pitch: usize,
                 width: usize,
@@ -627,7 +628,7 @@ fn writeSixelPreviewImpl(
                 out_idx: []u8,
 
                 fn work(
-                    self: @This(),
+                    self: Self,
                     _: usize,
                     start_y: usize,
                     end_y: usize,
@@ -759,6 +760,7 @@ pub fn writeSixelPreviewFromKeys(
             @memset(indexed, 0);
         } else {
             const MapCtx = struct {
+                const Self = @This();
                 keys: []const u8,
                 width: usize,
                 palette: *const Palette,
@@ -766,7 +768,7 @@ pub fn writeSixelPreviewFromKeys(
                 out_idx: []u8,
 
                 fn work(
-                    self: @This(),
+                    self: Self,
                     _: usize,
                     start_y: usize,
                     end_y: usize,
@@ -889,6 +891,7 @@ fn emitSixelDcs(
         };
 
         const BandCtx = struct {
+            const Self = @This();
             alloc: std.mem.Allocator,
             idx: []const u8,
             width: usize,
@@ -901,7 +904,7 @@ fn emitSixelDcs(
             errs: *[parallel.default_max_workers]?anyerror,
 
             fn work(
-                self: @This(),
+                self: Self,
                 worker_idx: usize,
                 start_band: usize,
                 end_band: usize,
