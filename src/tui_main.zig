@@ -311,7 +311,9 @@ const TermSignalGuard = if (has_posix_signals) struct {
     fn received(_: *const TermSignalGuard) bool {
         return false;
     }
-    fn deinit(_: *TermSignalGuard, _: std.Io) void {} // ziglint-ignore: Z030
+    fn deinit(self: *TermSignalGuard, _: std.Io) void {
+        self.* = undefined;
+    }
 };
 
 fn parseProcessArgs(init: std.process.Init) !TuiCliArgs {

@@ -199,7 +199,7 @@ pub const ResidentAsset = union(enum) {
     }
 
     /// Releases resident CPU surface or GPU texture resources.
-    pub fn deinit( // ziglint-ignore: Z030
+    pub fn deinit(
         self: *ResidentAsset,
         gpu_device: ?sdl.gpu.Device,
     ) void {
@@ -218,7 +218,7 @@ pub const ResidentAsset = union(enum) {
             },
             .none, .failed => {},
         }
-        self.* = .none;
+        self.* = undefined;
     }
 
     /// Atomically replaces the current GPU texture with a newly uploaded
@@ -239,12 +239,13 @@ pub const CacheResident = struct {
     asset: ResidentAsset = .none,
 
     /// Releases both thumbnail and resident primary asset resources.
-    pub fn deinit( // ziglint-ignore: Z030
+    pub fn deinit(
         self: *CacheResident,
         gpu_device: ?sdl.gpu.Device,
     ) void {
         self.thumbnail.deinit(gpu_device);
         self.asset.deinit(gpu_device);
+        self.* = undefined;
     }
 };
 
@@ -308,7 +309,7 @@ pub const ThumbnailState = union(enum) {
     },
 
     /// Releases any staged CPU surface or uploaded GPU thumbnail texture.
-    pub fn deinit( // ziglint-ignore: Z030
+    pub fn deinit(
         self: *ThumbnailState,
         gpu_device: ?sdl.gpu.Device,
     ) void {
@@ -321,7 +322,7 @@ pub const ThumbnailState = union(enum) {
             },
             .none, .pending, .not_available, .unloaded => {},
         }
-        self.* = .none;
+        self.* = undefined;
     }
 
     /// Extracts the thumbnail dimension and upload duration information if
@@ -594,11 +595,10 @@ pub const CacheEntry = struct {
         return uv;
     }
 
-    /// Releases resident thumbnail, primary assets, and in-flight state.
-    // ziglint-ignore: Z030
+    /// Releases resident thumbnail and primary assets.
     pub fn deinit(self: *CacheEntry, gpu_device: ?sdl.gpu.Device) void {
         self.resident.deinit(gpu_device);
-        self.inflight = .idle;
+        self.* = undefined;
     }
 };
 
@@ -750,7 +750,7 @@ pub const ImageCache = struct {
 
     /// Deinitializes all cached GPU textures and releases the multi-array
     /// storage memory.
-    pub fn deinit( // ziglint-ignore: Z030
+    pub fn deinit(
         self: *ImageCache,
         allocator: std.mem.Allocator,
         gpu_device: ?sdl.gpu.Device,
@@ -761,7 +761,7 @@ pub const ImageCache = struct {
             entry.deinit(gpu_device);
         }
         self.slots.deinit(allocator);
-        self.current_image_cache_hit = false;
+        self.* = undefined;
     }
 
     /// Deinitializes all slot resources and clears the cache while retaining
@@ -2016,8 +2016,6 @@ test "CacheResident - deinit destroys loaded_cpu and staged_cpu surfaces" {
         },
     };
     cpu_resident.deinit(null);
-    try std.testing.expectEqual(ThumbnailState.none, cpu_resident.thumbnail);
-    try std.testing.expectEqual(ResidentAsset.none, cpu_resident.asset);
 }
 
 test "CacheResident - deinit releases both thumbnail and primary GPU textures" {
@@ -2030,8 +2028,6 @@ test "CacheResident - deinit releases both thumbnail and primary GPU textures" {
         1920 * 1080 * 4,
     )).resident;
     resident.deinit(test_gpu.dev);
-    try std.testing.expectEqual(ThumbnailState.none, resident.thumbnail);
-    try std.testing.expectEqual(ResidentAsset.none, resident.asset);
 }
 
 test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
@@ -2163,7 +2159,6 @@ test "ImageCache resets current_image_cache_hit across lifecycle methods" {
 
     cache.current_image_cache_hit = true;
     cache.deinit(allocator, null);
-    try std.testing.expect(!cache.current_image_cache_hit);
 }
 
 test "CacheEntry.computeThumbnailUvRect handles pre-oriented cached thumbs" {

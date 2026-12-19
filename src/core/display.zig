@@ -82,7 +82,6 @@ pub const ActiveWindow = struct {
 
     /// Frees the cached window title string allocation if present and releases
     /// any active OS screensaver inhibition and system cursor handles.
-    // ziglint-ignore: Z030
     pub fn deinit(self: *ActiveWindow, gpa: std.mem.Allocator) void {
         switch (self.cursor) {
             .uninitialized => {},
@@ -94,12 +93,11 @@ pub const ActiveWindow = struct {
                 cur.destroy();
             },
         }
-        self.cursor = .uninitialized;
         self.syncScreensaverInhibition(false);
         if (self.cached_title) |t| {
             gpa.free(t);
-            self.cached_title = null;
         }
+        self.* = undefined;
     }
 };
 
@@ -111,7 +109,7 @@ pub const DisplayBackend = union(enum) {
 
     /// Releases any memory allocations held by the backend (such as window
     /// title strings).
-    pub fn deinit( // ziglint-ignore: Z030
+    pub fn deinit(
         self: *DisplayBackend,
         allocator: std.mem.Allocator,
     ) void {
@@ -119,6 +117,7 @@ pub const DisplayBackend = union(enum) {
             .headless => {},
             .windowed => |*w| w.deinit(allocator),
         }
+        self.* = undefined;
     }
 };
 
@@ -222,11 +221,12 @@ pub const DisplayState = union(enum) {
 
     /// Releases any memory allocations held by the display state (such as
     /// window title strings).
-    pub fn deinit( // ziglint-ignore: Z030
+    pub fn deinit(
         self: *DisplayState,
         allocator: std.mem.Allocator,
     ) void {
         self.backendPtr().deinit(allocator);
+        self.* = undefined;
     }
 };
 
@@ -308,14 +308,4 @@ test "DisplayState lifecycle and properties" {
 
     // deinit frees the duplicated cached_title without memory leak
     display.deinit(testing.allocator);
-    try testing.expectEqual(
-        @as(?[]const u8, null),
-        switch (display) {
-            .visible => |b| switch (b) {
-                .windowed => |w| w.cached_title,
-                else => null,
-            },
-            else => null,
-        },
-    );
 }
