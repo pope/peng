@@ -458,8 +458,8 @@ pub fn pollFrameInput(
         .frame_allocator = frame_allocator,
         .keys_pressed = .empty,
         .mouse_inside = prev_mouse_inside,
-        .win_w = @as(f32, @floatFromInt(win_size.w)),
-        .win_h = @as(f32, @floatFromInt(win_size.h)),
+        .win_w = @floatFromInt(win_size.w),
+        .win_h = @floatFromInt(win_size.h),
     };
     errdefer frame_input_state.keys_pressed.deinit(frame_allocator);
 
@@ -526,8 +526,8 @@ pub fn pollFrameInput(
     );
 
     return .{
-        .win_w = @as(f32, @floatFromInt(win_size.w)),
-        .win_h = @as(f32, @floatFromInt(win_size.h)),
+        .win_w = @floatFromInt(win_size.w),
+        .win_h = @floatFromInt(win_size.h),
         .scale_x = scale_x,
         .scale_y = scale_y,
         .mouse_x = mouse_x_raw,

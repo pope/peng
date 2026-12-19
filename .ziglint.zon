@@ -10,8 +10,6 @@
         .Z020 = .{ .enabled = false },
         // Empty `catch {}` block suppresses errors.
         .Z026 = .{ .enabled = false },
-        // Redundant `@as` in expression where type is known from context.
-        .Z029 = .{ .enabled = false },
         // `deinit` should poison `self.* = undefined`.
         .Z030 = .{ .enabled = false },
         // Acronym casing in identifiers (e.g. `Sdl`, `Xy`).
