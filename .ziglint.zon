@@ -1,0 +1,42 @@
+.{
+    // Temporarily disabled rules with existing violations; remove each entry
+    // as its dedicated cleanup CL lands.
+    .rules = .{
+        // Function names should be camelCase.
+        .Z001 = .{ .enabled = false },
+        // Prefer type annotation with anonymous struct initializer.
+        .Z004 = .{ .enabled = false },
+        // Variable and constant names should be snake_case.
+        .Z006 = .{ .enabled = false },
+        // Duplicate @import of the same target.
+        .Z007 = .{ .enabled = false },
+        // Prefer `.{...}` when type is known from context.
+        .Z010 = .{ .enabled = false },
+        // Deprecated standard library calls.
+        .Z011 = .{ .enabled = false },
+        // Public function exposes a private type.
+        .Z012 = .{ .enabled = false },
+        // Unused @import declaration.
+        .Z013 = .{ .enabled = false },
+        // Avoid `try` directly in `return`.
+        .Z017 = .{ .enabled = false },
+        // Redundant `@as` when type is already known from context.
+        .Z018 = .{ .enabled = false },
+        // Inline `@This()` instead of `const Self = @This()` or named type.
+        .Z020 = .{ .enabled = false },
+        // `Allocator` parameter should precede `Io`.
+        .Z023 = .{ .enabled = false },
+        // Line exceeds maximum length.
+        .Z024 = .{ .enabled = false },
+        // Empty `catch {}` block suppresses errors.
+        .Z026 = .{ .enabled = false },
+        // Inline `@import` instead of top-level const.
+        .Z028 = .{ .enabled = false },
+        // Redundant `@as` in expression where type is known from context.
+        .Z029 = .{ .enabled = false },
+        // `deinit` should poison `self.* = undefined`.
+        .Z030 = .{ .enabled = false },
+        // Acronym casing in identifiers (e.g. `Sdl`, `Xy`).
+        .Z032 = .{ .enabled = false },
+    },
+}

@@ -76,7 +76,18 @@
               statix.enable = true;
               zig.enable = true;
             };
-            settings.global.excludes = [ ".envrc" ];
+            settings = {
+              formatter.ziglint = {
+                command = pkgs.ziglint;
+                options = [
+                  "--zig-lib-path"
+                  "${pkgs.zig}/lib/zig"
+                ];
+                includes = [ "*.zig" ];
+                priority = 1;
+              };
+              global.excludes = [ ".envrc" ];
+            };
           });
           updateNixDeps = pkgs.writeShellApplication {
             name = "update-nix-deps";
@@ -109,6 +120,7 @@
                 samply
                 self.formatter.${system}
                 updateNixDeps
+                ziglint
                 zls
               ]
               ++ lib.optionals stdenv.hostPlatform.isLinux [
