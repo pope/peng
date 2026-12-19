@@ -1316,7 +1316,7 @@ pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
 
-    var cli = parseProcessArgs(init) catch |err| {
+    var parsed_cli = parseProcessArgs(init) catch |err| {
         switch (err) {
             error.MissingArgument,
             error.UnexpectedFlagValue,
@@ -1337,12 +1337,15 @@ pub fn main(init: std.process.Init) !void {
         }
         std.process.exit(1);
     };
-    defer cli.deinit(gpa);
+    defer parsed_cli.deinit(gpa);
 
-    if (cli.help) {
-        tui.cli.printHelp(io, init.environ_map);
-        return;
-    }
+    const cli = switch (parsed_cli) {
+        .help => {
+            tui.cli.printHelp(io, init.environ_map);
+            return;
+        },
+        .run => |r| r,
+    };
 
     if (cli.protocol.resolve(init.environ_map).unsupportedKittyReason()) |msg| {
         std.log.err("{s}", .{msg});
@@ -1406,7 +1409,7 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
-fn runTuiSession(init: std.process.Init, cli: TuiCliArgs) !SessionExit {
+fn runTuiSession(init: std.process.Init, cli: TuiCliArgs.Run) !SessionExit {
     const gpa = init.gpa;
     const io = init.io;
 
@@ -1587,7 +1590,7 @@ const ImageFrameUpdate = struct {
 const TuiSession = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
-    cli: TuiCliArgs,
+    cli: TuiCliArgs.Run,
     target: ResolvedTarget,
     renderer: *GpuOffscreenRenderer,
     tty: *vaxis.Tty,
@@ -1623,7 +1626,7 @@ const TuiSession = struct {
     fn init(
         gpa: std.mem.Allocator,
         io: std.Io,
-        cli: TuiCliArgs,
+        cli: TuiCliArgs.Run,
         target: ResolvedTarget,
         renderer: *GpuOffscreenRenderer,
         tty: *vaxis.Tty,

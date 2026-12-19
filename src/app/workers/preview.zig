@@ -14,7 +14,7 @@ const std = @import("std");
 
 const CancellationToken = context.CancellationToken;
 const PositiveDimsU32 = geom.PositiveDimsU32;
-const PreviewFormat = ipc.PreviewFormat;
+const PreviewDestination = ipc.PreviewDestination;
 const renderPreviewEncodedFile = core.preview.renderPreviewEncodedFile;
 const renderPreviewRgbaFile = core.preview.renderPreviewRgbaFile;
 const renderPreviewToOutputFile = core.preview.renderPreviewToOutputFile;
@@ -37,8 +37,7 @@ pub const PreviewWorkerArgs = struct {
     client_stream: std.Io.net.Stream,
     path: []const u8,
     max_dims: PositiveDimsU32,
-    format: PreviewFormat = .rgba,
-    output_path: ?[]const u8 = null,
+    destination: PreviewDestination = .{ .temp_file = .rgba },
     generation: usize = 0,
 
     /// Builds a cooperative cancellation token for this preview task.
@@ -56,7 +55,10 @@ pub const PreviewWorkerArgs = struct {
     pub fn deinit(self: *PreviewWorkerArgs) void {
         const alloc = self.allocator;
         alloc.free(self.path);
-        if (self.output_path) |out_p| alloc.free(out_p);
+        switch (self.destination) {
+            .temp_file => {},
+            .output_file => |out_p| alloc.free(out_p),
+        }
         alloc.destroy(self);
     }
 };
@@ -65,9 +67,12 @@ pub const PreviewWorkerArgs = struct {
 /// downscale, and write a preview file (RGBA32, encoded JPEG/PNG temp file,
 /// or atomic `--output` target file).
 pub fn spawnPreview(args: *PreviewWorkerArgs) void {
-    if (args.output_path == null) {
-        args.generation =
-            args.workers.preview_generation.fetchAdd(1, .acq_rel) +% 1;
+    switch (args.destination) {
+        .temp_file => {
+            args.generation =
+                args.workers.preview_generation.fetchAdd(1, .acq_rel) +% 1;
+        },
+        .output_file => {},
     }
     _ = args.workers.active_decode_threads.fetchAdd(1, .monotonic);
     _ = args.workers.active_threads.fetchAdd(1, .monotonic);
@@ -92,31 +97,34 @@ fn previewWorker(args: *PreviewWorkerArgs) void {
     }
     defer args.deinit();
 
-    if (args.output_path) |out_path| {
-        const cancel: ExitingOnlyCancel = .{ .exiting = &workers.exiting };
-        _ = renderPreviewToOutputFile(
-            alloc,
-            io,
-            workers.thumb_cache_config,
-            args.path,
-            out_path,
-            args.max_dims,
-            cancel,
-        ) catch |err| {
-            ipc.respondErrorName(io, stream, @errorName(err));
+    const fmt = switch (args.destination) {
+        .output_file => |out_path| {
+            const cancel: ExitingOnlyCancel = .{ .exiting = &workers.exiting };
+            _ = renderPreviewToOutputFile(
+                alloc,
+                io,
+                workers.thumb_cache_config,
+                args.path,
+                out_path,
+                args.max_dims,
+                cancel,
+            ) catch |err| {
+                ipc.respondErrorName(io, stream, @errorName(err));
+                return;
+            };
+            ipc.respondOk(io, stream) catch |err| {
+                std.log.warn(
+                    "IPC preview output response write failed: {}",
+                    .{err},
+                );
+            };
             return;
-        };
-        ipc.respondOk(io, stream) catch |err| {
-            std.log.warn(
-                "IPC preview output response write failed: {}",
-                .{err},
-            );
-        };
-        return;
-    }
+        },
+        .temp_file => |f| f,
+    };
 
     const cancel = args.cancelToken();
-    const res = switch (args.format) {
+    const res = switch (fmt) {
         .rgba => renderPreviewRgbaFile(
             alloc,
             io,

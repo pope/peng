@@ -1,14 +1,14 @@
 const app_config = @import("config");
 const builtin = @import("builtin");
+const flagparse = @import("flagparse");
 const geom = @import("geom");
-const intents = @import("intents");
 const ipc = @import("ipc");
 const std = @import("std");
 const termgfx = @import("termgfx");
 
 const CellDims = termgfx.CellDims;
 const CellPixelSize = termgfx.CellPixelSize;
-const FlagToken = intents.FlagToken;
+const FlagToken = flagparse.FlagToken;
 const PositiveDimsU32 = geom.PositiveDimsU32;
 const PreviewSize = termgfx.PreviewSize;
 const ProtocolMode = termgfx.ProtocolMode;
@@ -64,8 +64,7 @@ fn spawnServerProcess(
     environ_map: *const std.process.Environ.Map,
     argv0: ?[]const u8,
     socket_path: []const u8,
-    idle_timeout_sec: ?u64,
-    test_mode: bool,
+    spawn_cfg: app_config.cli.SpawnMode.Config,
 ) !void {
     const peng_bin = try resolvePengBinary(gpa, io, environ_map, argv0);
     defer gpa.free(peng_bin);
@@ -76,15 +75,19 @@ fn spawnServerProcess(
     argc += 1;
     argv_buf[argc] = "--server";
     argc += 1;
-    if (test_mode) {
+    if (spawn_cfg.test_mode) {
         argv_buf[argc] = "--headless";
         argc += 1;
         argv_buf[argc] = "--test-mode";
         argc += 1;
     }
     var timeout_buf: [32]u8 = undefined;
-    if (idle_timeout_sec) |sec| {
-        const sec_str = try std.mem.print(&timeout_buf, "{d}", .{sec});
+    if (spawn_cfg.idle_timeout) |timeout| {
+        const sec_str = try std.mem.print(
+            &timeout_buf,
+            "{d}",
+            .{timeout.toSeconds()},
+        );
         argv_buf[argc] = "--idle-timeout";
         argc += 1;
         argv_buf[argc] = sec_str;
@@ -122,12 +125,6 @@ fn resolveOutputPathAlloc(
         &dir_buf,
     ) catch return gpa.dupe(u8, raw_path);
     return std.Io.Dir.path.join(gpa, &.{ dir_buf[0..dir_len], base });
-}
-
-fn nextPreviewArg(args: []const []const u8, i: *usize) ?[]const u8 {
-    if (i.* + 1 >= args.len) return null;
-    i.* += 1;
-    return args[i.*];
 }
 
 fn preparePreviewCommandArgs(
@@ -175,8 +172,7 @@ fn preparePreviewCommandArgs(
             continue;
         }
         if (flag.is("--size")) {
-            const val = flag.inline_value orelse
-                nextPreviewArg(args, &i) orelse {
+            const val = flag.nextSliceValue(args, &i) orelse {
                 std.log.err("Missing value for --size.", .{});
                 return error.InvalidPreviewArgs;
             };
@@ -188,8 +184,7 @@ fn preparePreviewCommandArgs(
             continue;
         }
         if (flag.is("--cells")) {
-            const val = flag.inline_value orelse
-                nextPreviewArg(args, &i) orelse {
+            const val = flag.nextSliceValue(args, &i) orelse {
                 std.log.err("Missing value for --cells.", .{});
                 return error.InvalidPreviewArgs;
             };
@@ -204,8 +199,7 @@ fn preparePreviewCommandArgs(
             continue;
         }
         if (flag.is("--protocol")) {
-            const val = flag.inline_value orelse
-                nextPreviewArg(args, &i) orelse {
+            const val = flag.nextSliceValue(args, &i) orelse {
                 std.log.err("Missing value for --protocol.", .{});
                 return error.InvalidPreviewArgs;
             };
@@ -219,8 +213,7 @@ fn preparePreviewCommandArgs(
             continue;
         }
         if (flag.is("--output") or flag.is("-o")) {
-            const val = flag.inline_value orelse
-                nextPreviewArg(args, &i) orelse {
+            const val = flag.nextSliceValue(args, &i) orelse {
                 std.log.err("Missing value for --output.", .{});
                 return error.InvalidPreviewArgs;
             };
@@ -724,7 +717,10 @@ pub fn main(init: std.process.Init) !void {
     var spawn_lock: ?ipc.SocketLock = null;
     defer if (spawn_lock) |l| l.release(io);
 
-    const max_connect_attempts: usize = if (send_args.spawn) 300 else 100;
+    const max_connect_attempts: usize = switch (send_args.spawn) {
+        .enabled => 300,
+        .disabled => 100,
+    };
     var spawned_server = false;
     var attempt: usize = 0;
     const stream = while (attempt < max_connect_attempts) : (attempt += 1) {
@@ -735,76 +731,84 @@ pub fn main(init: std.process.Init) !void {
             error.ConnectionRefused,
             error.WouldBlock,
             => {
-                if (send_args.spawn and !spawned_server and
-                    (err == error.FileNotFound or
-                        err == error.ConnectionRefused))
-                {
-                    var lock_buf: [160]u8 = undefined;
-                    var should_spawn = false;
-                    if (ipc.formatLockPath(
-                        &lock_buf,
-                        socket_path,
-                        ".spawn.lock",
-                    )) |lp| {
-                        if (ipc.SocketLock.tryAcquire(io, lp)) |lock_opt| {
-                            if (lock_opt) |lock| {
-                                spawn_lock = lock;
+                switch (send_args.spawn) {
+                    .enabled => |spawn_cfg| {
+                        if (!spawned_server and
+                            (err == error.FileNotFound or
+                                err == error.ConnectionRefused))
+                        {
+                            var lock_buf: [160]u8 = undefined;
+                            var should_spawn = false;
+                            if (ipc.formatLockPath(
+                                &lock_buf,
+                                socket_path,
+                                ".spawn.lock",
+                            )) |lp| {
+                                if (ipc.SocketLock.tryAcquire(
+                                    io,
+                                    lp,
+                                )) |lock_opt| {
+                                    if (lock_opt) |lock| {
+                                        spawn_lock = lock;
+                                        should_spawn = true;
+                                    }
+                                } else |lock_err| {
+                                    std.log.warn(
+                                        "Failed to acquire spawn lock " ++
+                                            "'{s}': {any}; spawning without " ++
+                                            "lock",
+                                        .{ lp, lock_err },
+                                    );
+                                    should_spawn = true;
+                                }
+                            } else |fmt_err| {
+                                std.log.debug(
+                                    "Spawn lock path format failed: {any}",
+                                    .{fmt_err},
+                                );
                                 should_spawn = true;
                             }
-                        } else |lock_err| {
-                            std.log.warn(
-                                "Failed to acquire spawn lock '{s}': {any}; " ++
-                                    "spawning without lock",
-                                .{ lp, lock_err },
-                            );
-                            should_spawn = true;
+                            if (should_spawn) {
+                                if (address.connect(io)) |s| {
+                                    break s;
+                                } else |re_err| switch (re_err) {
+                                    error.FileNotFound,
+                                    error.ConnectionRefused,
+                                    error.WouldBlock,
+                                    => {},
+                                    else => std.log.warn(
+                                        "Reconnect check for {s} failed: {any}",
+                                        .{ socket_path, re_err },
+                                    ),
+                                }
+                                spawned_server = true;
+                                spawnServerProcess(
+                                    gpa,
+                                    io,
+                                    init.environ_map,
+                                    argv0,
+                                    socket_path,
+                                    spawn_cfg,
+                                ) catch |spawn_err| {
+                                    std.log.err(
+                                        "Failed to spawn peng server for " ++
+                                            "socket {s}: {any}",
+                                        .{ socket_path, spawn_err },
+                                    );
+                                    std.process.exit(1);
+                                };
+                            }
                         }
-                    } else |fmt_err| {
-                        std.log.debug(
-                            "Spawn lock path format failed: {any}",
-                            .{fmt_err},
-                        );
-                        should_spawn = true;
-                    }
-                    if (should_spawn) {
-                        if (address.connect(io)) |s| {
-                            break s;
-                        } else |re_err| switch (re_err) {
-                            error.FileNotFound,
-                            error.ConnectionRefused,
-                            error.WouldBlock,
-                            => {},
-                            else => std.log.warn(
-                                "Reconnect check for {s} failed: {any}",
-                                .{ socket_path, re_err },
-                            ),
-                        }
-                        spawned_server = true;
-                        spawnServerProcess(
-                            gpa,
-                            io,
-                            init.environ_map,
-                            argv0,
-                            socket_path,
-                            send_args.idle_timeout_sec,
-                            send_args.test_mode,
-                        ) catch |spawn_err| {
+                    },
+                    .disabled => {
+                        if (err == error.ConnectionRefused) {
                             std.log.err(
-                                "Failed to spawn peng server for socket " ++
-                                    "{s}: {any}",
-                                .{ socket_path, spawn_err },
+                                "Failed to connect to socket {s}: {any}",
+                                .{ socket_path, err },
                             );
                             std.process.exit(1);
-                        };
-                    }
-                } else if (err == error.ConnectionRefused and
-                    !send_args.spawn)
-                {
-                    std.log.err(
-                        "Failed to connect to socket {s}: {any}",
-                        .{ socket_path, err },
-                    );
-                    std.process.exit(1);
+                        }
+                    },
                 }
 
                 if (attempt + 1 < max_connect_attempts) {

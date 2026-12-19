@@ -73,7 +73,7 @@ Inspect modified hunks against:
    `computeFrameWaitStrategy`, crossfade snap-and-cut, progressive aspect
    stability, and `image.frag.glsl` invariants.
 6. **[`05_cli_and_ipc_parsing.md`](../rules/05_cli_and_ipc_parsing.md)**:
-   `intents.FlagToken` `--flag=value`/boolean validation, lossless argv-to-IPC
+   `flagparse.FlagToken` `--flag=value`/boolean validation, lossless argv-to-IPC
    round-tripping, `--`/unknown-flag/positional guards, and leak-free
    parse-error exits.
 

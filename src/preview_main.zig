@@ -65,63 +65,65 @@ pub fn main(init: std.process.Init) !void {
     };
     defer parsed.deinit(gpa);
 
-    if (parsed.help) {
-        app_config.cli.printPreviewHelp(io, init.environ_map);
-        return;
-    }
-
-    const target_path = parsed.path orelse {
-        std.log.err("Missing image path. Use --help for usage.", .{});
-        std.process.exit(1);
+    const run = switch (parsed) {
+        .help => {
+            app_config.cli.printPreviewHelp(io, init.environ_map);
+            return;
+        },
+        .run => |r| r,
     };
+
+    const target_path = run.path;
 
     var thumb_cfg = ThumbCacheConfig.initFromEnviron(
         gpa,
         init.environ_map,
-        parsed.thumb_cache.toWritePolicy(),
+        run.thumb_cache.toWritePolicy(),
         .normal,
     );
     defer thumb_cfg.deinit(gpa);
 
-    const target = parsed.protocol.resolve(init.environ_map);
-    if (parsed.output_path == null) {
-        if (target.unsupportedKittyReason()) |msg| {
-            std.log.err("{s}", .{msg});
-            std.process.exit(1);
-        }
+    const term_cfg = switch (run.destination) {
+        .output_file => |out_path| {
+            const cell_px = if (run.size.needsCellPixelSize(null))
+                termgfx.queryCellPixelSize(io)
+            else
+                null;
+            const max_dims = run.size.resolveMaxPixels(cell_px);
+            _ = renderPreviewToOutputFile(
+                gpa,
+                io,
+                thumb_cfg,
+                target_path,
+                out_path,
+                max_dims,
+                NoCancel{},
+            ) catch |err| {
+                std.log.err(
+                    "Failed to render preview for '{s}' to '{s}': {s}",
+                    .{ target_path, out_path, @errorName(err) },
+                );
+                std.process.exit(1);
+            };
+            return;
+        },
+        .terminal => |t| t,
+    };
+
+    const target = term_cfg.protocol.resolve(init.environ_map);
+    if (target.unsupportedKittyReason()) |msg| {
+        std.log.err("{s}", .{msg});
+        std.process.exit(1);
     }
-    const term_target: ?termgfx.ResolvedTarget = if (parsed.output_path == null)
-        target
-    else
-        null;
-    const cell_px = if (parsed.size.needsCellPixelSize(term_target))
+    const cell_px = if (run.size.needsCellPixelSize(target))
         termgfx.queryCellPixelSize(io)
     else
         null;
-    const max_dims = parsed.size.resolveMaxPixels(cell_px);
-
-    if (parsed.output_path) |out_path| {
-        _ = renderPreviewToOutputFile(
-            gpa,
-            io,
-            thumb_cfg,
-            target_path,
-            out_path,
-            max_dims,
-            NoCancel{},
-        ) catch |err| {
-            std.log.err(
-                "Failed to render preview for '{s}' to '{s}': {s}",
-                .{ target_path, out_path, @errorName(err) },
-            );
-            std.process.exit(1);
-        };
-        return;
-    }
+    const max_dims = run.size.resolveMaxPixels(cell_px);
 
     const preview_opts: termgfx.PreviewOptions = .{
         .transport = target.transport,
-        .cell_dims = parsed.size.cellDims(),
+        .cell_dims = run.size.cellDims(),
         .cell_px = cell_px,
     };
 
@@ -163,7 +165,7 @@ pub fn main(init: std.process.Init) !void {
                         .kitty = .{
                             .medium = medium,
                             .dims = res.dims,
-                            .clear_first = parsed.clear_first,
+                            .clear_first = term_cfg.clear_first,
                         },
                     }, preview_opts)) {
                         res.cleanup(io);
@@ -206,7 +208,7 @@ pub fn main(init: std.process.Init) !void {
                                     },
                                 },
                                 .dims = preview.dims,
-                                .clear_first = parsed.clear_first,
+                                .clear_first = term_cfg.clear_first,
                             },
                         }, preview_opts)) {
                             std.process.exit(1);
@@ -220,7 +222,7 @@ pub fn main(init: std.process.Init) !void {
                                 },
                             },
                             .dims = preview.dims,
-                            .clear_first = parsed.clear_first,
+                            .clear_first = term_cfg.clear_first,
                         },
                     }, preview_opts)) {
                         std.process.exit(1);
@@ -242,7 +244,7 @@ pub fn main(init: std.process.Init) !void {
                                 .kitty = .{
                                     .medium = medium,
                                     .dims = res.dims,
-                                    .clear_first = parsed.clear_first,
+                                    .clear_first = term_cfg.clear_first,
                                 },
                             }, preview_opts)) {
                                 res.cleanup(io);
@@ -287,7 +289,7 @@ pub fn main(init: std.process.Init) !void {
                 .kitty = .{
                     .medium = .{ .direct_png = png_bytes },
                     .dims = preview.dims,
-                    .clear_first = parsed.clear_first,
+                    .clear_first = term_cfg.clear_first,
                 },
             }, preview_opts)) {
                 std.process.exit(1);

@@ -390,7 +390,7 @@ ______________________________________________________________________
 
 Peng is structured around a reactive, unidirectional **game-engine frame
 pipeline** (`src/viewer.zig`, `src/app/systems/root.zig`) backed by an acyclic
-20-package Zig module graph (`build.zig`):
+21-package Zig module graph (`build.zig`):
 
 ```text
 Phase 1: Ingest          Phase 2a: Reduce Intents      Phase 2b: Sync Hardware & Workers    Phase 3: Render Snapshot

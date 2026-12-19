@@ -1,10 +1,11 @@
 const builtin = @import("builtin");
+const flagparse = @import("flagparse");
 const geom = @import("geom");
 const intents = @import("intents");
 const std = @import("std");
 const triage = @import("triage");
 
-const FlagToken = intents.FlagToken;
+const FlagToken = flagparse.FlagToken;
 const PhysicalPoint = geom.PhysicalPoint;
 const PositiveDimsU32 = geom.PositiveDimsU32;
 const TextureScaleMode = intents.TextureScaleMode;
@@ -327,11 +328,17 @@ pub const PreviewFormat = enum {
     encoded,
 };
 
+/// Destination for a server preview request: either a temporary file returned
+/// to the IPC client for terminal rendering, or a direct `--output` path.
+pub const PreviewDestination = union(enum) {
+    temp_file: PreviewFormat,
+    output_file: []const u8,
+};
+
 /// Parameters for a terminal or file preview request (`preview`).
 pub const PreviewRequest = struct {
     max_dims: PositiveDimsU32 = .{ .w = 800, .h = 600 },
-    format: PreviewFormat = .rgba,
-    output_path: ?[]const u8 = null,
+    destination: PreviewDestination = .{ .temp_file = .rgba },
     path: []const u8,
 };
 
@@ -869,11 +876,14 @@ pub const IpcCommand = union(enum) {
         if (filepath.len > std.Io.Dir.max_path_bytes) {
             return error.PathTooLong;
         }
+        const destination: PreviewDestination = if (output_path) |out_p|
+            .{ .output_file = out_p }
+        else
+            .{ .temp_file = format };
         return .{
             .preview = .{
                 .max_dims = max_dims,
-                .format = format,
-                .output_path = output_path,
+                .destination = destination,
                 .path = filepath,
             },
         };
@@ -1898,10 +1908,13 @@ test "ipc - Parser supports preview --size, --format, and --output" {
     );
     try std.testing.expectEqual(@as(u32, 640), cmd_out.preview.max_dims.w);
     try std.testing.expectEqual(@as(u32, 480), cmd_out.preview.max_dims.h);
-    try std.testing.expectEqualStrings(
-        "/tmp/my cache/out.jpg",
-        cmd_out.preview.output_path.?,
-    );
+    switch (cmd_out.preview.destination) {
+        .output_file => |p| try std.testing.expectEqualStrings(
+            "/tmp/my cache/out.jpg",
+            p,
+        ),
+        .temp_file => return error.TestUnexpectedResult,
+    }
     try std.testing.expectEqualStrings(
         "/tmp/my photos/shot.dng",
         cmd_out.preview.path,
@@ -1910,13 +1923,12 @@ test "ipc - Parser supports preview --size, --format, and --output" {
     const cmd_enc = try IpcCommand.parse(
         "preview -c --format encoded --size 320x240 /tmp/a.jpg",
     );
-    try std.testing.expectEqual(PreviewFormat.encoded, cmd_enc.preview.format);
+    try std.testing.expectEqual(
+        PreviewDestination{ .temp_file = .encoded },
+        cmd_enc.preview.destination,
+    );
     try std.testing.expectEqual(@as(u32, 320), cmd_enc.preview.max_dims.w);
     try std.testing.expectEqual(@as(u32, 240), cmd_enc.preview.max_dims.h);
-    try std.testing.expectEqual(
-        @as(?[]const u8, null),
-        cmd_enc.preview.output_path,
-    );
     try std.testing.expectEqualStrings("/tmp/a.jpg", cmd_enc.preview.path);
 
     try std.testing.expectError(
@@ -1936,18 +1948,27 @@ test "ipc - Parser supports preview --size, --format, and --output" {
     );
 
     // Inline `--flag=value` syntax and unexpected value on `--clear=...`
-    const cmd_eq = try IpcCommand.parse(
-        "preview --format=encoded --size=320x240 --output=/tmp/out.jpg " ++
-            "/tmp/a.jpg",
+    const cmd_eq_file = try IpcCommand.parse(
+        "preview --size=320x240 --output=/tmp/out.jpg /tmp/a.jpg",
     );
-    try std.testing.expectEqual(PreviewFormat.encoded, cmd_eq.preview.format);
-    try std.testing.expectEqual(@as(u32, 320), cmd_eq.preview.max_dims.w);
-    try std.testing.expectEqual(@as(u32, 240), cmd_eq.preview.max_dims.h);
-    try std.testing.expectEqualStrings(
-        "/tmp/out.jpg",
-        cmd_eq.preview.output_path.?,
+    try std.testing.expectEqual(@as(u32, 320), cmd_eq_file.preview.max_dims.w);
+    try std.testing.expectEqual(@as(u32, 240), cmd_eq_file.preview.max_dims.h);
+    switch (cmd_eq_file.preview.destination) {
+        .output_file => |p| try std.testing.expectEqualStrings(
+            "/tmp/out.jpg",
+            p,
+        ),
+        .temp_file => return error.TestUnexpectedResult,
+    }
+    try std.testing.expectEqualStrings("/tmp/a.jpg", cmd_eq_file.preview.path);
+
+    const cmd_eq_fmt = try IpcCommand.parse(
+        "preview --format=encoded --size=320x240 /tmp/a.jpg",
     );
-    try std.testing.expectEqualStrings("/tmp/a.jpg", cmd_eq.preview.path);
+    try std.testing.expectEqual(
+        PreviewDestination{ .temp_file = .encoded },
+        cmd_eq_fmt.preview.destination,
+    );
     try std.testing.expectError(
         error.InvalidArgument,
         IpcCommand.parse("preview --clear=1 /tmp/a.jpg"),

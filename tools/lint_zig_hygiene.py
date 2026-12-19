@@ -46,6 +46,7 @@ BANNED_ZIG_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 PURE_PACKAGES = frozenset(
     {
         "config",
+        "flagparse",
         "geom",
         "intents",
         "ipc",
@@ -67,7 +68,7 @@ def is_checked_path(p: Path) -> bool:
 def git_changed_files(repo_root: Path) -> tuple[list[Path], set[Path]]:
     """Return (all_changed_files, untracked_files)."""
     res = subprocess.run(
-        ["git", "-C", str(repo_root), "status", "--porcelain=v1", "-z"],
+        ["git", "-C", str(repo_root), "status", "--porcelain=v1", "-uall", "-z"],
         capture_output=True,
         check=False,
     )

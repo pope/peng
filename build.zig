@@ -174,6 +174,13 @@ pub fn build(b: *std.Build) void {
         deflate_module.addImport("deflate_c", translate_deflate.createModule());
     }
 
+    const flagparse_module = createInternalModule(
+        b,
+        target,
+        optimize,
+        "src/flagparse/root.zig",
+        &.{},
+    );
     const geom_module = createInternalModule(
         b,
         target,
@@ -247,6 +254,7 @@ pub fn build(b: *std.Build) void {
         optimize,
         "src/config/root.zig",
         &.{
+            .{ .name = "flagparse", .module = flagparse_module },
             .{ .name = "geom", .module = geom_module },
             .{ .name = "intents", .module = intents_module },
             .{ .name = "termgfx", .module = termgfx_module },
@@ -294,6 +302,7 @@ pub fn build(b: *std.Build) void {
         optimize,
         "src/ipc/root.zig",
         &.{
+            .{ .name = "flagparse", .module = flagparse_module },
             .{ .name = "geom", .module = geom_module },
             .{ .name = "intents", .module = intents_module },
             .{ .name = "triage", .module = triage_module },
@@ -361,6 +370,7 @@ pub fn build(b: *std.Build) void {
         optimize,
         "src/tui/root.zig",
         &.{
+            .{ .name = "flagparse", .module = flagparse_module },
             .{ .name = "geom", .module = geom_module },
             .{ .name = "intents", .module = intents_module },
             .{ .name = "palette", .module = palette_module },
@@ -474,8 +484,8 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
             .imports = &.{
                 .{ .name = "config", .module = config_module },
+                .{ .name = "flagparse", .module = flagparse_module },
                 .{ .name = "geom", .module = geom_module },
-                .{ .name = "intents", .module = intents_module },
                 .{ .name = "ipc", .module = ipc_module },
                 .{ .name = "termgfx", .module = termgfx_module },
             },
@@ -581,7 +591,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{
-                .{ .name = "intents", .module = intents_module },
+                .{ .name = "flagparse", .module = flagparse_module },
                 .{ .name = "ipc", .module = ipc_module },
                 .{ .name = "sdl", .module = sdl_module },
             },
@@ -695,6 +705,11 @@ pub fn build(b: *std.Build) void {
             .step_name = "test-ui",
             .step_desc = "Run ui tests",
             .needs_shaders = true,
+        },
+        .{
+            .module = flagparse_module,
+            .step_name = "test-flagparse",
+            .step_desc = "Run flagparse tests",
         },
         .{ .module = intents_module },
         .{ .module = config_module },

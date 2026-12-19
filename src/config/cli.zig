@@ -1,23 +1,119 @@
 const builtin = @import("builtin");
+const flagparse = @import("flagparse");
 const geom = @import("geom");
 const intents = @import("intents");
 const std = @import("std");
 const termgfx = @import("termgfx");
 const thumbcache = @import("thumbcache");
 
-const FlagToken = intents.FlagToken;
+const ActionOptionId = intents.ActionOptionId;
+const FlagToken = flagparse.FlagToken;
 const PositiveDimsU32 = geom.PositiveDimsU32;
 const PreviewSize = termgfx.PreviewSize;
 const ProtocolMode = termgfx.ProtocolMode;
 const ThumbCacheMode = thumbcache.ThumbCacheMode;
 const ThumbTier = thumbcache.ThumbTier;
+const ThumbWritePolicy = thumbcache.ThumbWritePolicy;
 const ZoomPreset = intents.ZoomPreset;
 const protocol_modes_string = termgfx.protocol_modes_string;
 const thumb_cache_modes_string = thumbcache.thumb_cache_modes_string;
 const thumb_tiers_string = thumbcache.thumb_tiers_string;
 
+/// Target application scope for a command-line option or help specification.
+pub const CliTarget = enum {
+    main,
+    ipc,
+    both,
+
+    /// Returns true if this target applies to the given scope.
+    pub fn appliesTo(self: CliTarget, scope: CliTarget) bool {
+        if (self == .both or scope == .both) return true;
+        return self == scope;
+    }
+};
+
+/// Process lifecycle command-line option identifiers owned by `config`
+/// (not projected from runtime application intents).
+pub const ProcessOptionId = enum {
+    help,
+    ipc,
+    socket,
+    server,
+    idle_timeout,
+    spawn,
+    headless,
+    test_mode,
+    profile_startup,
+    thumb_cache,
+    thumb_size,
+    no_thumb_cache,
+};
+
+/// Unified command-line option identifier combining process lifecycle flags
+/// with startup flags projected from the `intents` capability registry.
+pub const OptionId = union(enum) {
+    process: ProcessOptionId,
+    action: ActionOptionId,
+};
+
+/// Declarative process-lifecycle CLI option metadata owned by `config`.
+pub const ProcessCliOption = struct {
+    id: ProcessOptionId,
+    target: CliTarget = .both,
+    short: ?[]const u8 = null,
+    long: []const u8,
+    aliases: []const []const u8 = &.{},
+    arg_name: ?[]const u8 = null,
+    description: []const u8,
+    hidden: bool = false,
+
+    fn toCliOption(comptime self: ProcessCliOption) CliOption {
+        return .{
+            .id = .{ .process = self.id },
+            .target = self.target,
+            .short = self.short,
+            .long = self.long,
+            .aliases = self.aliases,
+            .arg_name = self.arg_name,
+            .description = self.description,
+            .hidden = self.hidden,
+        };
+    }
+};
+
+/// Declarative schema describing a command-line option, its target binary,
+/// aliases, placeholder, and help description.
+pub const CliOption = struct {
+    id: OptionId,
+    target: CliTarget = .both,
+    short: ?[]const u8 = null,
+    long: []const u8,
+    aliases: []const []const u8 = &.{},
+    arg_name: ?[]const u8 = null,
+    description: []const u8,
+    hidden: bool = false,
+
+    /// Returns true if the given argument matches this option's short flag,
+    /// long flag, or any alias.
+    pub fn matches(self: CliOption, arg: []const u8) bool {
+        if (self.short) |s| {
+            if (std.mem.eql(u8, arg, s)) return true;
+        }
+        if (std.mem.eql(u8, arg, self.long)) return true;
+        for (self.aliases) |alias| {
+            if (std.mem.eql(u8, arg, alias)) return true;
+        }
+        return false;
+    }
+
+    /// Returns true if this option requires an argument value.
+    pub fn takesValue(self: CliOption) bool {
+        return self.arg_name != null;
+    }
+};
+
 /// Startup process flags that configure runtime initialization (not runtime actions).
-pub const process_flags = [_]intents.CliOption{
+pub const process_flags = [_]ProcessCliOption{
     .{
         .id = .help,
         .target = .both,
@@ -111,15 +207,23 @@ pub const process_flags = [_]intents.CliOption{
 /// Merges process lifecycle flags with capabilities declared in the unified action registry.
 pub const options = blk: {
     const act_opts = intents.actions.action_cli_options;
-    var list: [process_flags.len + act_opts.len]intents.CliOption = undefined;
-    list[0] = process_flags[0]; // -h, --help
+    var list: [process_flags.len + act_opts.len]CliOption = undefined;
+    list[0] = process_flags[0].toCliOption(); // -h, --help
     var idx: usize = 1;
     for (act_opts) |opt| {
-        list[idx] = opt;
+        list[idx] = .{
+            .id = .{ .action = opt.id },
+            .target = .main,
+            .short = opt.short,
+            .long = opt.long,
+            .aliases = opt.aliases,
+            .arg_name = opt.arg_name,
+            .description = opt.description,
+        };
         idx += 1;
     }
     for (process_flags[1..]) |opt| {
-        list[idx] = opt;
+        list[idx] = opt.toCliOption();
         idx += 1;
     }
     break :blk list;
@@ -130,7 +234,7 @@ pub const options = blk: {
 const ipc_commands = intents.actions.ipc_commands;
 
 /// Finds a registered CliOption matching the provided argument string for a specific target scope.
-pub fn findOptionFor(arg: []const u8, scope: intents.CliTarget) ?intents.CliOption {
+pub fn findOptionFor(arg: []const u8, scope: CliTarget) ?CliOption {
     for (options) |opt| {
         if (opt.target.appliesTo(scope) and opt.matches(arg)) return opt;
     }
@@ -147,7 +251,7 @@ pub fn padRight(comptime str: []const u8, comptime width: usize) []const u8 {
 }
 
 /// Formats an option's flag presentation (short flag, long flag, aliases, and argument name).
-fn formatOptionFlags(comptime opt: intents.CliOption) []const u8 {
+fn formatOptionFlags(comptime opt: CliOption) []const u8 {
     var col: []const u8 = "  ";
     if (opt.short) |s| {
         col = col ++ s ++ ", " ++ opt.long;
@@ -167,7 +271,7 @@ fn formatOptionFlags(comptime opt: intents.CliOption) []const u8 {
 
 /// Formats the options section for the specified target application.
 fn formatOptionsFor(
-    comptime target: intents.CliTarget,
+    comptime target: CliTarget,
     comptime col_width: usize,
 ) []const u8 {
     var text: []const u8 = "";
@@ -206,7 +310,7 @@ pub const HelpSpec = struct {
     title: []const u8,
     usage: []const u8,
     arguments: ?[]const u8 = null,
-    target: intents.CliTarget,
+    target: CliTarget,
     options_col_width: usize = 29,
     extra_sections: ?[]const u8 = null,
 };
@@ -273,73 +377,136 @@ pub fn printIpcHelp(io: std.Io) void {
     printHelpString(io, ipc_help_text);
 }
 
-/// IPC socket server configuration mode.
-pub const IpcMode = union(enum) {
-    disabled,
-    pid_socket,
+/// Socket endpoint for a resident `peng --server` instance (always enabled).
+pub const ServerSocket = union(enum) {
     default_socket,
     custom_socket: []const u8,
 
-    /// Returns `true` if the IPC socket server should be started.
-    pub fn isEnabled(self: IpcMode) bool {
+    /// Frees any owned custom socket path and resets to `.default_socket`.
+    pub fn deinit(self: *ServerSocket, gpa: std.mem.Allocator) void {
+        switch (self.*) {
+            .default_socket => {},
+            .custom_socket => |p| {
+                gpa.free(p);
+                self.* = .default_socket;
+            },
+        }
+    }
+};
+
+/// Idle auto-shutdown policy for a resident `peng --server` instance.
+pub const IdleTimeout = union(enum) {
+    disabled,
+    after_seconds: u64,
+
+    /// Converts a duration in seconds (`0` = disabled) into `IdleTimeout`.
+    pub fn fromSeconds(sec: u64) IdleTimeout {
+        return if (sec == 0) .disabled else .{ .after_seconds = sec };
+    }
+
+    /// Returns the timeout in seconds (`0` when `.disabled`).
+    pub fn toSeconds(self: IdleTimeout) u64 {
         return switch (self) {
-            .disabled => false,
-            .pid_socket, .default_socket, .custom_socket => true,
+            .disabled => 0,
+            .after_seconds => |sec| sec,
         };
     }
 
-    /// Returns the explicit socket path if configured via `--socket`, or `null`
-    /// when disabled or using an environment/PID-derived socket path.
-    pub fn customPath(self: IpcMode) ?[]const u8 {
+    /// Returns the saturating timeout in milliseconds (`0` when `.disabled`).
+    pub fn toMillis(self: IdleTimeout) u64 {
         return switch (self) {
-            .disabled, .pid_socket, .default_socket => null,
-            .custom_socket => |p| p,
+            .disabled => 0,
+            .after_seconds => |sec| sec *| 1000,
+        };
+    }
+};
+
+/// IPC and resident-server socket configuration mode for `peng`.
+pub const IpcMode = union(enum) {
+    disabled,
+    pid_socket,
+    custom_socket: []const u8,
+    server: Server,
+
+    /// Resident `--server` configuration (IPC socket is always active).
+    pub const Server = struct {
+        socket: ServerSocket = .default_socket,
+        idle_timeout: IdleTimeout = .disabled,
+    };
+
+    /// Returns `true` when running in resident `--server` mode.
+    pub fn isServer(self: IpcMode) bool {
+        return switch (self) {
+            .server => true,
+            .disabled, .pid_socket, .custom_socket => false,
         };
     }
 
     /// Frees any owned custom socket path string and resets to `.disabled`.
     pub fn deinit(self: *IpcMode, gpa: std.mem.Allocator) void {
         switch (self.*) {
-            .disabled, .pid_socket, .default_socket => {},
+            .disabled, .pid_socket => {},
             .custom_socket => |p| {
                 gpa.free(p);
+                self.* = .disabled;
+            },
+            .server => |*srv| {
+                srv.socket.deinit(gpa);
                 self.* = .disabled;
             },
         }
     }
 };
 
-/// Default idle auto-shutdown timeout (in seconds) for `peng --server`
-/// (`0` = disabled / run indefinitely unless `--idle-timeout` is passed).
-pub const default_server_idle_timeout_sec: u64 = 0;
+/// Parsed command-line arguments for the primary `peng` binary.
+pub const ParsedArgs = union(enum) {
+    help,
+    run: Run,
 
-/// Parsed command-line configuration options controlling launch behavior and
-/// rendering modes.
-pub const ParsedArgs = struct {
-    arg_path: ?[]const u8 = null,
-    default_scale: ZoomPreset = .full,
-    test_mode: bool = false,
-    profile_startup: bool = false,
-    headless: bool = false,
-    server_mode: bool = false,
-    idle_timeout_sec: u64 = default_server_idle_timeout_sec,
-    ipc_mode: IpcMode = .disabled,
-    enable_blur: bool = true,
-    show_title: bool = false,
-    windowless: bool = false,
-    stack_raw_jpeg: bool = true,
-    thumb_cache: ThumbCacheMode = .all,
-    thumb_size: ?ThumbTier = null,
-    help: bool = false,
+    /// Validated launch configuration options for a `peng` run.
+    pub const Run = struct {
+        arg_path: ?[]const u8 = null,
+        default_scale: ZoomPreset = .full,
+        test_mode: bool = false,
+        profile_startup: bool = false,
+        headless: bool = false,
+        ipc_mode: IpcMode = .disabled,
+        enable_blur: bool = true,
+        show_title: bool = false,
+        windowless: bool = false,
+        stack_raw_jpeg: bool = true,
+        thumb_cache: ThumbCacheMode = .all,
+        thumb_size: ?ThumbTier = null,
+
+        /// Frees allocated memory associated with parsed launch options.
+        pub fn deinit(self: *Run, gpa: std.mem.Allocator) void {
+            if (self.arg_path) |p| {
+                gpa.free(p);
+                self.arg_path = null;
+            }
+            self.ipc_mode.deinit(gpa);
+        }
+    };
 
     /// Frees allocated memory associated with parsed command-line arguments.
     pub fn deinit(self: *ParsedArgs, gpa: std.mem.Allocator) void {
-        if (self.arg_path) |p| {
-            gpa.free(p);
-            self.arg_path = null;
+        switch (self.*) {
+            .help => {},
+            .run => |*r| r.deinit(gpa),
         }
-        self.ipc_mode.deinit(gpa);
     }
+};
+
+/// Auto-spawn policy for `peng-msg` when no server is listening.
+pub const SpawnMode = union(enum) {
+    disabled,
+    enabled: Config,
+
+    /// Server launch overrides forwarded when `--spawn` starts `peng --server`.
+    pub const Config = struct {
+        idle_timeout: ?IdleTimeout = null,
+        test_mode: bool = false,
+    };
 };
 
 /// Parsed command-line arguments for the `peng-msg` IPC client utility.
@@ -352,9 +519,7 @@ pub const ParsedIpcArgs = union(enum) {
         socket_path: ?[]u8 = null,
         command: []u8,
         command_args: []const []const u8,
-        spawn: bool = false,
-        idle_timeout_sec: ?u64 = null,
-        test_mode: bool = false,
+        spawn: SpawnMode = .disabled,
 
         /// Frees allocated memory for the socket path, command string, and
         /// command argument slices.
@@ -447,9 +612,17 @@ pub fn parseArgsIterator(args_it: anytype, gpa: std.mem.Allocator) !ParsedArgs {
     var profile_startup = false;
     var headless = false;
     var server_mode = false;
-    var idle_timeout_sec: u64 = default_server_idle_timeout_sec;
-    var ipc_mode: IpcMode = .disabled;
-    errdefer ipc_mode.deinit(gpa);
+    var idle_timeout: IdleTimeout = .disabled;
+    const PendingSocket = union(enum) {
+        none,
+        pid,
+        custom: []const u8,
+    };
+    var pending_socket: PendingSocket = .none;
+    errdefer switch (pending_socket) {
+        .none, .pid => {},
+        .custom => |p| gpa.free(p),
+    };
     var enable_blur = true;
     var show_title = false;
     var windowless = false;
@@ -470,142 +643,144 @@ pub fn parseArgsIterator(args_it: anytype, gpa: std.mem.Allocator) !ParsedArgs {
             if (findOptionFor(tok.name, .main)) |opt| {
                 if (!opt.takesValue()) try rejectInlineValue(tok);
                 switch (opt.id) {
-                    .help => help = true,
-                    .test_mode => test_mode = true,
-                    .headless => headless = true,
-                    .profile_startup => profile_startup = true,
-                    .server => {
-                        server_mode = true;
-                        switch (ipc_mode) {
-                            .disabled, .pid_socket => {
-                                ipc_mode = .default_socket;
-                            },
-                            .default_socket, .custom_socket => {},
-                        }
+                    .process => |pid| switch (pid) {
+                        .help => help = true,
+                        .test_mode => test_mode = true,
+                        .headless => headless = true,
+                        .profile_startup => profile_startup = true,
+                        .server => server_mode = true,
+                        .idle_timeout => {
+                            const val = tok.nextValue(args_it) orelse {
+                                if (!builtin.is_test) {
+                                    std.log.err(
+                                        "Missing value for --idle-timeout " ++
+                                            "flag.",
+                                        .{},
+                                    );
+                                }
+                                return error.MissingFlagValue;
+                            };
+                            const secs = parseDurationSeconds(val) orelse {
+                                if (!builtin.is_test) {
+                                    std.log.err(
+                                        "Invalid --idle-timeout value: " ++
+                                            "{s}. Expected seconds or " ++
+                                            "e.g. 5m, 30s, 0.",
+                                        .{val},
+                                    );
+                                }
+                                return error.InvalidIdleTimeout;
+                            };
+                            idle_timeout = IdleTimeout.fromSeconds(secs);
+                        },
+                        .ipc => switch (pending_socket) {
+                            .none => pending_socket = .pid,
+                            .pid, .custom => {},
+                        },
+                        .socket => {
+                            const val = tok.nextValue(args_it) orelse {
+                                if (!builtin.is_test) {
+                                    std.log.err(
+                                        "Missing value for --socket flag.",
+                                        .{},
+                                    );
+                                }
+                                return error.MissingFlagValue;
+                            };
+                            if (!isValidSocketPath(val)) {
+                                if (!builtin.is_test) {
+                                    std.log.err(
+                                        "Invalid socket path length: {s}",
+                                        .{val},
+                                    );
+                                }
+                                return error.InvalidSocketPath;
+                            }
+                            const duped = try gpa.dupe(u8, val);
+                            switch (pending_socket) {
+                                .none, .pid => {},
+                                .custom => |old| gpa.free(old),
+                            }
+                            pending_socket = .{ .custom = duped };
+                        },
+                        .spawn => unreachable,
+                        .no_thumb_cache => thumb_cache = .off,
+                        .thumb_cache => {
+                            const val = tok.nextValue(args_it) orelse {
+                                if (!builtin.is_test) {
+                                    std.log.err(
+                                        "Missing value for --thumb-cache flag.",
+                                        .{},
+                                    );
+                                }
+                                return error.MissingFlagValue;
+                            };
+                            if (ThumbCacheMode.parse(val)) |mode| {
+                                thumb_cache = mode;
+                            } else {
+                                if (!builtin.is_test) {
+                                    std.log.err(
+                                        "Unknown thumb-cache mode: {s}. " ++
+                                            "Valid: {s}.",
+                                        .{ val, thumb_cache_modes_string },
+                                    );
+                                }
+                                return error.InvalidThumbCacheMode;
+                            }
+                        },
+                        .thumb_size => {
+                            const val = tok.nextValue(args_it) orelse {
+                                if (!builtin.is_test) {
+                                    std.log.err(
+                                        "Missing value for --thumb-size flag.",
+                                        .{},
+                                    );
+                                }
+                                return error.MissingFlagValue;
+                            };
+                            if (ThumbTier.parse(val)) |tier| {
+                                thumb_size = tier;
+                            } else {
+                                if (!builtin.is_test) {
+                                    std.log.err(
+                                        "Unknown thumb-size tier: {s}. " ++
+                                            "Valid: {s}.",
+                                        .{ val, thumb_tiers_string },
+                                    );
+                                }
+                                return error.InvalidThumbSize;
+                            }
+                        },
                     },
-                    .idle_timeout => {
-                        const val = tok.nextValue(args_it) orelse {
-                            if (!builtin.is_test) {
-                                std.log.err(
-                                    "Missing value for --idle-timeout flag.",
-                                    .{},
-                                );
+                    .action => |aid| switch (aid) {
+                        .blur => enable_blur = true,
+                        .no_blur => enable_blur = false,
+                        .title => show_title = true,
+                        .windowless => windowless = true,
+                        .stack_raw_jpeg => stack_raw_jpeg = true,
+                        .no_stack_raw_jpeg => stack_raw_jpeg = false,
+                        .scale => {
+                            const val = tok.nextValue(args_it) orelse {
+                                if (!builtin.is_test) {
+                                    std.log.err(
+                                        "Missing value for --scale flag.",
+                                        .{},
+                                    );
+                                }
+                                return error.MissingFlagValue;
+                            };
+                            if (parseZoomPreset(val)) |mode| {
+                                default_scale = mode;
+                            } else {
+                                if (!builtin.is_test) {
+                                    std.log.err(
+                                        "Unknown scale mode: {s}. Valid: {s}.",
+                                        .{ val, intents.scale_modes_string },
+                                    );
+                                }
+                                return error.InvalidScaleMode;
                             }
-                            return error.MissingFlagValue;
-                        };
-                        idle_timeout_sec = parseDurationSeconds(val) orelse {
-                            if (!builtin.is_test) {
-                                std.log.err(
-                                    "Invalid --idle-timeout value: {s}. " ++
-                                        "Expected seconds or e.g. 5m, 30s, 0.",
-                                    .{val},
-                                );
-                            }
-                            return error.InvalidIdleTimeout;
-                        };
-                    },
-                    .ipc => switch (ipc_mode) {
-                        .disabled => ipc_mode = .pid_socket,
-                        .pid_socket, .default_socket, .custom_socket => {},
-                    },
-                    .socket => {
-                        const val = tok.nextValue(args_it) orelse {
-                            if (!builtin.is_test) {
-                                std.log.err(
-                                    "Missing value for --socket flag.",
-                                    .{},
-                                );
-                            }
-                            return error.MissingFlagValue;
-                        };
-                        if (!isValidSocketPath(val)) {
-                            if (!builtin.is_test) {
-                                std.log.err(
-                                    "Invalid socket path length: {s}",
-                                    .{val},
-                                );
-                            }
-                            return error.InvalidSocketPath;
-                        }
-                        const duped = try gpa.dupe(u8, val);
-                        ipc_mode.deinit(gpa);
-                        ipc_mode = .{ .custom_socket = duped };
-                    },
-                    .spawn => unreachable,
-                    .blur => enable_blur = true,
-                    .no_blur => enable_blur = false,
-                    .title => show_title = true,
-                    .windowless => windowless = true,
-                    .stack_raw_jpeg => stack_raw_jpeg = true,
-                    .no_stack_raw_jpeg => stack_raw_jpeg = false,
-                    .no_thumb_cache => thumb_cache = .off,
-                    .thumb_cache => {
-                        const val = tok.nextValue(args_it) orelse {
-                            if (!builtin.is_test) {
-                                std.log.err(
-                                    "Missing value for --thumb-cache flag.",
-                                    .{},
-                                );
-                            }
-                            return error.MissingFlagValue;
-                        };
-                        if (ThumbCacheMode.parse(val)) |mode| {
-                            thumb_cache = mode;
-                        } else {
-                            if (!builtin.is_test) {
-                                std.log.err(
-                                    "Unknown thumb-cache mode: {s}. " ++
-                                        "Valid: {s}.",
-                                    .{ val, thumb_cache_modes_string },
-                                );
-                            }
-                            return error.InvalidThumbCacheMode;
-                        }
-                    },
-                    .thumb_size => {
-                        const val = tok.nextValue(args_it) orelse {
-                            if (!builtin.is_test) {
-                                std.log.err(
-                                    "Missing value for --thumb-size flag.",
-                                    .{},
-                                );
-                            }
-                            return error.MissingFlagValue;
-                        };
-                        if (ThumbTier.parse(val)) |tier| {
-                            thumb_size = tier;
-                        } else {
-                            if (!builtin.is_test) {
-                                std.log.err(
-                                    "Unknown thumb-size tier: {s}. " ++
-                                        "Valid: {s}.",
-                                    .{ val, thumb_tiers_string },
-                                );
-                            }
-                            return error.InvalidThumbSize;
-                        }
-                    },
-                    .scale => {
-                        const val = tok.nextValue(args_it) orelse {
-                            if (!builtin.is_test) {
-                                std.log.err(
-                                    "Missing value for --scale flag.",
-                                    .{},
-                                );
-                            }
-                            return error.MissingFlagValue;
-                        };
-                        if (parseZoomPreset(val)) |mode| {
-                            default_scale = mode;
-                        } else {
-                            if (!builtin.is_test) {
-                                std.log.err(
-                                    "Unknown scale mode: {s}. Valid: {s}.",
-                                    .{ val, intents.scale_modes_string },
-                                );
-                            }
-                            return error.InvalidScaleMode;
-                        }
+                        },
                     },
                 }
                 continue;
@@ -625,22 +800,46 @@ pub fn parseArgsIterator(args_it: anytype, gpa: std.mem.Allocator) !ParsedArgs {
         }
     }
 
-    return ParsedArgs{
-        .arg_path = arg_path,
-        .default_scale = default_scale,
-        .test_mode = test_mode,
-        .profile_startup = profile_startup,
-        .headless = headless,
-        .server_mode = server_mode,
-        .idle_timeout_sec = idle_timeout_sec,
-        .ipc_mode = ipc_mode,
-        .enable_blur = enable_blur,
-        .show_title = show_title,
-        .windowless = windowless,
-        .stack_raw_jpeg = stack_raw_jpeg,
-        .thumb_cache = thumb_cache,
-        .thumb_size = thumb_size,
-        .help = help,
+    if (help) {
+        if (arg_path) |p| gpa.free(p);
+        switch (pending_socket) {
+            .none, .pid => {},
+            .custom => |p| gpa.free(p),
+        }
+        return .help;
+    }
+
+    const ipc_mode: IpcMode = if (server_mode)
+        .{
+            .server = .{
+                .socket = switch (pending_socket) {
+                    .custom => |p| .{ .custom_socket = p },
+                    .none, .pid => .default_socket,
+                },
+                .idle_timeout = idle_timeout,
+            },
+        }
+    else switch (pending_socket) {
+        .none => .disabled,
+        .pid => .pid_socket,
+        .custom => |p| .{ .custom_socket = p },
+    };
+
+    return .{
+        .run = .{
+            .arg_path = arg_path,
+            .default_scale = default_scale,
+            .test_mode = test_mode,
+            .profile_startup = profile_startup,
+            .headless = headless,
+            .ipc_mode = ipc_mode,
+            .enable_blur = enable_blur,
+            .show_title = show_title,
+            .windowless = windowless,
+            .stack_raw_jpeg = stack_raw_jpeg,
+            .thumb_cache = thumb_cache,
+            .thumb_size = thumb_size,
+        },
     };
 }
 
@@ -681,8 +880,8 @@ pub fn parseIpcArgsIterator(
     }
 
     var spawn = false;
-    var idle_timeout_sec: ?u64 = null;
-    var test_mode = false;
+    var spawn_idle_timeout: ?IdleTimeout = null;
+    var spawn_test_mode = false;
     var help = false;
     var end_of_options = false;
     var in_command = false;
@@ -697,68 +896,67 @@ pub fn parseIpcArgsIterator(
             if (findOptionFor(tok.name, .ipc)) |opt| {
                 if (!opt.takesValue()) try rejectInlineValue(tok);
                 switch (opt.id) {
-                    .help => help = true,
-                    .spawn => spawn = true,
-                    .idle_timeout => {
-                        const val = tok.nextValue(args_it) orelse {
-                            if (!builtin.is_test) {
-                                std.log.err(
-                                    "Missing value for --idle-timeout flag.",
-                                    .{},
-                                );
+                    .process => |pid| switch (pid) {
+                        .help => help = true,
+                        .spawn => spawn = true,
+                        .idle_timeout => {
+                            const val = tok.nextValue(args_it) orelse {
+                                if (!builtin.is_test) {
+                                    std.log.err(
+                                        "Missing value for --idle-timeout " ++
+                                            "flag.",
+                                        .{},
+                                    );
+                                }
+                                return error.MissingFlagValue;
+                            };
+                            const secs = parseDurationSeconds(val) orelse {
+                                if (!builtin.is_test) {
+                                    std.log.err(
+                                        "Invalid --idle-timeout value: " ++
+                                            "{s}. Expected seconds or " ++
+                                            "e.g. 5m, 30s, 0.",
+                                        .{val},
+                                    );
+                                }
+                                return error.InvalidIdleTimeout;
+                            };
+                            spawn_idle_timeout = IdleTimeout.fromSeconds(secs);
+                        },
+                        .test_mode => spawn_test_mode = true,
+                        .socket => {
+                            const val = tok.nextValue(args_it) orelse {
+                                if (!builtin.is_test) {
+                                    std.log.err(
+                                        "Missing value for --socket flag.",
+                                        .{},
+                                    );
+                                }
+                                return error.MissingFlagValue;
+                            };
+                            if (!isValidSocketPath(val)) {
+                                if (!builtin.is_test) {
+                                    std.log.err(
+                                        "Invalid socket path length: {s}",
+                                        .{val},
+                                    );
+                                }
+                                return error.InvalidSocketPath;
                             }
-                            return error.MissingFlagValue;
-                        };
-                        idle_timeout_sec = parseDurationSeconds(val) orelse {
-                            if (!builtin.is_test) {
-                                std.log.err(
-                                    "Invalid --idle-timeout value: {s}. " ++
-                                        "Expected seconds or e.g. 5m, 30s, 0.",
-                                    .{val},
-                                );
-                            }
-                            return error.InvalidIdleTimeout;
-                        };
+                            const duped = try gpa.dupe(u8, val);
+                            if (socket_path) |old| gpa.free(old);
+                            socket_path = duped;
+                        },
+                        .ipc,
+                        .server,
+                        .headless,
+                        .profile_startup,
+                        .thumb_cache,
+                        .thumb_size,
+                        .no_thumb_cache,
+                        => unreachable,
                     },
-                    .test_mode => test_mode = true,
-                    .socket => {
-                        const val = tok.nextValue(args_it) orelse {
-                            if (!builtin.is_test) {
-                                std.log.err(
-                                    "Missing value for --socket flag.",
-                                    .{},
-                                );
-                            }
-                            return error.MissingFlagValue;
-                        };
-                        if (!isValidSocketPath(val)) {
-                            if (!builtin.is_test) {
-                                std.log.err(
-                                    "Invalid socket path length: {s}",
-                                    .{val},
-                                );
-                            }
-                            return error.InvalidSocketPath;
-                        }
-                        const duped = try gpa.dupe(u8, val);
-                        if (socket_path) |old| gpa.free(old);
-                        socket_path = duped;
-                    },
-                    .scale,
-                    .blur,
-                    .no_blur,
-                    .title,
-                    .ipc,
-                    .server,
-                    .headless,
-                    .profile_startup,
-                    .windowless,
-                    .stack_raw_jpeg,
-                    .no_stack_raw_jpeg,
-                    .thumb_cache,
-                    .thumb_size,
-                    .no_thumb_cache,
-                    => unreachable,
+                    .action => unreachable,
                 }
                 continue;
             } else if (FlagToken.isFlag(arg)) {
@@ -815,9 +1013,15 @@ pub fn parseIpcArgsIterator(
             .socket_path = socket_path,
             .command = owned_command,
             .command_args = owned_args,
-            .spawn = spawn,
-            .idle_timeout_sec = idle_timeout_sec,
-            .test_mode = test_mode,
+            .spawn = if (spawn)
+                .{
+                    .enabled = .{
+                        .idle_timeout = spawn_idle_timeout,
+                        .test_mode = spawn_test_mode,
+                    },
+                }
+            else
+                .disabled,
         },
     };
 }
@@ -840,25 +1044,54 @@ pub fn parseIpcCommandLineArgs(
     return parseIpcArgsIterator(&args_it, gpa);
 }
 
+/// Destination mode for `peng-preview`: write directly to a file or render to
+/// stdout using a terminal graphics protocol.
+pub const PreviewDestination = union(enum) {
+    output_file: []u8,
+    terminal: Terminal,
+
+    /// Terminal rendering options when writing previews to stdout.
+    pub const Terminal = struct {
+        protocol: ProtocolMode = .auto,
+        clear_first: bool = false,
+    };
+
+    /// Releases owned output path memory when targeting `.output_file`.
+    pub fn deinit(self: *PreviewDestination, gpa: std.mem.Allocator) void {
+        switch (self.*) {
+            .output_file => |p| {
+                gpa.free(p);
+                self.* = .{ .terminal = .{} };
+            },
+            .terminal => {},
+        }
+    }
+};
+
 /// Parsed command-line arguments for the `peng-preview` standalone utility.
-pub const PreviewArgs = struct {
-    path: ?[]u8 = null,
-    output_path: ?[]u8 = null,
-    size: PreviewSize = .default,
-    clear_first: bool = false,
-    protocol: ProtocolMode = .auto,
-    thumb_cache: ThumbCacheMode = .all,
-    help: bool = false,
+pub const PreviewArgs = union(enum) {
+    help,
+    run: Run,
+
+    /// Validated execution options for a `peng-preview` invocation.
+    pub const Run = struct {
+        path: []u8,
+        size: PreviewSize = .default,
+        thumb_cache: ThumbCacheMode = .all,
+        destination: PreviewDestination = .{ .terminal = .{} },
+
+        /// Releases owned path memory.
+        pub fn deinit(self: *Run, gpa: std.mem.Allocator) void {
+            gpa.free(self.path);
+            self.destination.deinit(gpa);
+        }
+    };
 
     /// Releases owned path memory.
     pub fn deinit(self: *PreviewArgs, gpa: std.mem.Allocator) void {
-        if (self.path) |p| {
-            gpa.free(p);
-            self.path = null;
-        }
-        if (self.output_path) |p| {
-            gpa.free(p);
-            self.output_path = null;
+        switch (self.*) {
+            .help => {},
+            .run => |*r| r.deinit(gpa),
         }
     }
 };
@@ -1027,7 +1260,7 @@ fn parsePreviewArgsIterator(
 
     if (help) {
         if (output_path) |p| gpa.free(p);
-        return .{ .help = true };
+        return .help;
     }
 
     var path_slice: ?[]const u8 = null;
@@ -1061,19 +1294,30 @@ fn parsePreviewArgsIterator(
         return error.TooManyArguments;
     }
 
-    const owned_path: ?[]u8 = if (path_slice) |p|
-        try gpa.dupe(u8, p)
+    const raw_path = path_slice orelse {
+        if (!builtin.is_test) {
+            std.log.err("Missing image path. Use --help for usage.", .{});
+        }
+        return error.MissingImagePath;
+    };
+    const owned_path = try gpa.dupe(u8, raw_path);
+    const destination: PreviewDestination = if (output_path) |out_p|
+        .{ .output_file = out_p }
     else
-        null;
+        .{
+            .terminal = .{
+                .protocol = protocol,
+                .clear_first = clear_first,
+            },
+        };
 
     return .{
-        .path = owned_path,
-        .output_path = output_path,
-        .size = size,
-        .clear_first = clear_first,
-        .protocol = protocol,
-        .thumb_cache = thumb_cache,
-        .help = false,
+        .run = .{
+            .path = owned_path,
+            .size = size,
+            .thumb_cache = thumb_cache,
+            .destination = destination,
+        },
     };
 }
 
@@ -1091,19 +1335,46 @@ pub fn parsePreviewArgs(
     return parsePreviewArgsIterator(&args_it, gpa);
 }
 
+/// Writable Freedesktop thumbnail policy accepted by `peng-precache`.
+pub const PrecacheWritePolicy = enum {
+    all_missing,
+    missing_embedded_only,
+
+    /// Converts this writable policy into the general `ThumbWritePolicy`.
+    pub fn toThumbWritePolicy(self: PrecacheWritePolicy) ThumbWritePolicy {
+        return switch (self) {
+            .all_missing => .all_missing,
+            .missing_embedded_only => .missing_embedded_only,
+        };
+    }
+};
+
 /// Parsed command-line arguments for the `peng-precache` standalone utility.
-pub const PrecacheArgs = struct {
-    path: ?[]u8 = null,
-    recursive: bool = false,
-    thumb_cache: ThumbCacheMode = .all,
-    thumb_size: ?ThumbTier = null,
-    help: bool = false,
+pub const PrecacheArgs = union(enum) {
+    help,
+    run: Run,
+
+    /// Validated execution options for a `peng-precache` run.
+    pub const Run = struct {
+        path: ?[]u8 = null,
+        recursive: bool = false,
+        write_policy: PrecacheWritePolicy = .all_missing,
+        thumb_size: ?ThumbTier = null,
+
+        /// Releases owned path memory.
+        pub fn deinit(self: *Run, gpa: std.mem.Allocator) void {
+            if (self.path) |p| {
+                gpa.free(p);
+                self.path = null;
+            }
+        }
+    };
 
     /// Releases owned path memory.
     pub fn deinit(self: *PrecacheArgs, gpa: std.mem.Allocator) void {
-        if (self.path) |p| {
-            gpa.free(p);
-            self.path = null;
+        switch (self.*) {
+            .help => {},
+            .run => |*r| r.deinit(gpa),
         }
     }
 };
@@ -1132,7 +1403,7 @@ fn parsePrecacheArgsIterator(
     var path: ?[]u8 = null;
     errdefer if (path) |p| gpa.free(p);
     var recursive = false;
-    var thumb_cache: ThumbCacheMode = .all;
+    var write_policy: PrecacheWritePolicy = .all_missing;
     var thumb_size: ?ThumbTier = null;
     var help = false;
     var end_of_options = false;
@@ -1174,7 +1445,8 @@ fn parsePrecacheArgsIterator(
                     return error.InvalidThumbCacheMode;
                 };
                 switch (mode) {
-                    .all, .missing => thumb_cache = mode,
+                    .all => write_policy = .all_missing,
+                    .missing => write_policy = .missing_embedded_only,
                     .read_only, .off => {
                         if (!builtin.is_test) {
                             std.log.err(
@@ -1225,12 +1497,18 @@ fn parsePrecacheArgsIterator(
         path = try gpa.dupe(u8, arg);
     }
 
+    if (help) {
+        if (path) |p| gpa.free(p);
+        return .help;
+    }
+
     return .{
-        .path = path,
-        .recursive = recursive,
-        .thumb_cache = thumb_cache,
-        .thumb_size = thumb_size,
-        .help = help,
+        .run = .{
+            .path = path,
+            .recursive = recursive,
+            .write_policy = write_policy,
+            .thumb_size = thumb_size,
+        },
     };
 }
 
@@ -1250,17 +1528,17 @@ pub fn parsePrecacheArgs(
 
 test "CliTarget appliesTo works correctly" {
     const testing = std.testing;
-    try testing.expect(intents.CliTarget.both.appliesTo(.main));
-    try testing.expect(intents.CliTarget.both.appliesTo(.ipc));
-    try testing.expect(intents.CliTarget.both.appliesTo(.both));
+    try testing.expect(CliTarget.both.appliesTo(.main));
+    try testing.expect(CliTarget.both.appliesTo(.ipc));
+    try testing.expect(CliTarget.both.appliesTo(.both));
 
-    try testing.expect(intents.CliTarget.main.appliesTo(.main));
-    try testing.expect(!intents.CliTarget.main.appliesTo(.ipc));
-    try testing.expect(intents.CliTarget.main.appliesTo(.both));
+    try testing.expect(CliTarget.main.appliesTo(.main));
+    try testing.expect(!CliTarget.main.appliesTo(.ipc));
+    try testing.expect(CliTarget.main.appliesTo(.both));
 
-    try testing.expect(!intents.CliTarget.ipc.appliesTo(.main));
-    try testing.expect(intents.CliTarget.ipc.appliesTo(.ipc));
-    try testing.expect(intents.CliTarget.ipc.appliesTo(.both));
+    try testing.expect(!CliTarget.ipc.appliesTo(.main));
+    try testing.expect(CliTarget.ipc.appliesTo(.ipc));
+    try testing.expect(CliTarget.ipc.appliesTo(.both));
 }
 
 test "scale_modes_string and filter_modes_string contain enum variants" {
@@ -1304,13 +1582,37 @@ test "help_text and ipc_help_text contain visible options only" {
 test "findOptionFor respects target filtering" {
     const testing = std.testing;
 
-    try testing.expectEqual(intents.OptionId.help, findOptionFor("-h", .main).?.id);
-    try testing.expectEqual(intents.OptionId.help, findOptionFor("-h", .ipc).?.id);
+    // Every ProcessOptionId tag appears exactly once in process_flags.
+    try testing.expectEqual(
+        std.meta.tags(ProcessOptionId).len,
+        process_flags.len,
+    );
+    for (process_flags, 0..) |o1, i| {
+        for (process_flags[i + 1 ..]) |o2| {
+            try testing.expect(o1.id != o2.id);
+            try testing.expect(!std.mem.eql(u8, o1.long, o2.long));
+        }
+    }
 
-    try testing.expectEqual(intents.OptionId.scale, findOptionFor("--scale", .main).?.id);
+    try testing.expectEqual(
+        OptionId{ .process = .help },
+        findOptionFor("-h", .main).?.id,
+    );
+    try testing.expectEqual(
+        OptionId{ .process = .help },
+        findOptionFor("-h", .ipc).?.id,
+    );
+
+    try testing.expectEqual(
+        OptionId{ .action = .scale },
+        findOptionFor("--scale", .main).?.id,
+    );
     try testing.expect(findOptionFor("--scale", .ipc) == null);
 
-    try testing.expectEqual(intents.OptionId.ipc, findOptionFor("--ipc", .main).?.id);
+    try testing.expectEqual(
+        OptionId{ .process = .ipc },
+        findOptionFor("--ipc", .main).?.id,
+    );
     try testing.expect(findOptionFor("--ipc", .ipc) == null);
 
     try testing.expect(findOptionFor("--unknown", .main) == null);
@@ -1324,30 +1626,40 @@ test "parseArgsIterator handles help flags" {
         var it = SliceIterator{ .slice = &[_][]const u8{"--help"} };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.help);
+        try testing.expectEqual(ParsedArgs.help, parsed);
     }
 
     {
         var it = SliceIterator{ .slice = &[_][]const u8{"-h"} };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.help);
+        try testing.expectEqual(ParsedArgs.help, parsed);
     }
 
+    // Early --help frees already-parsed path and socket allocations cleanly.
     {
-        var it = SliceIterator{ .slice = &[_][]const u8{ "--scale", "crop", "-h" } };
+        var it = SliceIterator{
+            .slice = &[_][]const u8{
+                "--socket=/tmp/early.sock",
+                "--scale",
+                "crop",
+                "some_photo.jpg",
+                "-h",
+            },
+        };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.help);
-        try testing.expectEqual(ZoomPreset.crop, parsed.default_scale);
+        try testing.expectEqual(ParsedArgs.help, parsed);
     }
 
     {
         var it = SliceIterator{ .slice = &[_][]const u8{"some_photo.jpg"} };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(!parsed.help);
-        try testing.expectEqualStrings("some_photo.jpg", parsed.arg_path.?);
+        try testing.expectEqualStrings(
+            "some_photo.jpg",
+            parsed.run.arg_path.?,
+        );
     }
 }
 
@@ -1366,16 +1678,12 @@ test "parseArgsIterator handles blur and other flags" {
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(!parsed.enable_blur);
-        try testing.expect(parsed.ipc_mode.isEnabled());
-        try testing.expectEqual(
-            @as(?[]const u8, null),
-            parsed.ipc_mode.customPath(),
-        );
-        try testing.expect(parsed.headless);
-        try testing.expect(parsed.test_mode);
-        try testing.expect(parsed.show_title);
-        try testing.expect(!parsed.help);
+        const run = parsed.run;
+        try testing.expect(!run.enable_blur);
+        try testing.expectEqual(IpcMode.pid_socket, run.ipc_mode);
+        try testing.expect(run.headless);
+        try testing.expect(run.test_mode);
+        try testing.expect(run.show_title);
     }
 
     {
@@ -1388,9 +1696,10 @@ test "parseArgsIterator handles blur and other flags" {
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(!parsed.enable_blur);
-        try testing.expect(parsed.ipc_mode.isEnabled());
-        try testing.expect(parsed.show_title);
+        const run = parsed.run;
+        try testing.expect(!run.enable_blur);
+        try testing.expectEqual(IpcMode.pid_socket, run.ipc_mode);
+        try testing.expect(run.show_title);
     }
 
     {
@@ -1399,10 +1708,10 @@ test "parseArgsIterator handles blur and other flags" {
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.ipc_mode.isEnabled());
+        const run = parsed.run;
         try testing.expectEqualStrings(
             "/tmp/peng.sock",
-            parsed.ipc_mode.customPath().?,
+            run.ipc_mode.custom_socket,
         );
     }
 
@@ -1414,7 +1723,7 @@ test "parseArgsIterator handles blur and other flags" {
         defer parsed.deinit(testing.allocator);
         try testing.expectEqualStrings(
             "/tmp/custom.sock",
-            parsed.ipc_mode.customPath().?,
+            parsed.run.ipc_mode.custom_socket,
         );
     }
 
@@ -1439,11 +1748,13 @@ test "parseArgsIterator handles blur and other flags" {
     }
 
     {
-        var it = SliceIterator{ .slice = &[_][]const u8{ "--enable-blur", "--blur" } };
+        var it = SliceIterator{
+            .slice = &[_][]const u8{ "--enable-blur", "--blur" },
+        };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.enable_blur);
-        try testing.expect(!parsed.show_title);
+        try testing.expect(parsed.run.enable_blur);
+        try testing.expect(!parsed.run.show_title);
     }
 }
 
@@ -1455,7 +1766,7 @@ test "parseArgsIterator handles windowless flags" {
         var it = SliceIterator{ .slice = &[_][]const u8{"-W"} };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.windowless);
+        try testing.expect(parsed.run.windowless);
     }
 
     // Test --windowless long flag
@@ -1463,7 +1774,7 @@ test "parseArgsIterator handles windowless flags" {
         var it = SliceIterator{ .slice = &[_][]const u8{"--windowless"} };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.windowless);
+        try testing.expect(parsed.run.windowless);
     }
 
     // Test --borderless alias
@@ -1471,7 +1782,7 @@ test "parseArgsIterator handles windowless flags" {
         var it = SliceIterator{ .slice = &[_][]const u8{"--borderless"} };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.windowless);
+        try testing.expect(parsed.run.windowless);
     }
 
     // Test --undecorated alias
@@ -1479,7 +1790,7 @@ test "parseArgsIterator handles windowless flags" {
         var it = SliceIterator{ .slice = &[_][]const u8{"--undecorated"} };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.windowless);
+        try testing.expect(parsed.run.windowless);
     }
 }
 
@@ -1532,7 +1843,10 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expectEqualStrings("-dash-file.jpg", parsed.arg_path.?);
+        try testing.expectEqualStrings(
+            "-dash-file.jpg",
+            parsed.run.arg_path.?,
+        );
     }
 
     {
@@ -1541,7 +1855,10 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expectEqual(ZoomPreset.fit_width, parsed.default_scale);
+        try testing.expectEqual(
+            ZoomPreset.fit_width,
+            parsed.run.default_scale,
+        );
     }
 
     {
@@ -1550,7 +1867,10 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expectEqual(ZoomPreset.fit_height, parsed.default_scale);
+        try testing.expectEqual(
+            ZoomPreset.fit_height,
+            parsed.run.default_scale,
+        );
     }
 
     {
@@ -1559,7 +1879,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expectEqual(ThumbCacheMode.missing, parsed.thumb_cache);
+        try testing.expectEqual(ThumbCacheMode.missing, parsed.run.thumb_cache);
     }
 
     {
@@ -1568,7 +1888,10 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expectEqual(ThumbCacheMode.read_only, parsed.thumb_cache);
+        try testing.expectEqual(
+            ThumbCacheMode.read_only,
+            parsed.run.thumb_cache,
+        );
     }
 
     {
@@ -1577,7 +1900,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expectEqual(ThumbCacheMode.off, parsed.thumb_cache);
+        try testing.expectEqual(ThumbCacheMode.off, parsed.run.thumb_cache);
     }
 
     {
@@ -1606,7 +1929,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expectEqual(ThumbTier.normal, parsed.thumb_size.?);
+        try testing.expectEqual(ThumbTier.normal, parsed.run.thumb_size.?);
     }
 
     {
@@ -1615,7 +1938,7 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expectEqual(ThumbTier.x_large, parsed.thumb_size.?);
+        try testing.expectEqual(ThumbTier.x_large, parsed.run.thumb_size.?);
     }
 
     {
@@ -1644,12 +1967,14 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.server_mode);
-        try testing.expect(parsed.ipc_mode == .default_socket);
-        try testing.expect(parsed.ipc_mode.isEnabled());
+        try testing.expect(parsed.run.ipc_mode.isServer());
         try testing.expectEqual(
-            @as(?[]const u8, null),
-            parsed.ipc_mode.customPath(),
+            ServerSocket.default_socket,
+            parsed.run.ipc_mode.server.socket,
+        );
+        try testing.expectEqual(
+            IdleTimeout.disabled,
+            parsed.run.ipc_mode.server.idle_timeout,
         );
     }
 
@@ -1659,10 +1984,10 @@ test "parseArgsIterator rejects unknown flags and honors -- separator" {
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.server_mode);
+        try testing.expect(parsed.run.ipc_mode.isServer());
         try testing.expectEqualStrings(
             "/tmp/srv.sock",
-            parsed.ipc_mode.customPath().?,
+            parsed.run.ipc_mode.server.socket.custom_socket,
         );
     }
 }
@@ -1676,12 +2001,12 @@ test "parsePreviewArgsIterator supports positional W H and --size WxH" {
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.clear_first);
+        try testing.expect(parsed.run.destination.terminal.clear_first);
         try testing.expectEqual(
             PreviewSize{ .pixels = .{ .w = 640, .h = 480 } },
-            parsed.size,
+            parsed.run.size,
         );
-        try testing.expectEqualStrings("photo.jpg", parsed.path.?);
+        try testing.expectEqualStrings("photo.jpg", parsed.run.path);
     }
 
     {
@@ -1696,13 +2021,13 @@ test "parsePreviewArgsIterator supports positional W H and --size WxH" {
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.clear_first);
+        try testing.expect(parsed.run.destination.terminal.clear_first);
         try testing.expectEqual(
             PreviewSize{ .pixels = .{ .w = 1024, .h = 768 } },
-            parsed.size,
+            parsed.run.size,
         );
-        try testing.expectEqual(ThumbCacheMode.off, parsed.thumb_cache);
-        try testing.expectEqualStrings("photo.RAF", parsed.path.?);
+        try testing.expectEqual(ThumbCacheMode.off, parsed.run.thumb_cache);
+        try testing.expectEqualStrings("photo.RAF", parsed.run.path);
     }
 
     {
@@ -1743,11 +2068,21 @@ test "parsePreviewArgsIterator supports positional W H and --size WxH" {
 
     {
         var it = SliceIterator{
+            .slice = &[_][]const u8{"--clear"},
+        };
+        try testing.expectError(
+            error.MissingImagePath,
+            parsePreviewArgsIterator(&it, testing.allocator),
+        );
+    }
+
+    {
+        var it = SliceIterator{
             .slice = &[_][]const u8{ "--", "-dash.jpg" },
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expectEqualStrings("-dash.jpg", parsed.path.?);
+        try testing.expectEqualStrings("-dash.jpg", parsed.run.path);
     }
 }
 
@@ -1767,10 +2102,13 @@ test "parsePrecacheArgsIterator parses flags and optional path" {
         };
         var parsed = try parsePrecacheArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.recursive);
-        try testing.expectEqual(ThumbCacheMode.missing, parsed.thumb_cache);
-        try testing.expectEqual(ThumbTier.x_large, parsed.thumb_size.?);
-        try testing.expectEqualStrings("photos", parsed.path.?);
+        try testing.expect(parsed.run.recursive);
+        try testing.expectEqual(
+            PrecacheWritePolicy.missing_embedded_only,
+            parsed.run.write_policy,
+        );
+        try testing.expectEqual(ThumbTier.x_large, parsed.run.thumb_size.?);
+        try testing.expectEqualStrings("photos", parsed.run.path.?);
     }
 
     {
@@ -1779,8 +2117,18 @@ test "parsePrecacheArgsIterator parses flags and optional path" {
         };
         var parsed = try parsePrecacheArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.recursive);
-        try testing.expect(parsed.path == null);
+        try testing.expect(parsed.run.recursive);
+        try testing.expect(parsed.run.path == null);
+    }
+
+    // Early --help frees already-parsed path without leaking.
+    {
+        var it = SliceIterator{
+            .slice = &[_][]const u8{ "photos", "--help" },
+        };
+        var parsed = try parsePrecacheArgsIterator(&it, testing.allocator);
+        defer parsed.deinit(testing.allocator);
+        try testing.expectEqual(PrecacheArgs.help, parsed);
     }
 
     {
@@ -1824,7 +2172,7 @@ test "parseIpcArgsIterator handles explicit/default socket and --spawn" {
         };
         var parsed = try parseIpcArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(!parsed.send.spawn);
+        try testing.expectEqual(SpawnMode.disabled, parsed.send.spawn);
         try testing.expectEqualStrings(
             "/tmp/peng.sock",
             parsed.send.socket_path.?,
@@ -1839,7 +2187,10 @@ test "parseIpcArgsIterator handles explicit/default socket and --spawn" {
         };
         var parsed = try parseIpcArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.send.spawn);
+        try testing.expectEqual(
+            SpawnMode{ .enabled = .{} },
+            parsed.send.spawn,
+        );
         try testing.expectEqual(@as(?[]u8, null), parsed.send.socket_path);
         try testing.expectEqualStrings(
             "open /home/user/photo.jpg\n",
@@ -1854,7 +2205,10 @@ test "parseIpcArgsIterator handles explicit/default socket and --spawn" {
         };
         var parsed = try parseIpcArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.send.spawn);
+        try testing.expectEqual(
+            SpawnMode{ .enabled = .{} },
+            parsed.send.spawn,
+        );
         try testing.expectEqualStrings(
             "custom_name",
             parsed.send.socket_path.?,
@@ -1869,8 +2223,10 @@ test "parseIpcArgsIterator handles explicit/default socket and --spawn" {
         };
         var parsed = try parseIpcArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.send.spawn);
-        try testing.expect(parsed.send.test_mode);
+        try testing.expectEqual(
+            SpawnMode{ .enabled = .{ .test_mode = true } },
+            parsed.send.spawn,
+        );
         try testing.expectEqualStrings("open\n", parsed.send.command);
     }
 
@@ -1913,8 +2269,11 @@ test "parsePreviewArgsIterator parses --protocol flag" {
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expectEqual(ProtocolMode.sixel, parsed.protocol);
-        try testing.expectEqualStrings("photo.jpg", parsed.path.?);
+        try testing.expectEqual(
+            ProtocolMode.sixel,
+            parsed.run.destination.terminal.protocol,
+        );
+        try testing.expectEqualStrings("photo.jpg", parsed.run.path);
     }
 
     {
@@ -1929,12 +2288,15 @@ test "parsePreviewArgsIterator parses --protocol flag" {
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expectEqual(ProtocolMode.iterm2, parsed.protocol);
+        try testing.expectEqual(
+            ProtocolMode.iterm2,
+            parsed.run.destination.terminal.protocol,
+        );
         try testing.expectEqual(
             PreviewSize{ .cells = .{ .cols = 60, .rows = 30 } },
-            parsed.size,
+            parsed.run.size,
         );
-        try testing.expectEqualStrings("photo.jpg", parsed.path.?);
+        try testing.expectEqualStrings("photo.jpg", parsed.run.path);
     }
 
     {
@@ -1956,7 +2318,7 @@ test "parsePreviewArgsIterator parses --protocol flag" {
                     .cells = .{ .cols = 60, .rows = 30 },
                 },
             },
-            parsed.size,
+            parsed.run.size,
         );
     }
 
@@ -2000,8 +2362,11 @@ test "parsePreviewArgsIterator parses --output flag and frees on errors" {
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expectEqualStrings("/tmp/out.jpg", parsed.output_path.?);
-        try testing.expectEqualStrings("photo.dng", parsed.path.?);
+        try testing.expectEqualStrings(
+            "/tmp/out.jpg",
+            parsed.run.destination.output_file,
+        );
+        try testing.expectEqualStrings("photo.dng", parsed.run.path);
     }
 
     // Repeated flags replace prior allocation without leaking.
@@ -2017,7 +2382,10 @@ test "parsePreviewArgsIterator parses --output flag and frees on errors" {
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expectEqualStrings("/tmp/b.jpg", parsed.output_path.?);
+        try testing.expectEqualStrings(
+            "/tmp/b.jpg",
+            parsed.run.destination.output_file,
+        );
     }
 
     // Early --help frees already-parsed output_path without leaking.
@@ -2027,8 +2395,7 @@ test "parsePreviewArgsIterator parses --output flag and frees on errors" {
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.help);
-        try testing.expectEqual(@as(?[]u8, null), parsed.output_path);
+        try testing.expectEqual(PreviewArgs.help, parsed);
     }
 
     // Subsequent parse error frees output_path via errdefer.
@@ -2087,8 +2454,10 @@ test "parseDurationSeconds and --idle-timeout parsing" {
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.server_mode);
-        try testing.expectEqual(@as(u64, 0), parsed.idle_timeout_sec);
+        try testing.expectEqual(
+            IdleTimeout.disabled,
+            parsed.run.ipc_mode.server.idle_timeout,
+        );
     }
 
     {
@@ -2097,8 +2466,10 @@ test "parseDurationSeconds and --idle-timeout parsing" {
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.server_mode);
-        try testing.expectEqual(@as(u64, 600), parsed.idle_timeout_sec);
+        try testing.expectEqual(
+            IdleTimeout{ .after_seconds = 600 },
+            parsed.run.ipc_mode.server.idle_timeout,
+        );
     }
 
     {
@@ -2115,7 +2486,10 @@ test "parseDurationSeconds and --idle-timeout parsing" {
         };
         var parsed = try parseIpcArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expectEqual(@as(?u64, 0), parsed.send.idle_timeout_sec);
+        try testing.expectEqual(
+            SpawnMode{ .enabled = .{ .idle_timeout = .disabled } },
+            parsed.send.spawn,
+        );
         try testing.expectEqual(@as(usize, 4), parsed.send.command_args.len);
         try testing.expectEqualStrings("preview", parsed.send.command_args[0]);
         try testing.expectEqualStrings("-o", parsed.send.command_args[1]);
@@ -2139,10 +2513,10 @@ test "parsePreviewArgsIterator tracks PreviewSize with --cells" {
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(!parsed.size.hasExplicitPixels());
+        try testing.expect(!parsed.run.size.hasExplicitPixels());
         try testing.expectEqual(
             PreviewSize{ .cells = .{ .cols = 80, .rows = 24 } },
-            parsed.size,
+            parsed.run.size,
         );
     }
 
@@ -2158,7 +2532,7 @@ test "parsePreviewArgsIterator tracks PreviewSize with --cells" {
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.size.hasExplicitPixels());
+        try testing.expect(parsed.run.size.hasExplicitPixels());
         try testing.expectEqual(
             PreviewSize{
                 .pixels_and_cells = .{
@@ -2166,7 +2540,7 @@ test "parsePreviewArgsIterator tracks PreviewSize with --cells" {
                     .cells = .{ .cols = 80, .rows = 24 },
                 },
             },
-            parsed.size,
+            parsed.run.size,
         );
     }
 
@@ -2182,7 +2556,7 @@ test "parsePreviewArgsIterator tracks PreviewSize with --cells" {
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.size.hasExplicitPixels());
+        try testing.expect(parsed.run.size.hasExplicitPixels());
         try testing.expectEqual(
             PreviewSize{
                 .pixels_and_cells = .{
@@ -2190,7 +2564,7 @@ test "parsePreviewArgsIterator tracks PreviewSize with --cells" {
                     .cells = .{ .cols = 80, .rows = 24 },
                 },
             },
-            parsed.size,
+            parsed.run.size,
         );
     }
 }
@@ -2202,6 +2576,7 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
     {
         var it = SliceIterator{
             .slice = &[_][]const u8{
+                "--server",
                 "--scale=fit",
                 "--ipc-socket=/tmp/a=b.sock",
                 "--idle-timeout=5m",
@@ -2212,15 +2587,19 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
         };
         var parsed = try parseArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expectEqual(ZoomPreset.full, parsed.default_scale);
+        const run = parsed.run;
+        try testing.expectEqual(ZoomPreset.full, run.default_scale);
         try testing.expectEqualStrings(
             "/tmp/a=b.sock",
-            parsed.ipc_mode.customPath().?,
+            run.ipc_mode.server.socket.custom_socket,
         );
-        try testing.expectEqual(@as(u64, 300), parsed.idle_timeout_sec);
-        try testing.expectEqual(ThumbCacheMode.read_only, parsed.thumb_cache);
-        try testing.expectEqual(ThumbTier.x_large, parsed.thumb_size.?);
-        try testing.expectEqualStrings("photo.jpg", parsed.arg_path.?);
+        try testing.expectEqual(
+            IdleTimeout{ .after_seconds = 300 },
+            run.ipc_mode.server.idle_timeout,
+        );
+        try testing.expectEqual(ThumbCacheMode.read_only, run.thumb_cache);
+        try testing.expectEqual(ThumbTier.x_large, run.thumb_size.?);
+        try testing.expectEqualStrings("photo.jpg", run.arg_path.?);
     }
     {
         var it = SliceIterator{ .slice = &[_][]const u8{"--headless=true"} };
@@ -2270,12 +2649,18 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
         };
         var parsed = try parseIpcArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.send.spawn);
+        try testing.expectEqual(
+            SpawnMode{
+                .enabled = .{
+                    .idle_timeout = .{ .after_seconds = 120 },
+                },
+            },
+            parsed.send.spawn,
+        );
         try testing.expectEqualStrings(
             "/tmp/msg.sock",
             parsed.send.socket_path.?,
         );
-        try testing.expectEqual(@as(?u64, 120), parsed.send.idle_timeout_sec);
         try testing.expectEqual(@as(usize, 4), parsed.send.command_args.len);
         try testing.expectEqualStrings("preview", parsed.send.command_args[0]);
         try testing.expectEqualStrings(
@@ -2354,13 +2739,15 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
                 "--size=640x480",
                 "--cells=80x24",
                 "--thumb-cache=off",
-                "--output=/tmp/out=1.jpg",
                 "photo.jpg",
             },
         };
         var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expectEqual(ProtocolMode.sixel, parsed.protocol);
+        try testing.expectEqual(
+            ProtocolMode.sixel,
+            parsed.run.destination.terminal.protocol,
+        );
         try testing.expectEqual(
             PreviewSize{
                 .pixels_and_cells = .{
@@ -2368,11 +2755,26 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
                     .cells = .{ .cols = 80, .rows = 24 },
                 },
             },
-            parsed.size,
+            parsed.run.size,
         );
-        try testing.expectEqual(ThumbCacheMode.off, parsed.thumb_cache);
-        try testing.expectEqualStrings("/tmp/out=1.jpg", parsed.output_path.?);
-        try testing.expectEqualStrings("photo.jpg", parsed.path.?);
+        try testing.expectEqual(ThumbCacheMode.off, parsed.run.thumb_cache);
+        try testing.expectEqualStrings("photo.jpg", parsed.run.path);
+    }
+    {
+        var it = SliceIterator{
+            .slice = &[_][]const u8{
+                "--size=640x480",
+                "--output=/tmp/out=1.jpg",
+                "photo.jpg",
+            },
+        };
+        var parsed = try parsePreviewArgsIterator(&it, testing.allocator);
+        defer parsed.deinit(testing.allocator);
+        try testing.expectEqualStrings(
+            "/tmp/out=1.jpg",
+            parsed.run.destination.output_file,
+        );
+        try testing.expectEqualStrings("photo.jpg", parsed.run.path);
     }
     {
         var it = SliceIterator{
@@ -2414,10 +2816,13 @@ test "all config CLI parsers support --flag=value and reject invalid forms" {
         };
         var parsed = try parsePrecacheArgsIterator(&it, testing.allocator);
         defer parsed.deinit(testing.allocator);
-        try testing.expect(parsed.recursive);
-        try testing.expectEqual(ThumbCacheMode.missing, parsed.thumb_cache);
-        try testing.expectEqual(ThumbTier.large, parsed.thumb_size.?);
-        try testing.expectEqualStrings("photos", parsed.path.?);
+        try testing.expect(parsed.run.recursive);
+        try testing.expectEqual(
+            PrecacheWritePolicy.missing_embedded_only,
+            parsed.run.write_policy,
+        );
+        try testing.expectEqual(ThumbTier.large, parsed.run.thumb_size.?);
+        try testing.expectEqualStrings("photos", parsed.run.path.?);
     }
     {
         var it = SliceIterator{

@@ -1,10 +1,10 @@
 const builtin = @import("builtin");
-const intents = @import("intents");
+const flagparse = @import("flagparse");
 const ipc = @import("ipc");
 const sdl = @import("sdl");
 const std = @import("std");
 
-const FlagToken = intents.FlagToken;
+const FlagToken = flagparse.FlagToken;
 
 const CompareResult = struct {
     mismatched_pixels: u32,

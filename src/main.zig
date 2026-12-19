@@ -300,7 +300,7 @@ const GraphicsBackend = union(enum) {
 const AppGraphicsAndState = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
-    parsed: app_config.cli.ParsedArgs,
+    parsed: app_config.cli.ParsedArgs.Run,
     window: sdl.Window,
     initial_dpi_scale: f32,
     backend: GraphicsBackend,
@@ -418,36 +418,21 @@ const AppGraphicsAndState = struct {
         ) catch {};
 
         // 1. Parse command line arguments
-        var parsed = app_config.cli.parseCommandLineArgs(
+        var parsed = switch (app_config.cli.parseCommandLineArgs(
             proc_init,
             gpa,
         ) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => std.process.exit(1),
+        }) {
+            .help => {
+                app_config.cli.printHelp(proc_init.io);
+                return false;
+            },
+            .run => |r| r,
         };
         errdefer parsed.deinit(gpa);
         const profiler = StartupProfiler.init(parsed.profile_startup, t_start);
-
-        if (parsed.help) {
-            parsed.deinit(gpa);
-            app_config.cli.printHelp(proc_init.io);
-            return false;
-        }
-
-        if (parsed.ipc_mode == .default_socket) {
-            const resolved_sock = ipc.resolveDefaultSocketPath(
-                gpa,
-                proc_init.environ_map,
-            ) catch |err| {
-                std.log.err(
-                    "Failed to resolve default IPC socket path ({any}): " ++
-                        "set $XDG_RUNTIME_DIR, $UID, or pass --socket <PATH>",
-                    .{err},
-                );
-                return err;
-            };
-            parsed.ipc_mode = .{ .custom_socket = resolved_sock };
-        }
 
         // Acquire the single-instance socket ownership lock before initializing
         // SDL/Vulkan so racing duplicate `--server` launches exit immediately
@@ -455,15 +440,48 @@ const AppGraphicsAndState = struct {
         // sockets to avoid leaving stale `/tmp/peng-<pid>.sock.lock` files.
         var pre_ipc_server: ?*ipc.IpcServer = null;
         errdefer if (pre_ipc_server) |srv| srv.deinit(proc_init.io);
-        if (parsed.ipc_mode.isEnabled()) {
-            const srv = try ipc.IpcServer.init(
-                gpa,
-                parsed.ipc_mode.customPath(),
-            );
-            errdefer srv.deinit(proc_init.io);
-            if (parsed.ipc_mode != .pid_socket) {
+        switch (parsed.ipc_mode) {
+            .disabled => {},
+            .pid_socket => {
+                pre_ipc_server = try ipc.IpcServer.init(gpa, null);
+            },
+            .custom_socket => |sock_path| {
+                const srv = try ipc.IpcServer.init(gpa, sock_path);
+                errdefer srv.deinit(proc_init.io);
+                if (!try srv.tryAcquireLock(proc_init.io)) {
+                    std.log.err(
+                        "IPC socket '{s}' is already owned by another peng " ++
+                            "process.",
+                        .{srv.socket_path},
+                    );
+                    return error.AddressInUse;
+                }
+                pre_ipc_server = srv;
+            },
+            .server => |*srv_cfg| {
+                const resolved_path: []const u8 = switch (srv_cfg.socket) {
+                    .default_socket => blk: {
+                        const resolved = ipc.resolveDefaultSocketPath(
+                            gpa,
+                            proc_init.environ_map,
+                        ) catch |err| {
+                            std.log.err(
+                                "Failed to resolve default IPC socket path " ++
+                                    "({any}): set $XDG_RUNTIME_DIR, $UID, " ++
+                                    "or pass --socket <PATH>",
+                                .{err},
+                            );
+                            return err;
+                        };
+                        srv_cfg.socket = .{ .custom_socket = resolved };
+                        break :blk resolved;
+                    },
+                    .custom_socket => |p| p,
+                };
+                const srv = try ipc.IpcServer.init(gpa, resolved_path);
+                errdefer srv.deinit(proc_init.io);
                 var locked = try srv.tryAcquireLock(proc_init.io);
-                if (!locked and parsed.server_mode) {
+                if (!locked) {
                     // If a previous server just unlinked the socket and is
                     // still finishing teardown before releasing `.lock`, wait
                     // briefly instead of exiting and stranding a respawner.
@@ -486,25 +504,17 @@ const AppGraphicsAndState = struct {
                     }
                 }
                 if (!locked) {
-                    if (parsed.server_mode) {
-                        std.log.info(
-                            "Another peng server already owns socket '{s}'; " ++
-                                "exiting.",
-                            .{srv.socket_path},
-                        );
-                        srv.deinit(proc_init.io);
-                        parsed.deinit(gpa);
-                        return false;
-                    }
-                    std.log.err(
-                        "IPC socket '{s}' is already owned by another peng " ++
-                            "process.",
+                    std.log.info(
+                        "Another peng server already owns socket '{s}'; " ++
+                            "exiting.",
                         .{srv.socket_path},
                     );
-                    return error.AddressInUse;
+                    srv.deinit(proc_init.io);
+                    parsed.deinit(gpa);
+                    return false;
                 }
-            }
-            pre_ipc_server = srv;
+                pre_ipc_server = srv;
+            },
         }
 
         // 2. Initialize SDL Core Subsystems (video, events, TTF)
@@ -514,7 +524,8 @@ const AppGraphicsAndState = struct {
         profiler.log(proc_init.io, "sdl_core_init");
 
         // 3. Pinned In-Place State Initialization & Early Path Scan / Decode Launch
-        const start_hidden = parsed.server_mode and parsed.arg_path == null;
+        const start_hidden = parsed.ipc_mode.isServer() and
+            parsed.arg_path == null;
         const defaults = state_pkg.ViewerDefaults{
             .default_scale = parsed.default_scale,
             .enable_blur = parsed.enable_blur,
@@ -536,14 +547,14 @@ const AppGraphicsAndState = struct {
             .visibility = if (start_hidden) .hidden else .visible,
             .gpu = .deferred,
             .waker = .sdl,
-            .server = if (parsed.server_mode)
-                .{
+            .server = switch (parsed.ipc_mode) {
+                .server => |srv_cfg| .{
                     .resident = .{
-                        .idle_timeout_ms = parsed.idle_timeout_sec *| 1000,
+                        .idle_timeout_ms = srv_cfg.idle_timeout.toMillis(),
                     },
-                }
-            else
-                .disabled,
+                },
+                .disabled, .pid_socket, .custom_socket => .disabled,
+            },
         });
         errdefer self.state.deinit();
         const thumb_mode = if (parsed.test_mode) .off else parsed.thumb_cache;

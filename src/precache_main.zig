@@ -9,7 +9,6 @@ const encodeBytesToThumbnailPng = core.thumbcache.encodeBytesToThumbnailPng;
 const precachePathsParallel = thumbcache.precachePathsParallel;
 const ThumbCacheConfig = thumbcache.ThumbCacheConfig;
 const ThumbTier = thumbcache.ThumbTier;
-const ThumbWritePolicy = thumbcache.ThumbWritePolicy;
 
 fn resolveWriteTier(override_opt: ?ThumbTier) ThumbTier {
     if (override_opt) |tier| return tier;
@@ -34,24 +33,16 @@ pub fn main(init: std.process.Init) !void {
     };
     defer parsed.deinit(gpa);
 
-    if (parsed.help) {
-        app_config.cli.printPrecacheHelp(io);
-        return;
-    }
-
-    const policy: ThumbWritePolicy = switch (parsed.thumb_cache) {
-        .all => .all_missing,
-        .missing => .missing_embedded_only,
-        .read_only, .off => {
-            std.log.err(
-                "peng-precache requires a writable --thumb-cache mode " ++
-                    "(all or missing).",
-                .{},
-            );
-            std.process.exit(1);
+    const run = switch (parsed) {
+        .help => {
+            app_config.cli.printPrecacheHelp(io);
+            return;
         },
+        .run => |r| r,
     };
-    const write_tier = resolveWriteTier(parsed.thumb_size);
+
+    const policy = run.write_policy.toThumbWritePolicy();
+    const write_tier = resolveWriteTier(run.thumb_size);
     var cfg = ThumbCacheConfig.initFromEnviron(
         gpa,
         init.environ_map,
@@ -72,7 +63,7 @@ pub fn main(init: std.process.Init) !void {
         },
     };
 
-    const target_path = parsed.path orelse ".";
+    const target_path = run.path orelse ".";
     var path_arena: std.heap.ArenaAllocator = .init(gpa);
     defer path_arena.deinit();
     const path_alloc = path_arena.allocator();
@@ -82,7 +73,7 @@ pub fn main(init: std.process.Init) !void {
         path_alloc,
         io,
         target_path,
-        parsed.recursive,
+        run.recursive,
         &files,
     ) catch |err| {
         std.log.err(

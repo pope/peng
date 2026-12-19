@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: '**/src/config/**, **/src/ipc/**, **/src/intents/actions.zig, **/src/tui/cli.zig, **/src/*main.zig'
+globs: '**/src/config/**, **/src/flagparse/**, **/src/ipc/**, **/src/intents/actions.zig, **/src/tui/cli.zig, **/src/*main.zig'
 description: CLI flag tokenization, --flag=value validation, lossless argv-to-IPC round-tripping, end-of-options (--) handling, and parse-error exits across Peng binaries. Use when modifying CLI option parsers, IPC command parsing, or binary entry points; skip for GUI/GPU rendering or image decoding work.
 ---
 
@@ -8,7 +8,10 @@ description: CLI flag tokenization, --flag=value validation, lossless argv-to-IP
 
 ## 1. Consistent `--flag=value` & Boolean Flag Parsing
 
-- **Shared Tokenization (`intents.FlagToken`)**:
+- **Shared Tokenization (`flagparse.FlagToken`)**:
+  - Keep CLI tokenization in `src/flagparse/root.zig` (`std`-only) so binaries
+    that do not use runtime intents (`peng-msg`, `peng-test-runner`) never
+    import `intents` just to split flags.
   - Split long options via `FlagToken.split(arg)` across all binaries (`peng`,
     `peng-msg`, `peng-preview`, `peng-precache`, `peng-tui`,
     `peng-test-runner`) and server-side `IpcCommand.parsePreviewCommand`
@@ -19,9 +22,18 @@ description: CLI flag tokenization, --flag=value validation, lossless argv-to-IP
   - Reject inline values (`tok.inline_value != null`) on every boolean flag via
     `rejectInlineValue` or an explicit check. Also reject empty inline values
     (`--flag=`) for flags expecting non-empty paths, enums, or numbers.
-  - Keep `CliOption.arg_name` in sync with each parser switch in
-    `src/config/cli.zig` so `CliOption.takesValue()` never misclassifies a
-    boolean or value flag.
+- **Option Schemas & Typed Results**:
+  - Keep `intents.ActionOptionId` limited to action-backed startup flags and
+    keep process lifecycle flags (`ProcessOptionId`, `ProcessCliOption`,
+    `CliTarget`, `CliOption`) in `src/config/cli.zig`. Match
+    `CliOption.arg_name` with every parser switch so `CliOption.takesValue()`
+    stays accurate.
+  - Model mutually exclusive CLI/IPC results and destinations as tagged unions
+    (`ParsedArgs`, `ParsedIpcArgs`, `PreviewArgs`, `PrecacheArgs`,
+    `TuiCliArgs`, `config.cli.PreviewDestination`, `ipc.PreviewDestination`).
+  - Use narrow enums or tagged unions (`IpcMode`, `ServerSocket`, `SpawnMode`,
+    `IdleTimeout`, `PrecacheWritePolicy`) rather than flat `help: bool`,
+    `?[]u8`, or `0` sentinels.
 
 ## 2. Lossless Argv-to-IPC Round-Tripping
 
@@ -57,8 +69,8 @@ description: CLI flag tokenization, --flag=value validation, lossless argv-to-IP
 ## 4. Parse-Error Logging & Exit Hygiene
 
 - Free prior heap allocations explicitly on early `.help` returns in CLI
-  parsers (`src/config/cli.zig`), because `errdefer` does not run on normal
-  returns.
+  parsers (`src/config/cli.zig`, `src/tui/cli.zig`), because `errdefer` does
+  not run on normal returns.
 - Gate `std.log.err` inside pure parser functions on `if (!builtin.is_test)`
   and log per-flag diagnostics once at the parse site.
 - In binary entry points (`src/*main.zig`), propagate `error.OutOfMemory` or

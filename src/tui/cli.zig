@@ -6,6 +6,7 @@
 
 const builtin = @import("builtin");
 const canvas = @import("canvas.zig");
+const flagparse = @import("flagparse");
 const intents = @import("intents");
 const state = @import("state");
 const std = @import("std");
@@ -13,7 +14,7 @@ const termgfx = @import("termgfx");
 const thumbcache = @import("thumbcache");
 
 const CompressionMode = termgfx.CompressionMode;
-const FlagToken = intents.FlagToken;
+const FlagToken = flagparse.FlagToken;
 const InfobarPosition = canvas.InfobarPosition;
 const ProtocolMode = termgfx.ProtocolMode;
 const SlideshowMode = state.SlideshowMode;
@@ -26,25 +27,39 @@ const scale_modes_string = intents.scale_modes_string;
 const thumb_cache_modes_string = thumbcache.thumb_cache_modes_string;
 
 /// Parsed command-line options for `peng-tui`.
-pub const TuiCliArgs = struct {
-    path: ?[]const u8 = null,
-    protocol: ProtocolMode = .auto,
-    compress: CompressionMode = .auto,
-    infobar: InfobarPosition = .bottom,
-    default_scale: ZoomPreset = .full,
-    scale_filter: TextureScaleMode = .linear,
-    slideshow_interval_s: ?f32 = null,
-    stack_raw_jpeg: bool = true,
-    thumb_cache: ThumbCacheMode = .all,
-    log_file: ?[]const u8 = null,
-    help: bool = false,
+pub const TuiCliArgs = union(enum) {
+    help,
+    run: Run,
+
+    /// Validated execution options for a `peng-tui` session.
+    pub const Run = struct {
+        path: ?[]const u8 = null,
+        protocol: ProtocolMode = .auto,
+        compress: CompressionMode = .auto,
+        infobar: InfobarPosition = .bottom,
+        default_scale: ZoomPreset = .full,
+        scale_filter: TextureScaleMode = .linear,
+        slideshow_interval_s: ?f32 = null,
+        stack_raw_jpeg: bool = true,
+        thumb_cache: ThumbCacheMode = .all,
+        log_file: ?[]const u8 = null,
+
+        /// Releases owned `path` and `log_file` strings allocated by
+        /// `parseArgs`.
+        pub fn deinit(self: *Run, allocator: std.mem.Allocator) void {
+            if (self.path) |p| allocator.free(p);
+            if (self.log_file) |lf| allocator.free(lf);
+            self.path = null;
+            self.log_file = null;
+        }
+    };
 
     /// Releases owned `path` and `log_file` strings allocated by `parseArgs`.
     pub fn deinit(self: *TuiCliArgs, allocator: std.mem.Allocator) void {
-        if (self.path) |p| allocator.free(p);
-        if (self.log_file) |lf| allocator.free(lf);
-        self.path = null;
-        self.log_file = null;
+        switch (self.*) {
+            .help => {},
+            .run => |*r| r.deinit(allocator),
+        }
     }
 };
 
@@ -70,15 +85,12 @@ fn nextSliceValue(
     args: []const []const u8,
     i: *usize,
 ) ![]const u8 {
-    if (tok.inline_value) |v| return v;
-    if (i.* + 1 >= args.len) {
+    return tok.nextSliceValue(args, i) orelse {
         if (!builtin.is_test) {
             std.log.err("Missing value for {s} flag.", .{tok.name});
         }
         return error.MissingArgument;
-    }
-    i.* += 1;
-    return args[i.*];
+    };
 }
 
 /// Parses a slice of CLI arguments (excluding `argv[0]`) into `TuiCliArgs`.
@@ -87,7 +99,7 @@ pub fn parseArgs(
     allocator: std.mem.Allocator,
     args: []const []const u8,
 ) !TuiCliArgs {
-    var result: TuiCliArgs = .{};
+    var result: TuiCliArgs.Run = .{};
     errdefer result.deinit(allocator);
 
     var positional_only = false;
@@ -107,8 +119,8 @@ pub fn parseArgs(
         const tok = FlagToken.split(arg);
         if (tok.is("-h") or tok.is("--help")) {
             try rejectInlineValue(tok);
-            result.help = true;
-            return result;
+            result.deinit(allocator);
+            return .help;
         } else if (tok.is("--protocol")) {
             const val = try nextSliceValue(tok, args, &i);
             result.protocol = ProtocolMode.parse(val) orelse {
@@ -246,7 +258,7 @@ pub fn parseArgs(
             result.path = try allocator.dupe(u8, arg);
         }
     }
-    return result;
+    return .{ .run = result };
 }
 
 /// Prints `peng-tui` CLI usage documentation to standard output.
@@ -309,20 +321,21 @@ test "parseArgs parses all flags and positional path" {
     };
     var parsed = try parseArgs(allocator, &raw);
     defer parsed.deinit(allocator);
+    const run = parsed.run;
 
-    try std.testing.expectEqual(ProtocolMode.halfblocks, parsed.protocol);
-    try std.testing.expectEqual(CompressionMode.always, parsed.compress);
-    try std.testing.expectEqual(InfobarPosition.top, parsed.infobar);
-    try std.testing.expectEqual(ZoomPreset.crop, parsed.default_scale);
+    try std.testing.expectEqual(ProtocolMode.halfblocks, run.protocol);
+    try std.testing.expectEqual(CompressionMode.always, run.compress);
+    try std.testing.expectEqual(InfobarPosition.top, run.infobar);
+    try std.testing.expectEqual(ZoomPreset.crop, run.default_scale);
     try std.testing.expectEqual(
         TextureScaleMode.lanczos3,
-        parsed.scale_filter,
+        run.scale_filter,
     );
-    try std.testing.expectEqual(@as(?f32, 2.5), parsed.slideshow_interval_s);
-    try std.testing.expect(!parsed.stack_raw_jpeg);
-    try std.testing.expectEqual(ThumbCacheMode.read_only, parsed.thumb_cache);
-    try std.testing.expectEqualStrings("/tmp/peng-tui.log", parsed.log_file.?);
-    try std.testing.expectEqualStrings("testfiles/images/", parsed.path.?);
+    try std.testing.expectEqual(@as(?f32, 2.5), run.slideshow_interval_s);
+    try std.testing.expect(!run.stack_raw_jpeg);
+    try std.testing.expectEqual(ThumbCacheMode.read_only, run.thumb_cache);
+    try std.testing.expectEqualStrings("/tmp/peng-tui.log", run.log_file.?);
+    try std.testing.expectEqualStrings("testfiles/images/", run.path.?);
 }
 
 test "parseArgs rejects invalid flag values without leaking" {
@@ -386,18 +399,18 @@ test "parseArgs defaults, help, case-insensitive infobar, and OOM safety" {
 
     var defaults = try parseArgs(allocator, &.{});
     defer defaults.deinit(allocator);
-    try std.testing.expect(!defaults.help);
-    try std.testing.expectEqual(ProtocolMode.auto, defaults.protocol);
-    try std.testing.expectEqual(InfobarPosition.bottom, defaults.infobar);
-    try std.testing.expectEqual(ZoomPreset.full, defaults.default_scale);
+    const def_run = defaults.run;
+    try std.testing.expectEqual(ProtocolMode.auto, def_run.protocol);
+    try std.testing.expectEqual(InfobarPosition.bottom, def_run.infobar);
+    try std.testing.expectEqual(ZoomPreset.full, def_run.default_scale);
     try std.testing.expectEqual(
         TextureScaleMode.linear,
-        defaults.scale_filter,
+        def_run.scale_filter,
     );
-    try std.testing.expect(defaults.stack_raw_jpeg);
-    try std.testing.expectEqual(ThumbCacheMode.all, defaults.thumb_cache);
-    try std.testing.expect(defaults.path == null);
-    try std.testing.expect(defaults.log_file == null);
+    try std.testing.expect(def_run.stack_raw_jpeg);
+    try std.testing.expectEqual(ThumbCacheMode.all, def_run.thumb_cache);
+    try std.testing.expect(def_run.path == null);
+    try std.testing.expect(def_run.log_file == null);
 
     try std.testing.expectEqual(
         @as(?InfobarPosition, .top),
@@ -409,7 +422,7 @@ test "parseArgs defaults, help, case-insensitive infobar, and OOM safety" {
         &.{ "--log-file", "/tmp/a.log", "-h" },
     );
     defer help_parsed.deinit(allocator);
-    try std.testing.expect(help_parsed.help);
+    try std.testing.expectEqual(TuiCliArgs.help, help_parsed);
 
     const dup_args = [_][]const u8{
         "--log-file",
@@ -422,7 +435,10 @@ test "parseArgs defaults, help, case-insensitive infobar, and OOM safety" {
         fn run(a: std.mem.Allocator) !void {
             var p = try parseArgs(a, &dup_args);
             defer p.deinit(a);
-            try std.testing.expectEqualStrings("/tmp/second.log", p.log_file.?);
+            try std.testing.expectEqualStrings(
+                "/tmp/second.log",
+                p.run.log_file.?,
+            );
         }
     };
     try std.testing.checkAllAllocationFailures(allocator, Runner.run, .{});
@@ -436,19 +452,17 @@ test "parseArgs supports -- end-of-options separator" {
         &.{ "--protocol", "sixel", "--", "-weird-name.jpg" },
     );
     defer dash_file.deinit(allocator);
-    try std.testing.expectEqual(ProtocolMode.sixel, dash_file.protocol);
-    try std.testing.expect(!dash_file.help);
-    try std.testing.expectEqualStrings("-weird-name.jpg", dash_file.path.?);
+    try std.testing.expectEqual(ProtocolMode.sixel, dash_file.run.protocol);
+    try std.testing.expectEqualStrings("-weird-name.jpg", dash_file.run.path.?);
 
     var dash_help = try parseArgs(allocator, &.{ "--", "--help" });
     defer dash_help.deinit(allocator);
-    try std.testing.expect(!dash_help.help);
-    try std.testing.expectEqualStrings("--help", dash_help.path.?);
+    try std.testing.expectEqualStrings("--help", dash_help.run.path.?);
 
     var trailing = try parseArgs(allocator, &.{ "--infobar", "none", "--" });
     defer trailing.deinit(allocator);
-    try std.testing.expectEqual(InfobarPosition.none, trailing.infobar);
-    try std.testing.expect(trailing.path == null);
+    try std.testing.expectEqual(InfobarPosition.none, trailing.run.infobar);
+    try std.testing.expect(trailing.run.path == null);
 }
 
 test "parseArgs supports --flag=value, bare -, and rejects bad inline values" {
@@ -466,22 +480,23 @@ test "parseArgs supports --flag=value, bare -, and rejects bad inline values" {
     };
     var parsed = try parseArgs(allocator, &raw);
     defer parsed.deinit(allocator);
+    const run = parsed.run;
 
-    try std.testing.expectEqual(ProtocolMode.kitty, parsed.protocol);
-    try std.testing.expectEqual(CompressionMode.never, parsed.compress);
-    try std.testing.expectEqual(InfobarPosition.top, parsed.infobar);
-    try std.testing.expectEqual(ZoomPreset.crop, parsed.default_scale);
+    try std.testing.expectEqual(ProtocolMode.kitty, run.protocol);
+    try std.testing.expectEqual(CompressionMode.never, run.compress);
+    try std.testing.expectEqual(InfobarPosition.top, run.infobar);
+    try std.testing.expectEqual(ZoomPreset.crop, run.default_scale);
     try std.testing.expectEqual(
         TextureScaleMode.mitchell,
-        parsed.scale_filter,
+        run.scale_filter,
     );
-    try std.testing.expectEqual(@as(?f32, 3.5), parsed.slideshow_interval_s);
-    try std.testing.expectEqual(ThumbCacheMode.missing, parsed.thumb_cache);
+    try std.testing.expectEqual(@as(?f32, 3.5), run.slideshow_interval_s);
+    try std.testing.expectEqual(ThumbCacheMode.missing, run.thumb_cache);
     try std.testing.expectEqualStrings(
         "/tmp/tui=debug.log",
-        parsed.log_file.?,
+        run.log_file.?,
     );
-    try std.testing.expectEqualStrings("-", parsed.path.?);
+    try std.testing.expectEqualStrings("-", run.path.?);
 
     try std.testing.expectError(
         error.UnexpectedFlagValue,

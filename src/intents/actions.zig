@@ -15,112 +15,25 @@ const KeyModifiers = keys.KeyModifiers;
 const PaletteMode = types.PaletteMode;
 const scale_modes_string = types.scale_modes_string;
 
-/// Target application scope for a command-line option or command.
-pub const CliTarget = enum {
-    main,
-    ipc,
-    both,
-
-    /// Returns true if this target applies to the given scope.
-    pub fn appliesTo(self: CliTarget, scope: CliTarget) bool {
-        if (self == .both or scope == .both) return true;
-        return self == scope;
-    }
-};
-
-/// Enumeration of distinct command-line option identifiers.
-pub const OptionId = enum {
-    help,
+/// Startup CLI option identifiers projected from runtime capabilities.
+pub const ActionOptionId = enum {
     scale,
     blur,
     no_blur,
     title,
-    ipc,
-    socket,
-    server,
-    idle_timeout,
-    spawn,
-    headless,
-    test_mode,
-    profile_startup,
     windowless,
     stack_raw_jpeg,
     no_stack_raw_jpeg,
-    thumb_cache,
-    thumb_size,
-    no_thumb_cache,
 };
 
-/// Declarative schema describing a command-line option, its target app,
-/// aliases, placeholder, and description.
-pub const CliOption = struct {
-    id: OptionId,
-    target: CliTarget = .both,
+/// Declarative CLI flag metadata projected from a runtime capability.
+pub const ActionCliOption = struct {
+    id: ActionOptionId,
     short: ?[]const u8 = null,
     long: []const u8,
     aliases: []const []const u8 = &.{},
     arg_name: ?[]const u8 = null,
     description: []const u8,
-    hidden: bool = false,
-
-    /// Returns true if the given argument matches this option's short flag,
-    /// long flag, or any alias.
-    pub fn matches(self: CliOption, arg: []const u8) bool {
-        if (self.short) |s| {
-            if (std.mem.eql(u8, arg, s)) return true;
-        }
-        if (std.mem.eql(u8, arg, self.long)) return true;
-        for (self.aliases) |alias| {
-            if (std.mem.eql(u8, arg, alias)) return true;
-        }
-        return false;
-    }
-
-    /// Returns true if this option requires an argument value.
-    pub fn takesValue(self: CliOption) bool {
-        return self.arg_name != null;
-    }
-};
-
-/// Result of splitting a CLI argument into a flag name and optional inline
-/// `--flag=value` payload.
-pub const FlagToken = struct {
-    name: []const u8,
-    inline_value: ?[]const u8 = null,
-
-    /// Splits a `--name=value` long option at the first `'='`. Short flags,
-    /// bare `"--"`, `"--=..."`, and positional tokens are returned intact with
-    /// `inline_value = null`.
-    pub fn split(arg: []const u8) FlagToken {
-        if (arg.len > 2 and std.mem.startsWith(u8, arg, "--")) {
-            if (std.mem.findScalar(u8, arg, '=')) |eq_idx| {
-                if (eq_idx > 2) {
-                    return .{
-                        .name = arg[0..eq_idx],
-                        .inline_value = arg[eq_idx + 1 ..],
-                    };
-                }
-            }
-        }
-        return .{ .name = arg };
-    }
-
-    /// Returns true if `arg` looks like a CLI flag (starts with `'-'` and has
-    /// length > 1, so bare `"-"` is treated as a positional argument).
-    pub fn isFlag(arg: []const u8) bool {
-        return arg.len > 1 and arg[0] == '-';
-    }
-
-    /// Returns true if `self.name` equals `flag`.
-    pub fn is(self: FlagToken, flag: []const u8) bool {
-        return std.mem.eql(u8, self.name, flag);
-    }
-
-    /// Returns `self.inline_value` when present, otherwise advances `args_it`.
-    pub fn nextValue(self: FlagToken, args_it: anytype) ?[]const u8 {
-        if (self.inline_value) |v| return v;
-        return args_it.next();
-    }
 };
 
 /// Declarative schema describing an IPC message command word and its usage.
@@ -158,7 +71,7 @@ pub const ActionDef = struct {
     gui_only: bool = false,
     shortcuts: []const KeyboardShortcut = &.{},
     intent: ?AppIntent = null,
-    cli: []const CliOption = &.{},
+    cli: []const ActionCliOption = &.{},
     ipc: ?IpcCommandDesc = null,
 };
 
@@ -577,14 +490,12 @@ const base_actions_tail = [_]ActionDef{
         .cli = &.{
             .{
                 .id = .blur,
-                .target = .main,
                 .long = "--blur",
                 .aliases = &.{"--enable-blur"},
                 .description = "Enable glassmorphism background blur behind overlays (default)",
             },
             .{
                 .id = .no_blur,
-                .target = .main,
                 .long = "--no-blur",
                 .aliases = &.{"--disable-blur"},
                 .description = "Disable glassmorphism background blur behind overlays",
@@ -600,7 +511,6 @@ const base_actions_tail = [_]ActionDef{
         .cli = &.{
             .{
                 .id = .title,
-                .target = .main,
                 .long = "--title",
                 .aliases = &.{"--title-overlay"},
                 .description = "Show floating title bar overlay on startup",
@@ -677,7 +587,6 @@ const base_actions_tail = [_]ActionDef{
         .intent = .toggle_windowless,
         .cli = &.{.{
             .id = .windowless,
-            .target = .main,
             .short = "-W",
             .long = "--windowless",
             .aliases = &.{ "--borderless", "--undecorated" },
@@ -729,13 +638,11 @@ const base_actions_tail = [_]ActionDef{
         .cli = &.{
             .{
                 .id = .stack_raw_jpeg,
-                .target = .main,
                 .long = "--stack-raw-jpeg",
                 .description = "Group RAW and companion JPEG files into a single image",
             },
             .{
                 .id = .no_stack_raw_jpeg,
-                .target = .main,
                 .long = "--no-stack-raw-jpeg",
                 .description = "Display RAW and companion JPEG files as separate images",
             },
@@ -792,7 +699,6 @@ const base_actions_tail = [_]ActionDef{
         .cli = &.{
             .{
                 .id = .scale,
-                .target = .main,
                 .long = "--scale",
                 .arg_name = "<mode>",
                 .description = "Default image scaling mode (default: full)\n" ++
@@ -1024,7 +930,7 @@ pub const action_cli_options = blk: {
     for (actions) |a| {
         count += a.cli.len;
     }
-    var list: [count]CliOption = undefined;
+    var list: [count]ActionCliOption = undefined;
     var idx: usize = 0;
     for (actions) |a| {
         for (a.cli) |opt| {
@@ -1085,7 +991,12 @@ test "actions registry projections match source table without collisions" {
         }
     }
 
-    // 3. CLI option IDs and long flags are unique.
+    // 3. CLI option IDs and long flags are unique, and cover every
+    // ActionOptionId variant without zombies.
+    try testing.expectEqual(
+        std.meta.tags(ActionOptionId).len,
+        action_cli_options.len,
+    );
     for (action_cli_options, 0..) |o1, i| {
         for (action_cli_options[i + 1 ..]) |o2| {
             try testing.expect(o1.id != o2.id);
@@ -1183,66 +1094,4 @@ test "actions registry invariants and consistency" {
     try testing.expect(found_shift_d);
     try testing.expect(found_shift_i);
     try testing.expect(found_shift_o);
-}
-
-test "FlagToken splits --flag=value and classifies flags consistently" {
-    const testing = std.testing;
-
-    const kv = FlagToken.split("--protocol=kitty");
-    try testing.expectEqualStrings("--protocol", kv.name);
-    try testing.expectEqualStrings("kitty", kv.inline_value.?);
-    try testing.expect(kv.is("--protocol"));
-    try testing.expect(!kv.is("--scale"));
-
-    const empty_val = FlagToken.split("--protocol=");
-    try testing.expectEqualStrings("--protocol", empty_val.name);
-    try testing.expectEqualStrings("", empty_val.inline_value.?);
-
-    const multi_eq = FlagToken.split("--socket=/tmp/a=b=c.sock");
-    try testing.expectEqualStrings("--socket", multi_eq.name);
-    try testing.expectEqualStrings("/tmp/a=b=c.sock", multi_eq.inline_value.?);
-
-    // Malformed `--=foo`, bare `--`, and short `-s=fit` are not split.
-    const empty_name = FlagToken.split("--=foo");
-    try testing.expectEqualStrings("--=foo", empty_name.name);
-    try testing.expectEqual(@as(?[]const u8, null), empty_name.inline_value);
-
-    const sep = FlagToken.split("--");
-    try testing.expectEqualStrings("--", sep.name);
-    try testing.expectEqual(@as(?[]const u8, null), sep.inline_value);
-
-    const short_eq = FlagToken.split("-s=fit");
-    try testing.expectEqualStrings("-s=fit", short_eq.name);
-    try testing.expectEqual(@as(?[]const u8, null), short_eq.inline_value);
-
-    try testing.expect(!FlagToken.isFlag(""));
-    try testing.expect(!FlagToken.isFlag("-"));
-    try testing.expect(!FlagToken.isFlag("photo.jpg"));
-    try testing.expect(FlagToken.isFlag("-h"));
-    try testing.expect(FlagToken.isFlag("--protocol=kitty"));
-
-    const Iter = struct {
-        items: []const []const u8,
-        idx: usize = 0,
-        fn next(self: *@This()) ?[]const u8 {
-            if (self.idx >= self.items.len) return null;
-            const out = self.items[self.idx];
-            self.idx += 1;
-            return out;
-        }
-    };
-    var it: Iter = .{ .items = &.{"next_arg"} };
-    try testing.expectEqualStrings("kitty", kv.nextValue(&it).?);
-    try testing.expectEqual(@as(usize, 0), it.idx);
-    try testing.expectEqualStrings("", empty_val.nextValue(&it).?);
-    try testing.expectEqual(@as(usize, 0), it.idx);
-    try testing.expectEqualStrings(
-        "next_arg",
-        FlagToken.split("--protocol").nextValue(&it).?,
-    );
-    try testing.expectEqual(@as(usize, 1), it.idx);
-    try testing.expectEqual(
-        @as(?[]const u8, null),
-        FlagToken.split("--protocol").nextValue(&it),
-    );
 }

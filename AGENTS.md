@@ -9,13 +9,14 @@ ______________________________________________________________________
 
 - `zig build` — Build `peng`, `peng-tui`, `peng-msg`, `peng-preview`, and
   `peng-precache`.
-- `zig build test-unit` — Fast unit suite across all 20 modules (`geom`, `probe`,
-  `vfs`, `triage`, `palette`, `sdl`, `deflate`, `gpu`, `state`, `cache`, `core`,
-  `app`, `ui`, `tui`, `intents`, `config`, `input`, `ipc`, `thumbcache`,
-  `termgfx`). Supports `-Dtest-filter=<substr>` (repeatable).
-- `zig build test-<mod>` — Isolated module tests (`geom`, `probe`, `vfs`,
-  `triage`, `palette`, `thumbcache`, `deflate`, `termgfx`, `tui`, `cache`,
-  `core`, `state`, `gpu`, `ui`, `ipc`). Supports `-Dtest-filter=<substr>`.
+- `zig build test-unit` — Fast unit suite across all 21 modules (`flagparse`,
+  `geom`, `probe`, `vfs`, `triage`, `palette`, `sdl`, `deflate`, `gpu`, `state`,
+  `cache`, `core`, `app`, `ui`, `tui`, `intents`, `config`, `input`, `ipc`,
+  `thumbcache`, `termgfx`). Supports `-Dtest-filter=<substr>` (repeatable).
+- `zig build test-<mod>` — Isolated module tests (`flagparse`, `geom`, `probe`,
+  `vfs`, `triage`, `palette`, `thumbcache`, `sdl`, `deflate`, `termgfx`, `tui`,
+  `cache`, `core`, `state`, `gpu`, `ui`, `ipc`). Supports
+  `-Dtest-filter=<substr>`.
 - `zig build fuzz --fuzz[=10K]` — Run all registered `std.testing.fuzz`
   (`std.testing.Smith`) targets with LLVM coverage enabled automatically
   (supports `-Dtest-filter=<substr>` to subset targets; use a bounded limit
@@ -70,14 +71,15 @@ ______________________________________________________________________
     cold-start/discrete scans are detailed in
     [`02_concurrency_and_architecture.md`](.agents/rules/02_concurrency_and_architecture.md).
 - **Zero-SDL Pure Packages**:
-  - `geom` (pure `std` 2D geometry, DPI, `FRect` `RectCut`), `probe` (MIME,
-    EXIF, RAW headers), `vfs` (dir scan, CBZ seek, RAW+JPEG pairs), `triage`
-    (picks/rejects, 256-bit SIMD filter), `palette` (unmanaged fuzzy/nav state),
-    `thumbcache` (Freedesktop MD5/PNG `tEXt`, DPI-mapped `ThumbTier` selection,
-    precache scheduling), `termgfx` (Kitty `t=s`/`t=t`/`t=d`/`U=1`, local
-    `transfer.zig`, iTerm2, Sixel, Halfblocks, `PngSource`/`SixelSource`,
-    `NativeCodecs`, and protocol detection/labels), `intents`
-    (`AppIntent`, `actions.zig`), `ipc` (UDS JSON protocol), `state`
+  - `flagparse` (pure `std` `--flag=value` `FlagToken` splitting & flag
+    classification), `geom` (pure `std` 2D geometry, DPI, `FRect` `RectCut`),
+    `probe` (MIME, EXIF, RAW headers), `vfs` (dir scan, CBZ seek, RAW+JPEG
+    pairs), `triage` (picks/rejects, 256-bit SIMD filter), `palette` (unmanaged
+    fuzzy/nav state), `thumbcache` (Freedesktop MD5/PNG `tEXt`, DPI-mapped
+    `ThumbTier` selection, precache scheduling), `termgfx` (Kitty
+    `t=s`/`t=t`/`t=d`/`U=1`, local `transfer.zig`, iTerm2, Sixel, Halfblocks,
+    `PngSource`/`SixelSource`, `NativeCodecs`, and protocol detection/labels),
+    `intents` (`AppIntent`, `actions.zig`), `ipc` (UDS JSON protocol), `state`
     (`ViewerState`, `UiState`, `InteractionState`, `AnimationState`, motion
     controllers), `config` (CLI).
   - `ui`: Immediate-mode `RectCut` layouts, `UiViewModel`, `UiDrawList` & 2-pass
@@ -88,8 +90,8 @@ ______________________________________________________________________
     `ImageCellCrop`, infobar, overlays, `encoder.zig` (`FrameEncoder`),
     `present.zig` (`PresentationState`, `writePostRenderSync`), and CLI.
     **Zero `@import("sdl")`, zero `@import("app")`, zero `@import("gpu")`**
-    (imports `geom`, `intents`, `palette`, `state`, `termgfx`, `thumbcache`,
-    `triage`, `vaxis`, `vfs`).
+    (imports `flagparse`, `geom`, `intents`, `palette`, `state`, `termgfx`,
+    `thumbcache`, `triage`, `vaxis`, `vfs`).
 - **Engine & Hardware Packages**:
   - `sdl` (SDL3/TTF/Image C wrapper via private `src/sdl/c.zig`, plus
     `libturbojpeg` on non-Windows), `deflate` (`libdeflate` C wrapper via
