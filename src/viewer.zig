@@ -620,7 +620,7 @@ fn buildUiViewModel(
 
 /// Core exported frame loop entrypoint called per tick by the hot-reloading
 /// host.
-export fn viewer_update(
+export fn viewerUpdate(
     app_state: *AppState,
     window: sdl.Window,
     resources_opt: ?*RenderResources,

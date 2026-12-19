@@ -84,7 +84,7 @@ const WlApi = struct {
         handle: ?*anyopaque,
         name: [*:0]const u8,
     ) ?T {
-        const sym = c_dlsym(handle, name) orelse return null;
+        const sym = cDlsym(handle, name) orelse return null;
         return @ptrCast(@alignCast(sym));
     }
 
@@ -95,17 +95,17 @@ const WlApi = struct {
     fn loadInner() !WlApi {
         var handle: ?*anyopaque = null;
         var owned_handle: ?*anyopaque = null;
-        if (c_dlsym(null, "wl_proxy_marshal_flags") == null) {
+        if (cDlsym(null, "wl_proxy_marshal_flags") == null) {
             // Static SDL3 builds dlopen libwayland-client with RTLD_LOCAL;
             // grab the already-loaded handle via RTLD_NOLOAD.
-            owned_handle = c_dlopen(
+            owned_handle = cDlopen(
                 "libwayland-client.so.0",
                 RTLD_LAZY | RTLD_NOLOAD,
             );
             handle = owned_handle orelse return error.WaylandClientNotLoaded;
         }
         errdefer if (owned_handle) |h| {
-            _ = c_dlclose(h);
+            _ = cDlclose(h);
         };
         return .{
             .dl_handle = owned_handle,
@@ -159,7 +159,7 @@ const WlApi = struct {
 
     fn deinit(self: *WlApi) void {
         if (self.dl_handle) |h| {
-            _ = c_dlclose(h);
+            _ = cDlclose(h);
             self.dl_handle = null;
         }
     }
@@ -177,15 +177,15 @@ extern "c" fn dlsym(
     symbol: [*:0]const u8,
 ) callconv(.c) ?*anyopaque;
 
-fn c_dlopen(filename: ?[*:0]const u8, flags: c_int) ?*anyopaque {
+fn cDlopen(filename: ?[*:0]const u8, flags: c_int) ?*anyopaque {
     return if (comptime is_linux) dlopen(filename, flags) else null;
 }
 
-fn c_dlclose(handle: *anyopaque) c_int {
+fn cDlclose(handle: *anyopaque) c_int {
     return if (comptime is_linux) dlclose(handle) else 0;
 }
 
-fn c_dlsym(handle: ?*anyopaque, symbol: [*:0]const u8) ?*anyopaque {
+fn cDlsym(handle: ?*anyopaque, symbol: [*:0]const u8) ?*anyopaque {
     return if (comptime is_linux) dlsym(handle, symbol) else null;
 }
 

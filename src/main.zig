@@ -105,7 +105,7 @@ const LibViewer = struct {
                 .temp_path_len = temp_path.len,
                 .update = handle.lookup(
                     UpdateFn,
-                    "viewer_update",
+                    "viewerUpdate",
                 ) orelse return error.SymbolNotFound,
             },
             .generation = generation,
@@ -120,7 +120,7 @@ const LibViewer = struct {
         }
     }
 
-    fn check_outdated(self: *const LibViewer, io: std.Io) !bool {
+    fn checkOutdated(self: *const LibViewer, io: std.Io) !bool {
         const lib = self.loaded orelse return true;
         const cwd = std.Io.Dir.cwd();
         const f = try cwd.openFile(io, lib_name, .{});
@@ -140,7 +140,7 @@ const LibViewer = struct {
     }
 
     fn safeReload(self: *LibViewer, io: std.Io) bool {
-        const is_outdated = self.check_outdated(io) catch |err| {
+        const is_outdated = self.checkOutdated(io) catch |err| {
             std.log.err("Unable to check reload of viewer lib: {}", .{err});
             return false;
         };
@@ -912,7 +912,7 @@ test "hot-reload LibViewer init and reload" {
 
     try std.testing.expectEqual(@as(u64, 0), lib_viewer.generation);
     try cwd.access(io, first_path, .{});
-    try std.testing.expect(!try lib_viewer.check_outdated(io));
+    try std.testing.expect(!try lib_viewer.checkOutdated(io));
 
     try lib_viewer.updateLib(io);
     const second_lib = lib_viewer.loaded orelse

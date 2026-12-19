@@ -26,7 +26,7 @@ description: SDL3 C-ABI encapsulation, hot-reload extern boundaries, IPC JSON co
     `extern struct` (e.g. `pub const Window = extern struct { ptr: *c.SDL_Window };`).
   - Retain concrete single-item pointers (`*AppState`, `Window`,
     `?*RenderResources`, `?*SoftwarePresenter`, `*MeasureTextUserData`) across
-    `viewer_update` in `src/viewer.zig` rather than erasing to `*anyopaque`.
+    `viewerUpdate` in `src/viewer.zig` rather than erasing to `*anyopaque`.
   - Provide `inline for (std.meta.tags(Enum))` C-constant mapping helpers on
     wrapper enums, and pass C strings as `[:0]const u8` (never `[*c]const u8`,
     except `(ptr, len)` APIs like `TTF_GetStringSize`).

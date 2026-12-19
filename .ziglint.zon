@@ -2,8 +2,6 @@
     // Temporarily disabled rules with existing violations; remove each entry
     // as its dedicated cleanup CL lands.
     .rules = .{
-        // Function names should be camelCase.
-        .Z001 = .{ .enabled = false },
         // Prefer type annotation with anonymous struct initializer.
         .Z004 = .{ .enabled = false },
         // Variable and constant names should be snake_case.
