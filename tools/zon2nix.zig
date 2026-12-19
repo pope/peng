@@ -228,7 +228,7 @@ fn prefetchGitHash(allocator: std.mem.Allocator, io: std.Io, repo_url: []const u
     defer parsed.deinit();
 
     if (parsed.value.hash) |h| {
-        return try allocator.dupe(u8, h);
+        return allocator.dupe(u8, h);
     }
     return error.MissingHashInJson;
 }
@@ -252,7 +252,7 @@ fn prefetchUrlHash(allocator: std.mem.Allocator, io: std.Io, url: []const u8) ![
     defer parsed.deinit();
 
     if (parsed.value.hash) |h| {
-        return try allocator.dupe(u8, h);
+        return allocator.dupe(u8, h);
     }
     return error.MissingHashInJson;
 }
@@ -290,7 +290,8 @@ fn lookupExistingHash(
                 const quote_start = std.mem.findPos(u8, line, hash_idx + 6, "\"") orelse continue;
                 const quote_end = std.mem.findPos(u8, line, quote_start + 1, "\"") orelse continue;
                 const extracted = line[quote_start + 1 .. quote_end];
-                return try allocator.dupe(u8, extracted);
+                const duped = try allocator.dupe(u8, extracted);
+                return duped;
             }
             if (std.mem.find(u8, line, "};") != null) {
                 found_name = false;

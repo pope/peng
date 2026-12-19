@@ -1654,7 +1654,8 @@ test "encodeJobOffThread covers Sixel, iTerm2 JPEG/PNG, and post-render Kitty" {
         ) anyerror!?[]u8 {
             calls += 1;
             last_quality = quality;
-            return try alloc.dupe(u8, "\xFF\xD8\xFF\xE0FAKEJPG");
+            const duped = try alloc.dupe(u8, "\xFF\xD8\xFF\xE0FAKEJPG");
+            return duped;
         }
     };
     JpegSpy.calls = 0;

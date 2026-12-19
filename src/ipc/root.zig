@@ -1147,7 +1147,8 @@ pub fn readLineTimeoutAlloc(
                 return error.BufferOverflow;
             }
             try list.appendSlice(allocator, msg.data[0..newline_offset]);
-            return try list.toOwnedSlice(allocator);
+            const line = try list.toOwnedSlice(allocator);
+            return line;
         }
         if (list.items.len + msg.data.len > max_response_bytes) {
             return error.BufferOverflow;

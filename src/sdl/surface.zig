@@ -392,7 +392,11 @@ pub const Surface = struct {
         defer if (jpeg_buf != null) c.tjFree(jpeg_buf);
         if (rc != 0 or jpeg_buf == null or jpeg_size == 0) return null;
 
-        return try allocator.dupe(u8, jpeg_buf[0..@intCast(jpeg_size)]);
+        const duped = try allocator.dupe(
+            u8,
+            jpeg_buf[0..@intCast(jpeg_size)],
+        );
+        return duped;
     }
 
     /// Encodes this surface for inline terminal image protocols: uses fast

@@ -522,7 +522,7 @@ pub fn formatEditParamValueAlloc(
     var stack_buf: [max_edit_value_len]u8 = undefined;
     const formatted = formatEditParamValue(&stack_buf, spec, val);
     if (formatted.ptr != &stack_buf) return formatted;
-    return try allocator.dupe(u8, formatted);
+    return allocator.dupe(u8, formatted);
 }
 
 /// Direction increment for stepped parameter adjustments.

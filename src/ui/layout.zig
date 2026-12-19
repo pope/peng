@@ -179,7 +179,7 @@ pub fn renderFrame(
     else
         .{ .skip_if_matching = frame_hash };
 
-    return try gpu_pkg.pass.executeFrame(
+    return gpu_pkg.pass.executeFrame(
         gpu_res,
         ui_model.viewport,
         gpa_allocator,

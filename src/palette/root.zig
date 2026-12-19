@@ -1319,7 +1319,7 @@ pub fn partitionHighlightedText(
         }
     }
 
-    return try list.toOwnedSlice(allocator);
+    return list.toOwnedSlice(allocator);
 }
 
 /// Remaps matched search character byte indices from the original filename to
