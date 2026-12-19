@@ -2,6 +2,7 @@ const app_state = @import("../state.zig");
 const context = @import("context.zig");
 const input_pkg = @import("input");
 const intents = @import("intents");
+const intents_sys = @import("intents.zig");
 const palette_input = @import("palette_input.zig");
 const state_pkg = @import("state");
 const std = @import("std");
@@ -439,7 +440,6 @@ test "Escape key dismisses floating overlays without triggering quit" {
     try std.testing.expectEqual(AppIntent.dismiss_overlays, state.pending_intents.items[0]);
 
     // Executing intents dismisses the overlays while keeping viewer running
-    const intents_sys = @import("intents.zig");
     try intents_sys.sysExecuteIntents(ctx);
     try std.testing.expect(!state.viewer.ui.overlays.stats_panel.visible);
     try std.testing.expect(!state.viewer.ui.overlays.info_panel.visible);
@@ -545,7 +545,6 @@ test "duplicate Escape keys in single frame safely deduplicate without triggerin
     }
     try std.testing.expect(state.pending_intents.items.len > 0);
 
-    const intents_sys = @import("intents.zig");
     try intents_sys.sysExecuteIntents(ctx);
     try std.testing.expect(!state.viewer.ui.overlays.stats_panel.visible);
     try std.testing.expect(state.viewer.running);
@@ -1097,7 +1096,6 @@ test "sysProcessInput released zoom tap with suppressed key settles idle" {
     var app_st = try AppState.initHeadless(allocator, io);
     defer app_st.deinit();
 
-    const intents_sys = @import("intents.zig");
     app_st.viewer.viewport.mode = .manual;
     app_st.viewer.viewport.zoom_factor = state_pkg.ZoomFactor.init(1.1);
     app_st.viewer.zoom_controller.suppress(.{ .in = true });
@@ -1183,7 +1181,6 @@ test "sysProcessInput continuous zoom hold crosses 1.0 smoothly" {
     var app_st = try AppState.initHeadless(allocator, io);
     defer app_st.deinit();
 
-    const intents_sys = @import("intents.zig");
     const empty_keys: std.ArrayList(Key) = .empty;
     const cases = [_]struct {
         start_zoom: f32,
