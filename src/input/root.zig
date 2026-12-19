@@ -12,7 +12,7 @@ pub const mapKeyFromSdl = polling.mapKeyFromSdl;
 pub const mapModFromSdl = polling.mapModFromSdl;
 pub const mouse_wheel_scroll_multiplier = polling.mouse_wheel_scroll_multiplier;
 pub const pollFrameInput = polling.pollFrameInput;
-pub const processSDLEvent = polling.processSDLEvent;
+pub const processSdlEvent = polling.processSdlEvent;
 pub const selectEventWaitStrategy = polling.selectEventWaitStrategy;
 
 test {
@@ -35,7 +35,7 @@ test "mapKeyToAction mapping" {
     try std.testing.expectEqual(intents.AppIntent.zoom_in, zoom_in.?);
 }
 
-test "processSDLEvent updates FrameInputState" {
+test "processSdlEvent updates FrameInputState" {
     const allocator = std.testing.allocator;
     var input_state: FrameInputState = .{
         .frame_allocator = allocator,
@@ -47,13 +47,13 @@ test "processSDLEvent updates FrameInputState" {
     var evt: sdl.Event = .{
         .type = sdl.event_type.mouse_enter,
     };
-    try processSDLEvent(evt, &input_state);
+    try processSdlEvent(evt, &input_state);
     try std.testing.expect(input_state.mouse_inside);
 
     evt = sdl.Event{
         .type = sdl.event_type.window_close_requested,
     };
-    try processSDLEvent(evt, &input_state);
+    try processSdlEvent(evt, &input_state);
     try std.testing.expectEqual(.window_close, input_state.quit_request);
 
     // Terminate supersedes window_close and cannot be downgraded by a
@@ -61,12 +61,12 @@ test "processSDLEvent updates FrameInputState" {
     evt = sdl.Event{
         .type = sdl.event_type.quit,
     };
-    try processSDLEvent(evt, &input_state);
+    try processSdlEvent(evt, &input_state);
     try std.testing.expectEqual(.terminate, input_state.quit_request);
 
     evt = sdl.Event{
         .type = sdl.event_type.window_close_requested,
     };
-    try processSDLEvent(evt, &input_state);
+    try processSdlEvent(evt, &input_state);
     try std.testing.expectEqual(.terminate, input_state.quit_request);
 }

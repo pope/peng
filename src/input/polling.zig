@@ -147,7 +147,7 @@ pub const FrameInputState = struct {
 };
 
 /// Processes a single SDL event and updates the frame input accumulator state.
-pub fn processSDLEvent(event: sdl.Event, frame_input: *FrameInputState) !void {
+pub fn processSdlEvent(event: sdl.Event, frame_input: *FrameInputState) !void {
     switch (event.type) {
         sdl.event_type.quit => frame_input.quit_request = .terminate,
         sdl.event_type.window_close_requested => {
@@ -494,7 +494,7 @@ pub fn pollFrameInput(
 
     var has_event = wait_success;
     while (has_event) {
-        try processSDLEvent(event, &frame_input_state);
+        try processSdlEvent(event, &frame_input_state);
         has_event = sdl.events.pollEvent(&event);
     }
     if (sdl.events.consumeTerminateSignal()) {
@@ -587,7 +587,7 @@ test "computeClampedDeltaTime normal frame tick and idle wake clamp" {
     try std.testing.expectEqual(@as(u64, 6000), last_time);
 }
 
-test "processSDLEvent mouse_wheel normal and flipped directional axes" {
+test "processSdlEvent mouse_wheel normal and flipped directional axes" {
     const allocator = std.testing.allocator;
     var fis: FrameInputState = .{
         .frame_allocator = allocator,
@@ -603,7 +603,7 @@ test "processSDLEvent mouse_wheel normal and flipped directional axes" {
     evt_normal.wheel.x = 1.0;
     evt_normal.wheel.y = -1.0;
     evt_normal.wheel.direction = 0;
-    try processSDLEvent(evt_normal, &fis);
+    try processSdlEvent(evt_normal, &fis);
 
     try std.testing.expectApproxEqAbs(
         -mouse_wheel_scroll_multiplier,
@@ -627,7 +627,7 @@ test "processSDLEvent mouse_wheel normal and flipped directional axes" {
     evt_flipped.wheel.x = 1.0;
     evt_flipped.wheel.y = -1.0;
     evt_flipped.wheel.direction = sdl.mouse.wheel_flipped;
-    try processSDLEvent(evt_flipped, &fis);
+    try processSdlEvent(evt_flipped, &fis);
 
     try std.testing.expectApproxEqAbs(
         mouse_wheel_scroll_multiplier,
@@ -723,7 +723,7 @@ test "selectEventWaitStrategy sleeps indefinitely when idle" {
     );
 }
 
-test "processSDLEvent concatenates multiple text_input events per frame" {
+test "processSdlEvent concatenates multiple text_input events per frame" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
@@ -735,17 +735,17 @@ test "processSDLEvent concatenates multiple text_input events per frame" {
     var evt1 = std.mem.zeroes(sdl.Event);
     evt1.type = sdl.event_type.text_input;
     evt1.text.text = "ab";
-    try processSDLEvent(evt1, &fis);
+    try processSdlEvent(evt1, &fis);
 
     var evt2 = std.mem.zeroes(sdl.Event);
     evt2.type = sdl.event_type.text_input;
     evt2.text.text = "cd";
-    try processSDLEvent(evt2, &fis);
+    try processSdlEvent(evt2, &fis);
 
     try std.testing.expectEqualStrings("abcd", fis.text_input_opt.?);
 }
 
-test "processSDLEvent tracks window minimize and occlusion transitions" {
+test "processSdlEvent tracks window minimize and occlusion transitions" {
     const allocator = std.testing.allocator;
     var fis: FrameInputState = .{
         .frame_allocator = allocator,
@@ -757,32 +757,32 @@ test "processSDLEvent tracks window minimize and occlusion transitions" {
     try std.testing.expectEqual(@as(?bool, null), fis.window_occluded);
     try std.testing.expect(!fis.window_needs_present);
 
-    try processSDLEvent(.{ .type = sdl.event_type.window_minimized }, &fis);
+    try processSdlEvent(.{ .type = sdl.event_type.window_minimized }, &fis);
     try std.testing.expectEqual(@as(?bool, true), fis.window_minimized);
     try std.testing.expect(!fis.window_needs_present);
 
-    try processSDLEvent(.{ .type = sdl.event_type.window_occluded }, &fis);
+    try processSdlEvent(.{ .type = sdl.event_type.window_occluded }, &fis);
     try std.testing.expectEqual(@as(?bool, true), fis.window_occluded);
     try std.testing.expect(!fis.window_needs_present);
 
     // window_restored clears minimized without clearing occluded
-    try processSDLEvent(.{ .type = sdl.event_type.window_restored }, &fis);
+    try processSdlEvent(.{ .type = sdl.event_type.window_restored }, &fis);
     try std.testing.expectEqual(@as(?bool, false), fis.window_minimized);
     try std.testing.expectEqual(@as(?bool, true), fis.window_occluded);
     try std.testing.expect(fis.window_needs_present);
 
     fis.window_needs_present = false;
-    try processSDLEvent(.{ .type = sdl.event_type.window_exposed }, &fis);
+    try processSdlEvent(.{ .type = sdl.event_type.window_exposed }, &fis);
     try std.testing.expectEqual(@as(?bool, false), fis.window_occluded);
     try std.testing.expectEqual(@as(?bool, false), fis.window_minimized);
     try std.testing.expect(fis.window_needs_present);
 
     fis.window_needs_present = false;
-    try processSDLEvent(.{ .type = sdl.event_type.window_resized }, &fis);
+    try processSdlEvent(.{ .type = sdl.event_type.window_resized }, &fis);
     try std.testing.expect(fis.window_needs_present);
 }
 
-test "processSDLEvent pinch-to-zoom touch gesture lifecycle and hermeticity" {
+test "processSdlEvent pinch-to-zoom touch gesture lifecycle and hermeticity" {
     const allocator = std.testing.allocator;
     var fis: FrameInputState = .{
         .frame_allocator = allocator,
@@ -798,7 +798,7 @@ test "processSDLEvent pinch-to-zoom touch gesture lifecycle and hermeticity" {
     evt1.tfinger.fingerID = 101;
     evt1.tfinger.x = 0.2;
     evt1.tfinger.y = 0.5;
-    try processSDLEvent(evt1, &fis);
+    try processSdlEvent(evt1, &fis);
 
     try std.testing.expectEqual(@as(u4, 1), fis.touch_tracker.count);
     try std.testing.expectEqual(
@@ -813,7 +813,7 @@ test "processSDLEvent pinch-to-zoom touch gesture lifecycle and hermeticity" {
     evt2.tfinger.fingerID = 102;
     evt2.tfinger.x = 0.6;
     evt2.tfinger.y = 0.5;
-    try processSDLEvent(evt2, &fis);
+    try processSdlEvent(evt2, &fis);
 
     try std.testing.expectEqual(@as(u4, 2), fis.touch_tracker.count);
     try std.testing.expectEqual(@as(f32, 0.0), fis.touch_tracker.last_dist);
@@ -824,7 +824,7 @@ test "processSDLEvent pinch-to-zoom touch gesture lifecycle and hermeticity" {
     evt_m1.tfinger.fingerID = 102;
     evt_m1.tfinger.x = 0.6;
     evt_m1.tfinger.y = 0.5;
-    try processSDLEvent(evt_m1, &fis);
+    try processSdlEvent(evt_m1, &fis);
 
     try std.testing.expectApproxEqAbs(
         @as(f32, 320.0),
@@ -840,7 +840,7 @@ test "processSDLEvent pinch-to-zoom touch gesture lifecycle and hermeticity" {
     evt_m2.tfinger.fingerID = 102;
     evt_m2.tfinger.x = 0.8;
     evt_m2.tfinger.y = 0.5;
-    try processSDLEvent(evt_m2, &fis);
+    try processSdlEvent(evt_m2, &fis);
 
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), fis.pinch_delta, 0.001);
     try std.testing.expectApproxEqAbs(
@@ -864,7 +864,7 @@ test "processSDLEvent pinch-to-zoom touch gesture lifecycle and hermeticity" {
     var evt_u1 = std.mem.zeroes(sdl.Event);
     evt_u1.type = sdl.event_type.finger_up;
     evt_u1.tfinger.fingerID = 101;
-    try processSDLEvent(evt_u1, &fis);
+    try processSdlEvent(evt_u1, &fis);
 
     try std.testing.expectEqual(@as(u4, 1), fis.touch_tracker.count);
     try std.testing.expectEqual(@as(f32, 0.0), fis.touch_tracker.last_dist);
@@ -920,7 +920,7 @@ test "mapKeyFromSdl and mapModFromSdl map keys, keypad aliases, and mods" {
         !only_ctrl.gui);
 }
 
-test "processSDLEvent quit priority, mouse, key_down, drop_file, and shown" {
+test "processSdlEvent quit priority, mouse, key_down, drop_file, and shown" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -935,41 +935,41 @@ test "processSDLEvent quit priority, mouse, key_down, drop_file, and shown" {
     const close_evt: sdl.Event = .{
         .type = sdl.event_type.window_close_requested,
     };
-    try processSDLEvent(close_evt, &fis);
+    try processSdlEvent(close_evt, &fis);
     try std.testing.expectEqual(
         state.QuitRequest.window_close,
         fis.quit_request,
     );
-    try processSDLEvent(.{ .type = sdl.event_type.quit }, &fis);
+    try processSdlEvent(.{ .type = sdl.event_type.quit }, &fis);
     try std.testing.expectEqual(state.QuitRequest.terminate, fis.quit_request);
-    try processSDLEvent(close_evt, &fis);
+    try processSdlEvent(close_evt, &fis);
     try std.testing.expectEqual(state.QuitRequest.terminate, fis.quit_request);
 
     // mouse enter/leave and left vs non-left button clicks
-    try processSDLEvent(.{ .type = sdl.event_type.mouse_enter }, &fis);
+    try processSdlEvent(.{ .type = sdl.event_type.mouse_enter }, &fis);
     try std.testing.expect(fis.mouse_inside);
-    try processSDLEvent(.{ .type = sdl.event_type.mouse_leave }, &fis);
+    try processSdlEvent(.{ .type = sdl.event_type.mouse_leave }, &fis);
     try std.testing.expect(!fis.mouse_inside);
 
     var rbtn = std.mem.zeroes(sdl.Event);
     rbtn.type = sdl.event_type.mouse_button_down;
     rbtn.button.button = sdl.mouse.left + 1;
-    try processSDLEvent(rbtn, &fis);
+    try processSdlEvent(rbtn, &fis);
     try std.testing.expect(!fis.mouse_left_clicked);
 
     var lbtn = std.mem.zeroes(sdl.Event);
     lbtn.type = sdl.event_type.mouse_button_down;
     lbtn.button.button = sdl.mouse.left;
-    try processSDLEvent(lbtn, &fis);
+    try processSdlEvent(lbtn, &fis);
     try std.testing.expect(fis.mouse_left_clicked);
 
     // key_down appends mapped Key variants
     var kd = std.mem.zeroes(sdl.Event);
     kd.type = sdl.event_type.key_down;
     kd.key.key = sdl.keys.kp_enter;
-    try processSDLEvent(kd, &fis);
+    try processSdlEvent(kd, &fis);
     kd.key.key = sdl.keys.key_q;
-    try processSDLEvent(kd, &fis);
+    try processSdlEvent(kd, &fis);
     try std.testing.expectEqualSlices(
         Key,
         &[_]Key{ .return_key, .char_q },
@@ -980,7 +980,7 @@ test "processSDLEvent quit priority, mouse, key_down, drop_file, and shown" {
     var drop_evt = std.mem.zeroes(sdl.Event);
     drop_evt.type = sdl.event_type.drop_file;
     drop_evt.drop.data = "/tmp/dropped.png";
-    try processSDLEvent(drop_evt, &fis);
+    try processSdlEvent(drop_evt, &fis);
     try std.testing.expectEqualStrings(
         "/tmp/dropped.png",
         fis.dropped_path_opt.?,
@@ -990,13 +990,13 @@ test "processSDLEvent quit priority, mouse, key_down, drop_file, and shown" {
     fis.window_minimized = true;
     fis.window_occluded = true;
     fis.window_needs_present = false;
-    try processSDLEvent(.{ .type = sdl.event_type.window_shown }, &fis);
+    try processSdlEvent(.{ .type = sdl.event_type.window_shown }, &fis);
     try std.testing.expectEqual(@as(?bool, false), fis.window_minimized);
     try std.testing.expectEqual(@as(?bool, false), fis.window_occluded);
     try std.testing.expect(fis.window_needs_present);
 
     fis.window_needs_present = false;
-    try processSDLEvent(
+    try processSdlEvent(
         .{ .type = sdl.event_type.window_display_scale_changed },
         &fis,
     );

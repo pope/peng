@@ -247,12 +247,12 @@ pub const FRect = struct {
 
     /// Returns a new rectangle inset uniformly on all four edges by `pad`.
     pub inline fn inset(self: FRect, pad: f32) FRect {
-        return self.insetXY(pad, pad);
+        return self.insetXy(pad, pad);
     }
 
     /// Returns a new rectangle inset horizontally by `pad_x` and vertically
     /// by `pad_y`.
-    pub inline fn insetXY(self: FRect, pad_x: f32, pad_y: f32) FRect {
+    pub inline fn insetXy(self: FRect, pad_x: f32, pad_y: f32) FRect {
         return self.insetEdges(pad_x, pad_x, pad_y, pad_y);
     }
 
@@ -540,7 +540,7 @@ test "FRect.cutLeft, cutRight, cutTop, cutBottom" {
     );
 }
 
-test "FRect.inset, insetXY, insetEdges, center, centered, contains" {
+test "FRect.inset, insetXy, insetEdges, center, centered, contains" {
     const r: FRect = .{ .x = 10.0, .y = 20.0, .w = 100.0, .h = 60.0 };
 
     // Inset
@@ -551,7 +551,7 @@ test "FRect.inset, insetXY, insetEdges, center, centered, contains" {
     );
 
     // InsetXY
-    const in_xy = r.insetXY(10.0, 5.0);
+    const in_xy = r.insetXy(10.0, 5.0);
     try std.testing.expectEqual(
         FRect{ .x = 20.0, .y = 25.0, .w = 80.0, .h = 50.0 },
         in_xy,

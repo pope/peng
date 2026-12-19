@@ -12,7 +12,5 @@
         .Z026 = .{ .enabled = false },
         // `deinit` should poison `self.* = undefined`.
         .Z030 = .{ .enabled = false },
-        // Acronym casing in identifiers (e.g. `Sdl`, `Xy`).
-        .Z032 = .{ .enabled = false },
     },
 }
