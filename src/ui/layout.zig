@@ -3,7 +3,6 @@ const edit_panel = @import("edit_panel.zig");
 const geom = @import("geom");
 const gpu_pkg = @import("gpu");
 const hash = @import("hash.zig");
-const intents = @import("intents");
 const palette = @import("palette.zig");
 const palette_pkg = @import("palette");
 const renderer = @import("renderer.zig");

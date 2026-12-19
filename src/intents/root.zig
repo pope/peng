@@ -3,8 +3,6 @@
 //! Defines high-level application intents, scaling modes, palette modes,
 //! and command payloads without depending on UI, hardware, or state structs.
 
-const std = @import("std");
-
 pub const actions = @import("actions.zig");
 pub const keys = @import("keys.zig");
 pub const types = @import("types.zig");

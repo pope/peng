@@ -1,7 +1,6 @@
 const context = @import("context.zig");
 const events = @import("events.zig");
 const manager = @import("manager.zig");
-const state_pkg = @import("state");
 const std = @import("std");
 const vfs = @import("vfs");
 
