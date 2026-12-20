@@ -17,8 +17,9 @@ pub const atlas_size: u32 = 1024;
 /// Width and height in pixels of the reserved solid-white block at `(0, 0)`.
 pub const white_block_size: u32 = 4;
 
-// Repeated in ui/renderer.zig and tui/infobar.zig because ui, gpu, and tui
-// only share `geom`; consider extracting to a non-geom helper module later.
+// Repeated in ui/renderer.zig and tui/infobar.zig because
+// std.unicode.utf8Decode is deprecated in Zig 0.17.0 (ziglint Z011) and ui,
+// gpu, and tui only share `geom`.
 fn decodeUtf8Seq(bytes: []const u8) !u21 {
     if (bytes.len == 0) return error.InvalidUtf8;
     const expected = try std.unicode.utf8ByteSequenceLength(bytes[0]);

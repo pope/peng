@@ -1579,10 +1579,10 @@ pub fn main(init: std.process.Init) !void {
     while (args_it.next()) |arg| {
         const tok = FlagToken.split(arg);
         if (tok.is("--help") or tok.is("-h")) {
-            if (tok.inline_value != null) {
+            tok.expectNoValue() catch {
                 std.log.err("Flag {s} does not take a value.", .{tok.name});
                 std.process.exit(1);
-            }
+            };
             const help_text =
                 \\Peng Visual Integration Test Runner
                 \\
@@ -1599,10 +1599,10 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("{s}", .{help_text});
             return;
         } else if (tok.is("--update-baselines")) {
-            if (tok.inline_value != null) {
+            tok.expectNoValue() catch {
                 std.log.err("Flag {s} does not take a value.", .{tok.name});
                 std.process.exit(1);
-            }
+            };
             update_baselines = true;
         } else if (tok.is("--max-diff-pct") or tok.is("--tolerance")) {
             const val_str = tok.nextValue(&args_it) orelse {

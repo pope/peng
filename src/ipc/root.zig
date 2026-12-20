@@ -786,7 +786,7 @@ pub const IpcCommand = union(enum) {
             }
             const flag = FlagToken.split(tok);
             if (flag.is("--clear") or flag.is("-c")) {
-                if (flag.inline_value != null) return error.InvalidArgument;
+                flag.expectNoValue() catch return error.InvalidArgument;
                 rest = std.mem.trim(u8, probe, " \t\r\n");
                 continue;
             }

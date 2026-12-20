@@ -558,12 +558,12 @@ fn isValidSocketPath(val: []const u8) bool {
 }
 
 fn rejectInlineValue(tok: FlagToken) !void {
-    if (tok.inline_value != null) {
+    tok.expectNoValue() catch |err| {
         if (!builtin.is_test) {
             std.log.err("Flag {s} does not take a value.", .{tok.name});
         }
-        return error.UnexpectedFlagValue;
-    }
+        return err;
+    };
 }
 
 /// Parses a `<W>x<H>` or `<W>X<H>` positive dimension string.

@@ -157,10 +157,10 @@ fn preparePreviewCommandArgs(
         }
         const flag = FlagToken.split(tok);
         if (flag.is("--clear") or flag.is("-c")) {
-            if (flag.inline_value != null) {
+            flag.expectNoValue() catch {
                 std.log.err("Flag {s} does not take a value.", .{flag.name});
                 return error.InvalidPreviewArgs;
-            }
+            };
             clear_first = true;
             continue;
         }

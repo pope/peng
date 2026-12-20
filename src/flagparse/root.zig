@@ -57,6 +57,11 @@ pub const FlagToken = struct {
         index.* += 1;
         return args[index.*];
     }
+
+    /// Returns `error.UnexpectedFlagValue` when `self.inline_value` is set.
+    pub fn expectNoValue(self: FlagToken) error{UnexpectedFlagValue}!void {
+        if (self.inline_value != null) return error.UnexpectedFlagValue;
+    }
 };
 
 test "FlagToken splits --flag=value and classifies flags consistently" {
@@ -143,4 +148,14 @@ test "FlagToken splits --flag=value and classifies flags consistently" {
         FlagToken.split("--protocol").nextSliceValue(&slice_args, &idx),
     );
     try testing.expectEqual(@as(usize, 1), idx);
+
+    try FlagToken.split("--help").expectNoValue();
+    try testing.expectError(
+        error.UnexpectedFlagValue,
+        FlagToken.split("--help=1").expectNoValue(),
+    );
+    try testing.expectError(
+        error.UnexpectedFlagValue,
+        FlagToken.split("--help=").expectNoValue(),
+    );
 }

@@ -24,6 +24,7 @@ The module exports a single value type from `src/flagparse/root.zig`:
 | `FlagToken.is(self, flag)`                    | Compares `self.name` against `flag` for exact byte equality.                                                                                                     |
 | `FlagToken.nextValue(self, args_it)`          | Returns `self.inline_value` if present, without advancing `args_it`. Otherwise calls `args_it.next()`.                                                           |
 | `FlagToken.nextSliceValue(self, args, index)` | Returns `self.inline_value` if present, leaving `index.*` unchanged. Otherwise increments `index.*` and returns `args[index.*]`, or `null` at the end of `args`. |
+| `FlagToken.expectNoValue(self)`               | Returns `error.UnexpectedFlagValue` when `self.inline_value` is non-null.                                                                                        |
 
 All returned slices borrow from the caller's argument storage. Callers do not free any memory returned by `flagparse`.
 
@@ -38,7 +39,7 @@ Splitting rules in `FlagToken.split`:
 - An empty payload after `'='` (such as `--protocol=`) produces `inline_value = ""`, distinct from `null`.
 - Malformed tokens like `"--=foo"`, bare `"--"`, and short options like `"-s=fit"` stay unsplit with `inline_value = null`.
 
-Boolean flag callers check `tok.inline_value != null` explicitly when they need to reject unexpected inline values.
+Boolean flag callers use `tok.expectNoValue()` when they need to reject unexpected inline values.
 
 ## Testing
 

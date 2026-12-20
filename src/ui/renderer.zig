@@ -27,8 +27,9 @@ const UvRect = geom.UvRect;
 const Vertex = gpu_pkg.geometry.Vertex;
 const ViewportParams = state.ViewportParams;
 
-// Repeated in gpu/text_cache.zig and tui/infobar.zig because ui, gpu, and tui
-// only share `geom`; consider extracting to a non-geom helper module later.
+// Repeated in gpu/text_cache.zig and tui/infobar.zig because
+// std.unicode.utf8Decode is deprecated in Zig 0.17.0 (ziglint Z011) and ui,
+// gpu, and tui only share `geom`.
 fn decodeUtf8Seq(bytes: []const u8) !u21 {
     if (bytes.len == 0) return error.InvalidUtf8;
     const expected = try std.unicode.utf8ByteSequenceLength(bytes[0]);
