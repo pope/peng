@@ -16,8 +16,6 @@ pub const Orientation = tiff.Orientation;
 pub const ThumbnailLocation = io_bytes.ThumbnailLocation;
 /// Minimal cancellation token that never cancels.
 pub const NoCancel = io_bytes.NoCancel;
-/// Storage backing for `LocationBytes`: borrowed header slice or owned heap.
-pub const LocationStorage = io_bytes.LocationStorage;
 /// Extracted byte slice for a thumbnail or preview location.
 pub const LocationBytes = io_bytes.LocationBytes;
 /// Aggregated probe result for a camera RAW container header.
@@ -30,8 +28,6 @@ pub const readFileBytesWithHeader = io_bytes.readFileBytesWithHeader;
 pub const readLocationBytes = io_bytes.readLocationBytes;
 /// Parses EXIF orientation from a JPEG or TIFF byte slice.
 pub const parseExifOrientation = tiff.parseExifOrientation;
-/// Locates an embedded JPEG thumbnail in IFD1 without allocating.
-pub const extractJpegThumbnailLocation = tiff.extractJpegThumbnailLocation;
 /// Locates and validates an embedded JPEG thumbnail against `file_size`.
 pub const extractValidJpegThumbnailLocation =
     tiff.extractValidJpegThumbnailLocation;

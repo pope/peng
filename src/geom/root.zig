@@ -11,8 +11,8 @@ const std = @import("std");
 
 /// Strictly positive (`>= 1`) integer 2D pixel dimensions (`w x h`).
 pub const PositiveDimsU32 = struct {
-    w: u32 = 800,
-    h: u32 = 600,
+    w: u32,
+    h: u32,
 
     /// Constructs `PositiveDimsU32` when both `w_i` and `h_i` are strictly
     /// positive (`> 0`), clamping each axis to `max_dim`, or returns `null`.
