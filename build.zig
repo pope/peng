@@ -377,7 +377,6 @@ pub fn build(b: *std.Build) void {
         optimize,
         "src/ui/root.zig",
         &.{
-            .{ .name = "cache", .module = cache_module },
             .{ .name = "geom", .module = geom_module },
             .{ .name = "gpu", .module = gpu_module },
             .{ .name = "intents", .module = intents_module },

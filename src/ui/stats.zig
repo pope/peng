@@ -288,7 +288,7 @@ fn renderInfoOverlay(
     var screen_w = draw_dims.w;
     var screen_h = draw_dims.h;
     if (current_entry) |entry| {
-        const auth = entry.getAuthoritativeDims();
+        const auth = entry.auth_dims;
         if (auth.w > 0.0 and auth.h > 0.0) {
             const is_swapped = state.view_transform.isAngle90or270(
                 ui_model.viewport.rotation_angle,
@@ -305,8 +305,8 @@ fn renderInfoOverlay(
     );
 
     if (current_entry) |entry| {
-        is_raw_image = entry.metadata.raw_metadata.isRaw();
-        if (entry.metadata.raw_metadata.getSensorDims()) |s_dims| {
+        is_raw_image = entry.is_raw;
+        if (entry.sensor_dims) |s_dims| {
             if (s_dims.w > 0 and s_dims.h > 0) {
                 const raw_mp = (s_dims.w * s_dims.h) / 1_000_000.0;
                 raw_res_str = try frame_allocator.print(
@@ -315,40 +315,37 @@ fn renderInfoOverlay(
                 );
             }
         }
-        switch (entry.resident.asset.displayView()) {
+        switch (entry.asset) {
             .cpu => |asset| {
-                mime_type = asset.cpu.mime_type;
+                mime_type = asset.mime_type;
                 disk_size_str = try formatSize(
                     frame_allocator,
-                    asset.cpu.size_bytes,
+                    asset.size_bytes,
                 );
-                const megapixels = (asset.cpu.w * asset.cpu.h) / 1_000_000.0;
-                const is_raw = entry.metadata.raw_metadata.isRaw();
-                const prev_suffix = if (is_raw) " [PREVIEW]" else "";
+                const megapixels = (asset.w * asset.h) / 1_000_000.0;
+                const prev_suffix = if (entry.is_raw) " [PREVIEW]" else "";
                 res_str = try frame_allocator.print(
                     "{d:.0}x{d:.0} ({d:.2} MP){s}",
-                    .{ asset.cpu.w, asset.cpu.h, megapixels, prev_suffix },
+                    .{ asset.w, asset.h, megapixels, prev_suffix },
                 );
             },
             .gpu => |gpu| {
                 mime_type = gpu.mime_type;
                 disk_size_str = try formatSize(frame_allocator, gpu.size_bytes);
                 const megapixels = (gpu.w * gpu.h) / 1_000_000.0;
-                const is_raw = entry.metadata.raw_metadata.isRaw();
-                const prev_suffix = if (is_raw) " [PREVIEW]" else "";
+                const prev_suffix = if (entry.is_raw) " [PREVIEW]" else "";
                 res_str = try frame_allocator.print(
                     "{d:.0}x{d:.0} ({d:.2} MP){s}",
                     .{ gpu.w, gpu.h, megapixels, prev_suffix },
                 );
             },
-            .none => switch (entry.inflight) {
-                .idle => {},
-                .queued_decode, .decoding, .uploading => {
+            .none => |info| {
+                if (info.start_time_ms != null) {
                     disk_size_str = "Loading...";
                     mime_type = "Loading...";
-                    if (entry.metadata.raw_metadata.isRaw()) {
+                    if (entry.is_raw) {
                         res_str = "Loading preview...";
-                    } else if (entry.metadata.full_dims) |fd| {
+                    } else if (entry.full_dims) |fd| {
                         const megapixels = (fd.w * fd.h) / 1_000_000.0;
                         res_str = try frame_allocator.print(
                             "{d:.0}x{d:.0} ({d:.2} MP)",
@@ -357,7 +354,7 @@ fn renderInfoOverlay(
                     } else {
                         res_str = "Loading...";
                     }
-                },
+                }
             },
             .failed => {
                 disk_size_str = "Failed";
@@ -393,12 +390,12 @@ fn renderInfoOverlay(
                 is_jpeg = true;
             }
         }
-        if (entry.resident.thumbnail.getInfo()) |info| {
+        if (entry.thumbnail_info) |info| {
             thumb_info_str = try frame_allocator.print(
                 "{s} ({d:.0}x{d:.0} px)",
                 .{ info.source.infoLabel(), info.w, info.h },
             );
-        } else if (entry.metadata.raw_metadata.isRaw()) {
+        } else if (entry.is_raw) {
             thumb_info_str = "None (Preview JPEG used)";
         } else if (is_jpeg) {
             thumb_info_str = "None (Full decode used)";
@@ -599,19 +596,19 @@ pub fn renderStatsOverlay(
     var upload_str: []const u8 = "N/A";
 
     if (current_entry) |entry| {
-        switch (entry.resident.asset.displayView()) {
+        switch (entry.asset) {
             .cpu => |asset| {
                 read_str = try frame_allocator.print(
                     "{d:.2} ms",
-                    .{asset.cpu.decode.read_time_ms},
+                    .{asset.decode.read_time_ms},
                 );
                 decode_str = try frame_allocator.print(
                     "{d:.2} ms",
-                    .{asset.cpu.decode.decode_time_ms},
+                    .{asset.decode.decode_time_ms},
                 );
                 convert_str = try frame_allocator.print(
                     "{d:.2} ms",
-                    .{asset.cpu.decode.conversion_time_ms},
+                    .{asset.decode.conversion_time_ms},
                 );
             },
             .gpu => |gpu| {
@@ -636,15 +633,14 @@ pub fn renderStatsOverlay(
                     .{gpu.ingest.upload_time_ms},
                 );
             },
-            .none => switch (entry.inflight) {
-                .idle => {},
-                .queued_decode, .decoding, .uploading => {
+            .none => |info| {
+                if (info.start_time_ms != null) {
                     mem_size_str = "Loading...";
                     read_str = "Loading...";
                     decode_str = "Loading...";
                     convert_str = "Loading...";
                     upload_str = "Loading...";
-                },
+                }
             },
             .failed => {
                 mem_size_str = "Failed";
@@ -670,9 +666,9 @@ pub fn renderStatsOverlay(
     const img = s.active_image;
 
     if (current_entry) |entry| {
-        if (entry.metadata.raw_metadata.isRaw()) {
+        if (entry.is_raw) {
             try hud.addRow("Source Mode", "RAW Embedded Preview");
-            if (entry.metadata.raw_metadata.getSensorDims()) |s_dims| {
+            if (entry.sensor_dims) |s_dims| {
                 if (s_dims.w > 0 and s_dims.h > 0) {
                     const raw_mp = (s_dims.w * s_dims.h) / 1_000_000.0;
                     const r_str = try frame_allocator.print(
@@ -1210,10 +1206,9 @@ test "renderInfoOverlay formats archive, RAW+JPG pair, and failed entries" {
             .is_fullscreen = false,
             .items = items.slice(),
             .current_entry = .{
-                .metadata = .{
-                    .raw_metadata = .init(6000.0, 4000.0),
-                },
-                .inflight = .{ .uploading = .{} },
+                .is_raw = true,
+                .sensor_dims = .{ .w = 6000.0, .h = 4000.0 },
+                .asset = .{ .none = .{ .start_time_ms = 0 } },
             },
             .visible_state = .{
                 .selected = .{
@@ -1252,7 +1247,7 @@ test "renderInfoOverlay formats archive, RAW+JPG pair, and failed entries" {
             .is_fullscreen = false,
             .items = items.slice(),
             .current_entry = .{
-                .resident = .{ .asset = .failed },
+                .asset = .failed,
             },
             .visible_state = .{
                 .selected = .{

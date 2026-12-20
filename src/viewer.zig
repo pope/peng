@@ -483,6 +483,63 @@ fn renderSoftwareFrame(
     presenter.presentFrame(window, frame, frame_key);
 }
 
+/// Projects a cache entry into a read-only UI image snapshot with no owning
+/// CPU surfaces or cache slot internals.
+fn projectImageSnapshot(
+    entry: anytype,
+    rotation_angle: f32,
+) ui.UiImageSnapshot {
+    const auth = entry.getAuthoritativeDims();
+    const asset: ui.UiAssetView = switch (entry.resident.asset.displayView()) {
+        .none => .{
+            .none = .{ .start_time_ms = entry.inflight.startTimeMs() },
+        },
+        .cpu => |a| .{ .cpu = .{
+            .w = a.cpu.w,
+            .h = a.cpu.h,
+            .mime_type = a.cpu.mime_type,
+            .size_bytes = a.cpu.size_bytes,
+            .decode = a.cpu.decode,
+        } },
+        .gpu => |g| .{ .gpu = .{
+            .texture = gpu.TextureRef.uploaded(g.gpu_texture, g.upload_id),
+            .w = g.w,
+            .h = g.h,
+            .mime_type = g.mime_type,
+            .size_bytes = g.size_bytes,
+            .decode = g.decode,
+            .ingest = g.ingest,
+        } },
+        .failed => .failed,
+    };
+    const thumbnail: ?ui.UiThumbnailSnapshot =
+        switch (entry.resident.thumbnail) {
+            .loaded => |thumb| .{
+                .texture = gpu.TextureRef.uploaded(
+                    thumb.texture,
+                    thumb.upload_id,
+                ),
+                .uv = entry.computeThumbnailUvRect(
+                    thumb.info,
+                    auth,
+                    rotation_angle,
+                ),
+                .info = thumb.info,
+            },
+            .none, .pending, .staged_cpu, .not_available, .unloaded => null,
+        };
+    return .{
+        .auth_dims = auth,
+        .is_thumb_only_loading = entry.isThumbnailOnlyLoading(),
+        .is_raw = entry.metadata.raw_metadata.isRaw(),
+        .sensor_dims = entry.metadata.raw_metadata.getSensorDims(),
+        .full_dims = entry.metadata.full_dims,
+        .asset = asset,
+        .thumbnail = thumbnail,
+        .thumbnail_info = entry.resident.thumbnail.getInfo(),
+    };
+}
+
 /// Constructs a read-only snapshot view-model consumed by the UI layout
 /// and rendering subsystems for the current frame.
 fn buildUiViewModel(
@@ -517,6 +574,7 @@ fn buildUiViewModel(
 
     const overlays = &app_state.viewer.ui.overlays;
     const cur_entry = app_state.getCurrentEntry();
+    const rot_angle = app_state.viewer.viewport.rotation_angle;
     const transition: ui.CanvasTransition = blk: {
         const dissolve_progress = app_state.viewer.animations.get(
             .image_crossfade,
@@ -532,7 +590,10 @@ fn buildUiViewModel(
                     if (app_state.getTransitionPrevEntry()) |prev| {
                         if (prev.resident.asset.hasGpuTexture()) {
                             break :blk .{ .image_dissolve = .{
-                                .prev_entry = prev,
+                                .prev_entry = projectImageSnapshot(
+                                    prev,
+                                    t.prev_rotation,
+                                ),
                                 .prev_rotation = t.prev_rotation,
                                 .prev_zoom = t.prev_zoom,
                                 .prev_pan_x = t.prev_pan_x,
@@ -573,7 +634,10 @@ fn buildUiViewModel(
     return .{
         .is_fullscreen = app_state.isFullscreen(),
         .items = nav_slice,
-        .current_entry = cur_entry,
+        .current_entry = if (cur_entry) |entry|
+            projectImageSnapshot(entry, rot_angle)
+        else
+            null,
         .view_mode = nav.getViewMode(),
         .visible_state = visible_st,
         .is_loading_files = nav.isLoadingFiles(),

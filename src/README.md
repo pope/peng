@@ -79,7 +79,7 @@ Layer 0: Leaf primitives and private C wrappers
 
 | Module               | Direct dependencies                                                                                                                           | Role                                                                                  | Test command         |
 | :------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------ | :------------------- |
-| [ui](ui/README.md)   | `cache`, `geom`, `gpu`, `intents`, `palette`, `probe`, `state`, `triage`, `vfs`                                                               | Immediate-mode `RectCut` layouts, `UiViewModel`, `UiDrawList`, `RenderPacket` builder | `zig build test-ui`  |
+| [ui](ui/README.md)   | `geom`, `gpu`, `intents`, `palette`, `probe`, `state`, `triage`, `vfs`                                                                        | Immediate-mode `RectCut` layouts, `UiViewModel`, `UiDrawList`, `RenderPacket` builder | `zig build test-ui`  |
 | [tui](tui/README.md) | `flagparse`, `geom`, `intents`, `keymap`, `palette`, `state`, `termgfx`, `thumbcache`, `triage`, `vaxis`, `vfs`                               | `libvaxis` input adapter, cell layout, infobar, overlays, async frame encoder, CLI    | `zig build test-tui` |
 | [app](app/README.md) | `cache`, `geom`, `gpu`, `input`, `intents`, `ipc`, `keymap`, `preview`, `probe`, `sdl`, `state`, `thumbcache`, `thumbencode`, `triage`, `vfs` | `AppState`, 3-phase frame update systems, `std.Io.Group` decode and scan workers      | `zig build test-app` |
 

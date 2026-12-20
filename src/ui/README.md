@@ -10,7 +10,7 @@ This module excludes direct SDL calls, wall-clock reads (time enters via `UiView
 
 ## Dependencies and boundaries
 
-Internal dependencies in `build.zig`: `cache`, `geom`, `gpu`, `intents`, `palette`, `probe`, `state`, `triage`, and `vfs`.
+Internal dependencies in `build.zig`: `geom`, `gpu`, `intents`, `palette`, `probe`, `state`, `triage`, and `vfs`.
 
 Boundary invariants:
 
@@ -18,20 +18,20 @@ Boundary invariants:
 - Layout functions read an immutable `UiViewModel` snapshot and write hit regions solely to `*state.InteractionState`.
 - Textures cross from `ui` to `gpu` as `gpu.TextureRef` values paired with `state.TextureUploadId`, never raw SDL pointers or `*anyopaque`.
 - `ui` reads no clock; grace periods and animations use pre-computed values (`current_time_ms` and `anim_values`) from `UiViewModel`.
-- Transitive dependencies on SDL and compiled shaders enter through `gpu` (for `FontMeasurer`, `RenderResources`, `PacketBuildContext`, and `executeFrame`) and `cache` (for `CacheEntry`).
+- Transitive dependencies on SDL and compiled shaders enter through `gpu` (for `FontMeasurer`, `RenderResources`, `PacketBuildContext`, and `executeFrame`).
 
 ## Main public API
 
-| Export                                                                                                                | Location                           | Role and lifetime                                                                                                                                |
-| :-------------------------------------------------------------------------------------------------------------------- | :--------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `UiViewModel`, `CanvasTransition`, `ActiveImageDissolve`                                                              | `view_model.zig` (root re-exports) | Immutable per-frame presentation snapshot and mutually exclusive transition state. Borrows slices and `*const PaletteState` valid for the frame. |
-| `renderFrame`                                                                                                         | `layout.zig`                       | Top-level entry point. Lays out panels, hashes the draw list, and calls `gpu.pass.executeFrame`. Returns `gpu.pass.FramePassResult`.             |
-| `UiDrawList`, `UiCommand`, `CommandPayload`, `buildRenderPacket`, `hasBlurredSurface`                                 | `renderer.zig`                     | Flat immediate-mode command buffer and Pass 1 packet builder. Commands and `RenderPacket` slices allocate from `frame_allocator`.                |
-| `renderEditPanel`, `renderSlider`, `panel_width`                                                                      | `edit_panel.zig`                   | Docked photographic adjustment panel and slider rows with track, neutral notch, fill bar, thumb knob, and value reset.                           |
-| `renderPalette`                                                                                                       | `palette.zig`                      | Centered command palette modal for file search, action search, directory navigation with scan badges, and numeric prompts.                       |
-| `renderStatsOverlay`                                                                                                  | `stats.zig`                        | Floating translucent HUD cards for image metadata (`info`), per-phase frame metrics (`stats`), and glyph atlas inspection (`atlas`).             |
-| `MeasureTextUserData`, `measureText`, `truncateFilename`, `truncateFilenameMiddle`, `truncateDirectory`, `formatSize` | `text_utils.zig`                   | Logical-pixel text measurement and path truncation backed by `gpu.text_cache.FontMeasurer`.                                                      |
-| `Color`, `withAlpha`, Catppuccin Mocha palette constants                                                              | `theme.zig`                        | Shared RGBA float colors (`0.0..255.0`) and alpha scaling helper.                                                                                |
+| Export                                                                                                                | Location                           | Role and lifetime                                                                                                                                                             |
+| :-------------------------------------------------------------------------------------------------------------------- | :--------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `UiViewModel`, `UiImageSnapshot`, `UiAssetView`, `UiThumbnailSnapshot`, `CanvasTransition`, `ActiveImageDissolve`     | `view_model.zig` (root re-exports) | Immutable per-frame presentation snapshot, read-only image projection, and mutually exclusive transition state. Borrows slices and `*const PaletteState` valid for the frame. |
+| `renderFrame`                                                                                                         | `layout.zig`                       | Top-level entry point. Lays out panels, hashes the draw list, and calls `gpu.pass.executeFrame`. Returns `gpu.pass.FramePassResult`.                                          |
+| `UiDrawList`, `UiCommand`, `CommandPayload`, `buildRenderPacket`, `hasBlurredSurface`                                 | `renderer.zig`                     | Flat immediate-mode command buffer and Pass 1 packet builder. Commands and `RenderPacket` slices allocate from `frame_allocator`.                                             |
+| `renderEditPanel`, `renderSlider`, `panel_width`                                                                      | `edit_panel.zig`                   | Docked photographic adjustment panel and slider rows with track, neutral notch, fill bar, thumb knob, and value reset.                                                        |
+| `renderPalette`                                                                                                       | `palette.zig`                      | Centered command palette modal for file search, action search, directory navigation with scan badges, and numeric prompts.                                                    |
+| `renderStatsOverlay`                                                                                                  | `stats.zig`                        | Floating translucent HUD cards for image metadata (`info`), per-phase frame metrics (`stats`), and glyph atlas inspection (`atlas`).                                          |
+| `MeasureTextUserData`, `measureText`, `truncateFilename`, `truncateFilenameMiddle`, `truncateDirectory`, `formatSize` | `text_utils.zig`                   | Logical-pixel text measurement and path truncation backed by `gpu.text_cache.FontMeasurer`.                                                                                   |
+| `Color`, `withAlpha`, Catppuccin Mocha palette constants                                                              | `theme.zig`                        | Shared RGBA float colors (`0.0..255.0`) and alpha scaling helper.                                                                                                             |
 
 Per-frame strings, fuzzy highlight spans, `UiDrawList` commands, and `RenderPacket` arrays allocate from `frame_allocator`, which the caller resets each frame. `gpa_allocator` is forwarded to `gpu.pass.executeFrame` only for persistent glyph entries in `TextCache`.
 
@@ -39,7 +39,7 @@ Per-frame strings, fuzzy highlight spans, `UiDrawList` commands, and `RenderPack
 
 File layout:
 
-- `root.zig`: Module facade and root re-exports for `UiViewModel`, `CanvasTransition`, and `ActiveImageDissolve`.
+- `root.zig`: Module facade and root re-exports for `UiViewModel`, `UiImageSnapshot`, `UiAssetView`, `UiThumbnailSnapshot`, `CanvasTransition`, and `ActiveImageDissolve`.
 - `view_model.zig`: Read-only snapshot helpers (`anim`, `currentIndex`, `currentMediaEntry`, `currentClassification`).
 - `layout.zig`: Top-level `renderFrame`, viewport canvas, dissolve quads, empty and loading states, and bottom title and snackbar bar.
 - `renderer.zig`: `UiDrawList` command API and Pass 1 translation to `RenderPacket`.

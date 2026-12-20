@@ -1,4 +1,5 @@
-const cache = @import("cache");
+const geom = @import("geom");
+const gpu_pkg = @import("gpu");
 const intents = @import("intents");
 const palette_pkg = @import("palette");
 const state = @import("state");
@@ -6,24 +7,81 @@ const triage = @import("triage");
 const vfs = @import("vfs");
 
 const AnimationChannel = state.AnimationChannel;
-const CacheEntry = cache.CacheEntry;
 const Classification = triage.Classification;
+const DecodeTelemetry = state.DecodeTelemetry;
 const EditParam = intents.EditParam;
+const IngestTelemetry = state.IngestTelemetry;
+const PhysicalDims = geom.PhysicalDims;
 const MediaEntry = vfs.MediaEntry;
 const MediaItemSlice = state.MediaItemSlice;
 const OverlayState = state.OverlayState;
 const PaletteState = palette_pkg.PaletteState;
 const SlideshowMode = state.SlideshowMode;
 const SnackbarDisplay = state.SnackbarDisplay;
+const TextureRef = gpu_pkg.TextureRef;
+const ThumbnailInfo = state.ThumbnailInfo;
 const UiRenderMetricsSnapshot = state.UiRenderMetricsSnapshot;
+const UvRect = geom.UvRect;
 const ViewerStats = state.ViewerStats;
 const ViewMode = triage.ViewMode;
 const ViewportParams = state.ViewportParams;
 const VisibleState = state.VisibleState;
 
+/// Read-only GPU thumbnail snapshot projected for UI rendering.
+pub const UiThumbnailSnapshot = struct {
+    texture: TextureRef,
+    uv: UvRect,
+    info: ThumbnailInfo,
+};
+
+/// Mutually exclusive display and telemetry view of an image's primary asset.
+pub const UiAssetView = union(enum) {
+    none: struct {
+        start_time_ms: ?u64 = null,
+    },
+    cpu: struct {
+        w: f32,
+        h: f32,
+        mime_type: []const u8,
+        size_bytes: u64,
+        decode: DecodeTelemetry,
+    },
+    gpu: struct {
+        texture: TextureRef,
+        w: f32,
+        h: f32,
+        mime_type: []const u8,
+        size_bytes: u64,
+        decode: DecodeTelemetry,
+        ingest: IngestTelemetry,
+    },
+    failed,
+};
+
+/// Pure read-only image snapshot projected from cache residency before Phase 3.
+/// Carries no owning CPU surfaces or slot internals.
+pub const UiImageSnapshot = struct {
+    auth_dims: PhysicalDims = .{ .w = 0.0, .h = 0.0 },
+    is_thumb_only_loading: bool = false,
+    is_raw: bool = false,
+    sensor_dims: ?PhysicalDims = null,
+    full_dims: ?PhysicalDims = null,
+    asset: UiAssetView = .{ .none = .{} },
+    thumbnail: ?UiThumbnailSnapshot = null,
+    thumbnail_info: ?ThumbnailInfo = null,
+
+    /// Returns `true` when the primary asset has a resident GPU texture.
+    pub inline fn hasGpuTexture(self: UiImageSnapshot) bool {
+        return switch (self.asset) {
+            .gpu => true,
+            .none, .cpu, .failed => false,
+        };
+    }
+};
+
 /// Active dissolve payload for image transitions between frames.
 pub const ActiveImageDissolve = struct {
-    prev_entry: CacheEntry,
+    prev_entry: UiImageSnapshot,
     prev_rotation: f32,
     prev_zoom: f32 = 1.0,
     prev_pan_x: f32 = 0.0,
@@ -42,7 +100,7 @@ pub const CanvasTransition = union(enum) {
 pub const UiViewModel = struct {
     is_fullscreen: bool,
     items: MediaItemSlice = .empty,
-    current_entry: ?CacheEntry = null,
+    current_entry: ?UiImageSnapshot = null,
     view_mode: ViewMode = .default,
     visible_state: VisibleState = .empty_directory,
     is_loading_files: bool,

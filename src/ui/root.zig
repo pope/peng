@@ -36,6 +36,15 @@ pub const ActiveImageDissolve = view_model.ActiveImageDissolve;
 /// Mutually exclusive active canvas image transition state.
 pub const CanvasTransition = view_model.CanvasTransition;
 
+/// Read-only asset display and telemetry snapshot.
+pub const UiAssetView = view_model.UiAssetView;
+
+/// Read-only image snapshot projected from cache residency before Phase 3.
+pub const UiImageSnapshot = view_model.UiImageSnapshot;
+
+/// Read-only GPU thumbnail snapshot projected for UI rendering.
+pub const UiThumbnailSnapshot = view_model.UiThumbnailSnapshot;
+
 /// Primary UI view model containing active layout state and flags.
 pub const UiViewModel = view_model.UiViewModel;
 

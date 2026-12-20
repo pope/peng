@@ -1,4 +1,3 @@
-const cache = @import("cache");
 const edit_panel = @import("edit_panel.zig");
 const geom = @import("geom");
 const gpu_pkg = @import("gpu");
@@ -14,7 +13,6 @@ const theme = @import("theme.zig");
 const view_model = @import("view_model.zig");
 const widgets = @import("widgets.zig");
 
-const CacheEntry = cache.CacheEntry;
 const DpiScale = geom.DpiScale;
 const FrameInput = state.FrameInput;
 const FramePassResult = gpu_pkg.pass.FramePassResult;
@@ -30,9 +28,9 @@ const RenderPacket = gpu_pkg.pass.RenderPacket;
 const renderPalette = palette.renderPalette;
 const RenderResources = gpu_pkg.graphics.RenderResources;
 const renderStatsOverlay = stats.renderStatsOverlay;
-const TextureRef = gpu_pkg.TextureRef;
 const truncateFilename = text_utils.truncateFilename;
 const UiDrawList = renderer.UiDrawList;
+const UiImageSnapshot = view_model.UiImageSnapshot;
 const UiViewModel = view_model.UiViewModel;
 const UvRect = geom.UvRect;
 const view_transform = state.view_transform;
@@ -72,8 +70,8 @@ pub fn renderFrame(
 
     const draw_dims: LogicalDims = if (current_entry) |entry|
         view_transform.computeDrawDims(
-            entry.getAuthoritativeDims(),
-            entry.isThumbnailOnlyLoading(),
+            entry.auth_dims,
+            entry.is_thumb_only_loading,
             view_dims,
             dpi_scale,
             ui_model.viewport.rotation_angle,
@@ -673,7 +671,7 @@ fn formatLoadingText(
 fn renderImageCanvas(
     list: *UiDrawList,
     ui_model: UiViewModel,
-    entry: CacheEntry,
+    entry: UiImageSnapshot,
     draw_dims: LogicalDims,
     view_dims: LogicalDims,
     rotation_angle: f32,
@@ -686,14 +684,14 @@ fn renderImageCanvas(
         .image_dissolve => true,
         .none, .thumb_crossfade => false,
     };
-    if (is_image_dissolve and !entry.resident.asset.hasGpuTexture()) {
+    if (is_image_dissolve and !entry.hasGpuTexture()) {
         return;
     }
     const is_thumb_crossfade = switch (ui_model.transition) {
         .thumb_crossfade => true,
         .none, .image_dissolve => false,
     };
-    const auth = entry.getAuthoritativeDims();
+    const auth = entry.auth_dims;
 
     const canvas_x = (view_dims.w - draw_w) * 0.5;
     const canvas_y = (view_dims.h - draw_h) * 0.5;
@@ -701,49 +699,29 @@ fn renderImageCanvas(
         .{ .x = canvas_x, .y = canvas_y, .w = draw_w, .h = draw_h };
 
     if (is_thumb_crossfade) {
-        switch (entry.resident.thumbnail) {
-            .loaded => |thumb| {
-                const thumb_tex = thumb.texture;
-                const thumb_uv = entry.computeThumbnailUvRect(
-                    thumb.info,
-                    auth,
-                    rotation_angle,
-                );
-                try list.addImage(canvas_rect, .{
-                    .texture = TextureRef.uploaded(thumb_tex, thumb.upload_id),
-                    .uv = thumb_uv,
-                });
-            },
-            .none, .pending, .staged_cpu, .not_available, .unloaded => {},
+        if (entry.thumbnail) |thumb| {
+            try list.addImage(canvas_rect, .{
+                .texture = thumb.texture,
+                .uv = thumb.uv,
+            });
         }
     }
 
     var drew_thumb = false;
-    switch (entry.resident.thumbnail) {
-        .loaded => |thumb| {
-            const show_thumb = ui_model.overlays.debug_show_thumb or
-                (!entry.resident.asset.hasGpuTexture() and
-                    !is_thumb_crossfade);
-            if (show_thumb) {
-                drew_thumb = true;
-                const thumb_tex = thumb.texture;
-                const uv_crop = entry.computeThumbnailUvRect(
-                    thumb.info,
-                    auth,
-                    rotation_angle,
-                );
-                try list.addImage(canvas_rect, .{
-                    .texture = TextureRef.uploaded(thumb_tex, thumb.upload_id),
-                    .uv = uv_crop,
-                });
-            }
-        },
-        .none, .pending, .staged_cpu, .not_available, .unloaded => {},
+    if (entry.thumbnail) |thumb| {
+        const show_thumb = ui_model.overlays.debug_show_thumb or
+            (!entry.hasGpuTexture() and !is_thumb_crossfade);
+        if (show_thumb) {
+            drew_thumb = true;
+            try list.addImage(canvas_rect, .{
+                .texture = thumb.texture,
+                .uv = thumb.uv,
+            });
+        }
     }
 
-    if (!drew_thumb) switch (entry.resident.asset.displayView()) {
+    if (!drew_thumb) switch (entry.asset) {
         .gpu => |gpu| {
-            const tex = gpu.gpu_texture;
             const full_alpha = switch (ui_model.transition) {
                 .image_dissolve => std.math.clamp(
                     ui_model.anim(.image_crossfade),
@@ -759,13 +737,13 @@ fn renderImageCanvas(
                 .source_dims = auth,
             };
             try list.addImage(canvas_rect, .{
-                .texture = TextureRef.uploaded(tex, gpu.upload_id),
+                .texture = gpu.texture,
                 .uv = uv,
             });
         },
         .cpu => {},
-        .none => {
-            if (entry.inflight.startTimeMs()) |start_ms| {
+        .none => |info| {
+            if (info.start_time_ms) |start_ms| {
                 const elapsed = ui_model.current_time_ms -| start_ms;
                 const show_loading = elapsed > state.loading_grace_period_ms;
                 const font_size: u16 = 22;
@@ -836,12 +814,15 @@ fn renderDissolvePrevQuad(
         .image_dissolve => |d| d,
     };
     const prev_entry = dissolve.prev_entry;
-    const gpu = prev_entry.resident.asset.activeGpu() orelse return;
+    const gpu = switch (prev_entry.asset) {
+        .gpu => |g| g,
+        .none, .cpu, .failed => return,
+    };
 
-    const prev_auth = prev_entry.getAuthoritativeDims();
+    const prev_auth = prev_entry.auth_dims;
     const prev_dims = view_transform.computeDrawDims(
         prev_auth,
-        prev_entry.isThumbnailOnlyLoading(),
+        prev_entry.is_thumb_only_loading,
         view_dims,
         scale,
         dissolve.prev_rotation,
@@ -849,7 +830,6 @@ fn renderDissolvePrevQuad(
     );
     const progress = std.math.clamp(ui_model.anim(.image_crossfade), 0.0, 1.0);
     const prev_alpha = 1.0 - (progress * progress);
-    const prev_tex = gpu.gpu_texture;
 
     const prev_uv: UvRect = .{
         .alpha = prev_alpha,
@@ -870,7 +850,7 @@ fn renderDissolvePrevQuad(
         .w = prev_dims.w,
         .h = prev_dims.h,
     }, .{
-        .texture = TextureRef.uploaded(prev_tex, gpu.upload_id),
+        .texture = gpu.texture,
         .uv = prev_uv,
     });
 }
@@ -879,7 +859,7 @@ fn renderViewport(
     interaction: *state.InteractionState,
     list: *UiDrawList,
     ui_model: UiViewModel,
-    current_entry: anytype,
+    current_entry: ?UiImageSnapshot,
     draw_dims: LogicalDims,
     view_dims: LogicalDims,
     scale: DpiScale,
@@ -1051,40 +1031,38 @@ test "renderViewport - floating crossfade quads allow Viewport hit-testing" {
     defer arena.deinit();
 
     var data: MeasureTextUserData = .{};
-    const prev_entry: CacheEntry = .{
-        .resident = .{
-            .asset = .{
-                .loaded_gpu = .{
-                    .gpu_texture = prev_tex,
-                    .upload_id = .none,
-                    .w = 800.0,
-                    .h = 600.0,
-                    .size_bytes = 1000,
-                },
+    const prev_entry: UiImageSnapshot = .{
+        .auth_dims = .{ .w = 800.0, .h = 600.0 },
+        .asset = .{
+            .gpu = .{
+                .texture = .{ .tex = prev_tex, .upload_id = .none },
+                .w = 800.0,
+                .h = 600.0,
+                .mime_type = "image/png",
+                .size_bytes = 1000,
+                .decode = .{},
+                .ingest = .{},
             },
         },
-        .metadata = .{ .full_dims = .{ .w = 800.0, .h = 600.0 } },
     };
-    const entry: CacheEntry = .{
-        .resident = .{
-            .asset = .{
-                .loaded_gpu = .{
-                    .gpu_texture = full_tex,
-                    .upload_id = .none,
-                    .w = 800.0,
-                    .h = 600.0,
-                    .size_bytes = 1000,
-                },
-            },
-            .thumbnail = .{
-                .loaded = .{
-                    .texture = thumb_tex,
-                    .upload_id = .none,
-                    .info = .{ .w = 160.0, .h = 120.0 },
-                },
+    const entry: UiImageSnapshot = .{
+        .auth_dims = .{ .w = 800.0, .h = 600.0 },
+        .asset = .{
+            .gpu = .{
+                .texture = .{ .tex = full_tex, .upload_id = .none },
+                .w = 800.0,
+                .h = 600.0,
+                .mime_type = "image/png",
+                .size_bytes = 1000,
+                .decode = .{},
+                .ingest = .{},
             },
         },
-        .metadata = .{ .full_dims = .{ .w = 800.0, .h = 600.0 } },
+        .thumbnail = .{
+            .texture = .{ .tex = thumb_tex, .upload_id = .none },
+            .uv = .{},
+            .info = .{ .w = 160.0, .h = 120.0 },
+        },
     };
     var pal_state = try PaletteState.init(std.testing.allocator);
     defer pal_state.deinit(std.testing.allocator);
@@ -1150,7 +1128,7 @@ test "renderViewport - floating crossfade quads allow Viewport hit-testing" {
     try std.testing.expect(interaction_inst.isPointerOverViewport());
 }
 
-test "renderImageCanvas loading grace period across InFlightState variants" {
+test "renderImageCanvas loading grace period" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1180,12 +1158,12 @@ test "renderImageCanvas loading grace period across InFlightState variants" {
     const draw_dims: LogicalDims = .{ .w = 800.0, .h = 600.0 };
     const view_dims: LogicalDims = .{ .w = 1000.0, .h = 800.0 };
 
-    // 1. .idle never emits loading text regardless of current_time_ms
+    // 1. start_time_ms == null never emits loading text.
     var draw_list: UiDrawList = .{ .allocator = alloc };
     try renderImageCanvas(
         &draw_list,
         model,
-        .{ .inflight = .idle },
+        .{ .asset = .{ .none = .{ .start_time_ms = null } } },
         draw_dims,
         view_dims,
         0.0,
@@ -1194,70 +1172,56 @@ test "renderImageCanvas loading grace period across InFlightState variants" {
     );
     try std.testing.expectEqual(@as(usize, 0), draw_list.commands.items.len);
 
-    // 2. Active variants suppress loading text at <= loading_grace_period_ms
-    // and emit loading text once elapsed > loading_grace_period_ms.
-    const active_states = [_]cache.InFlightState{
-        .{
-            .queued_decode = .{ .start_time_ms = 100 },
-        },
-        .{
-            .decoding = .{
-                .start_time_ms = 100,
-                .ticket = .{ .job_id = 0, .epoch = 1 },
-            },
-        },
-        .{
-            .uploading = .{ .start_time_ms = 100 },
-        },
+    // 2. Active loading suppresses text at <= loading_grace_period_ms
+    // and emits loading text once elapsed > loading_grace_period_ms.
+    const entry: UiImageSnapshot = .{
+        .asset = .{ .none = .{ .start_time_ms = 100 } },
     };
-    for (active_states) |inf_state| {
-        const entry: CacheEntry = .{ .inflight = inf_state };
 
-        draw_list.commands.clearRetainingCapacity();
-        model.current_time_ms = 100 + state.loading_grace_period_ms;
-        try renderImageCanvas(
-            &draw_list,
-            model,
-            entry,
-            draw_dims,
-            view_dims,
-            0.0,
-            alloc,
-            &data,
-        );
-        try std.testing.expectEqual(
-            @as(usize, 0),
-            draw_list.commands.items.len,
-        );
+    draw_list.commands.clearRetainingCapacity();
+    model.current_time_ms = 100 + state.loading_grace_period_ms;
+    try renderImageCanvas(
+        &draw_list,
+        model,
+        entry,
+        draw_dims,
+        view_dims,
+        0.0,
+        alloc,
+        &data,
+    );
+    try std.testing.expectEqual(
+        @as(usize, 0),
+        draw_list.commands.items.len,
+    );
 
-        draw_list.commands.clearRetainingCapacity();
-        model.current_time_ms = 100 + state.loading_grace_period_ms + 1;
-        try renderImageCanvas(
-            &draw_list,
-            model,
-            entry,
-            draw_dims,
-            view_dims,
-            0.0,
-            alloc,
-            &data,
-        );
-        try std.testing.expectEqual(
-            @as(usize, 1),
-            draw_list.commands.items.len,
-        );
-        switch (draw_list.commands.items[0].payload) {
-            .text => {},
-            .rectangle,
-            .border,
-            .close_icon,
-            .text_runs,
-            .image,
-            .atlas_preview,
-            .scissor_start,
-            .scissor_end,
-            => return error.TestExpectedLoadingText,
-        }
+    draw_list.commands.clearRetainingCapacity();
+    model.current_time_ms = 100 + state.loading_grace_period_ms + 1;
+    try renderImageCanvas(
+        &draw_list,
+        model,
+        entry,
+        draw_dims,
+        view_dims,
+        0.0,
+        alloc,
+        &data,
+    );
+    try std.testing.expectEqual(
+        @as(usize, 1),
+        draw_list.commands.items.len,
+    );
+    switch (draw_list.commands.items[0].payload) {
+        .text => {},
+        .rectangle,
+        .border,
+        .close_icon,
+        .text_runs,
+        .image,
+        .atlas_preview,
+        .scissor_start,
+        .scissor_end,
+        => return error.TestExpectedLoadingText,
     }
 }
 
@@ -1289,40 +1253,38 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
     defer arena.deinit();
 
     var data: MeasureTextUserData = .{};
-    const prev_entry: CacheEntry = .{
-        .resident = .{
-            .asset = .{
-                .loaded_gpu = .{
-                    .gpu_texture = prev_tex,
-                    .upload_id = .none,
-                    .w = 400.0,
-                    .h = 300.0,
-                    .size_bytes = 1000,
-                },
+    const prev_entry: UiImageSnapshot = .{
+        .auth_dims = .{ .w = 400.0, .h = 300.0 },
+        .asset = .{
+            .gpu = .{
+                .texture = .{ .tex = prev_tex, .upload_id = .none },
+                .w = 400.0,
+                .h = 300.0,
+                .mime_type = "image/png",
+                .size_bytes = 1000,
+                .decode = .{},
+                .ingest = .{},
             },
         },
-        .metadata = .{ .full_dims = .{ .w = 400.0, .h = 300.0 } },
     };
-    const entry: CacheEntry = .{
-        .resident = .{
-            .asset = .{
-                .loaded_gpu = .{
-                    .gpu_texture = full_tex,
-                    .upload_id = .none,
-                    .w = 800.0,
-                    .h = 600.0,
-                    .size_bytes = 1000,
-                },
-            },
-            .thumbnail = .{
-                .loaded = .{
-                    .texture = thumb_tex,
-                    .upload_id = .none,
-                    .info = .{ .w = 160.0, .h = 120.0 },
-                },
+    const entry: UiImageSnapshot = .{
+        .auth_dims = .{ .w = 800.0, .h = 600.0 },
+        .asset = .{
+            .gpu = .{
+                .texture = .{ .tex = full_tex, .upload_id = .none },
+                .w = 800.0,
+                .h = 600.0,
+                .mime_type = "image/png",
+                .size_bytes = 1000,
+                .decode = .{},
+                .ingest = .{},
             },
         },
-        .metadata = .{ .full_dims = .{ .w = 800.0, .h = 600.0 } },
+        .thumbnail = .{
+            .texture = .{ .tex = thumb_tex, .upload_id = .none },
+            .uv = .{},
+            .info = .{ .w = 160.0, .h = 120.0 },
+        },
     };
 
     var pal_state = try PaletteState.init(std.testing.allocator);
