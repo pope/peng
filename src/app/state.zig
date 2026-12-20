@@ -1,4 +1,5 @@
 const cache = @import("cache");
+const decode = @import("decode");
 const display_mod = @import("display.zig");
 const geom = @import("geom");
 const gpu = @import("gpu");
@@ -1401,7 +1402,7 @@ pub const AppState = struct {
                     },
                 }
                 self.display = .{ .hidden = b };
-                sdl.reclaimProcessHeap();
+                decode.reclaimProcessHeap();
             },
             .hidden => {},
         }

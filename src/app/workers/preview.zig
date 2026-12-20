@@ -5,11 +5,11 @@
 //! (`t=t`) previews requested over IPC.
 
 const context = @import("context.zig");
+const decode = @import("decode");
 const preview = @import("preview");
 const geom = @import("geom");
 const ipc = @import("ipc");
 const manager = @import("manager.zig");
-const sdl = @import("sdl");
 const std = @import("std");
 
 const CancellationToken = context.CancellationToken;
@@ -90,7 +90,7 @@ fn previewWorker(args: *PreviewWorkerArgs) void {
             .acq_rel,
         );
         if (prev_decodes == 1) {
-            sdl.reclaimProcessHeap();
+            decode.reclaimProcessHeap();
         }
         _ = workers.active_threads.fetchSub(1, .acq_rel);
         workers.wakeMainThread();

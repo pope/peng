@@ -1,4 +1,5 @@
 const app = @import("app");
+const decode = @import("decode");
 const geom = @import("geom");
 const gpu = @import("gpu");
 const input_pkg = @import("input");
@@ -185,7 +186,7 @@ pub fn updateFrame(
                 if (app_state.gpu_state.device()) |dev| {
                     dev.reclaimMemory();
                 }
-                sdl.reclaimProcessHeap();
+                decode.reclaimProcessHeap();
             }
             return;
         },

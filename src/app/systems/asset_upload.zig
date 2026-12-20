@@ -2,6 +2,7 @@ const app_state = @import("../state.zig");
 const builtin = @import("builtin");
 const cache_pkg = @import("cache");
 const context = @import("context.zig");
+const decode = @import("decode");
 const events_mod = @import("../events.zig");
 const geom = @import("geom");
 const gpu = @import("gpu");
@@ -408,7 +409,7 @@ fn prepareCacheTextures(state: *AppState, now_ms: u64) bool {
         } else {
             target.asset.cpu.surface.destroy();
             if (state.workers.active_decode_threads.load(.acquire) == 0) {
-                sdl.reclaimProcessHeap();
+                decode.reclaimProcessHeap();
             }
             handleGpuUploadFailure(state, target.key);
         }
@@ -434,7 +435,7 @@ fn finalizeStagedGpuUpload(
             }
         }
         if (state.workers.active_decode_threads.load(.acquire) == 0) {
-            sdl.reclaimProcessHeap();
+            decode.reclaimProcessHeap();
         }
     }
     if (gpu.finishAsyncUpload(

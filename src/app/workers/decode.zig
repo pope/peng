@@ -1,5 +1,6 @@
 const builtin = @import("builtin");
 const context = @import("context.zig");
+const decode = @import("decode");
 const decode_payload = @import("decode_payload.zig");
 const decode_raw = @import("decode_raw.zig");
 const geom = @import("geom");
@@ -53,7 +54,7 @@ pub fn decodeWorker(args: *DecodeArgs) void {
         _ = workers.active_decode_threads.fetchSub(1, .release);
         _ = workers.active_threads.fetchSub(1, .release);
         if (cancel.isCanceled()) {
-            sdl.reclaimProcessHeap();
+            decode.reclaimProcessHeap();
         }
         workers.wakeMainThread();
     }

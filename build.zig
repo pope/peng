@@ -319,6 +319,15 @@ pub fn build(b: *std.Build) void {
             .{ .name = "triage", .module = triage_module },
         },
     );
+    const decode_module = createInternalModule(
+        b,
+        target,
+        optimize,
+        "src/decode/root.zig",
+        &.{
+            .{ .name = "sdl", .module = sdl_module },
+        },
+    );
     const cache_module = createInternalModule(
         b,
         target,
@@ -422,6 +431,7 @@ pub fn build(b: *std.Build) void {
         "src/app/root.zig",
         &.{
             .{ .name = "cache", .module = cache_module },
+            .{ .name = "decode", .module = decode_module },
             .{ .name = "geom", .module = geom_module },
             .{ .name = "gpu", .module = gpu_module },
             .{ .name = "input", .module = input_module },
@@ -448,6 +458,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
             .imports = &.{
                 .{ .name = "app", .module = app_module },
+                .{ .name = "decode", .module = decode_module },
                 .{ .name = "geom", .module = geom_module },
                 .{ .name = "gpu", .module = gpu_module },
                 .{ .name = "input", .module = input_module },
@@ -788,6 +799,11 @@ pub fn build(b: *std.Build) void {
             .module = codecs_module,
             .step_name = "test-codecs",
             .step_desc = "Run codecs tests",
+        },
+        .{
+            .module = decode_module,
+            .step_name = "test-decode",
+            .step_desc = "Run decode tests",
         },
         .{
             .module = termgfx_module,

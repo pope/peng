@@ -18,11 +18,11 @@ Platform linkage rules in `build.zig`:
 - Windows uses lazy development packages (`sdl3_devel`, `sdl3_ttf_devel`, `sdl3_image_devel`), installs runtime DLLs to `zig-out/bin`, and disables `libturbojpeg`.
 - `src/sdl/c.zig` is the sole file importing `sdl_c`; it is not re-exported by `root.zig`.
 
-Threading contract: window, event, and GPU device lifecycle calls follow SDL3 main-thread rules. `Surface` decode, encode, resample, and `reclaimProcessHeap` run safely on background worker threads.
+Threading contract: window, event, and GPU device lifecycle calls follow SDL3 main-thread rules. `Surface` decode, encode, and resample calls run safely on background worker threads.
 
 ## Main public API
 
-`src/sdl/root.zig` exports six submodules (`events`, `font`, `gpu`, `keys`, `surface`, `window`), flat aliases for common handles and lifecycle functions, and `reclaimProcessHeap()`.
+`src/sdl/root.zig` exports six submodules (`events`, `font`, `gpu`, `keys`, `surface`, `window`) and flat aliases for common handles and lifecycle functions.
 
 | Area                 | Key symbols                                                                                                                                                                                                                                                                    | Ownership and lifetime                                                                                                                                                       |
 | :------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -38,7 +38,7 @@ Threading contract: window, event, and GPU device lifecycle calls follow SDL3 ma
 
 File layout under `src/sdl/`:
 
-- `root.zig`: public facade, flat re-exports, and `reclaimProcessHeap`.
+- `root.zig`: public facade and flat re-exports.
 - `c.zig`: private wrapper importing `sdl_c`.
 - `events.zig`: SDL init/quit, hints, mouse state, event queue calls, and POSIX `SIGINT`/`SIGTERM` wrapper.
 - `window.zig` and `wayland_shm.zig`: `Window`, `Cursor`, and `SoftwarePresenter` (`wl_shm` double-buffered `memfd` presenter on Wayland, `SDL_WindowSurface` elsewhere).

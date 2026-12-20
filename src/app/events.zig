@@ -1,5 +1,6 @@
 const app_state = @import("state.zig");
 const cache = @import("cache");
+const decode = @import("decode");
 const geom = @import("geom");
 const ipc = @import("ipc");
 const probe = @import("probe");
@@ -138,7 +139,7 @@ pub fn drainWorkerEvents(state: *AppState, now_ms: u64) bool {
         (state.display.isHidden() or
             state.workers.active_decode_threads.load(.acquire) == 0))
     {
-        sdl.reclaimProcessHeap();
+        decode.reclaimProcessHeap();
     }
     return true;
 }

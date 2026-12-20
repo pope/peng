@@ -1,5 +1,6 @@
 const cache = @import("cache");
 const context = @import("context.zig");
+const decode = @import("decode");
 const thumbencode = @import("thumbencode");
 const geom = @import("geom");
 const manager = @import("manager.zig");
@@ -11,7 +12,7 @@ const thumbcache = @import("thumbcache");
 const vfs = @import("vfs");
 
 const ArchiveMediaEntry = vfs.ArchiveMediaEntry;
-const convertAndScaleSurface = cache.convertAndScaleSurface;
+const convertAndScaleSurface = decode.convertAndScaleSurface;
 const decompressCbzMediaEntry = vfs.decompressCbzMediaEntry;
 const hasValidTargetTierThumbnail = thumbcache.hasValidTargetTierThumbnail;
 const header_probe_limit = context.header_probe_limit;
@@ -204,7 +205,7 @@ fn pushThumbDecoded(
     const dct_snapped = if (source == .freedesktop_cache)
         false
     else if (source_dims) |sd|
-        cache.detectThumbnailDctPadding(surface, sd.w, sd.h)
+        decode.detectThumbnailDctPadding(surface, sd.w, sd.h)
     else
         false;
 
@@ -489,7 +490,7 @@ pub fn decodeAndPublishSurface(
     // 16384px 8/8 once the user zooms in).
     const dec_opt = sdl.Surface.loadConstMemCappedWithDimsOpt(
         spec.bytes_to_decode,
-        cache.max_surface_dim,
+        decode.max_surface_dim,
     );
     const decode_time_ms = state_pkg.durationToMs(
         start_dec.untilNow(io, .awake),

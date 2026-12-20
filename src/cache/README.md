@@ -47,8 +47,6 @@ cancellation checks, and call the pure surface helpers
 | `ResidentAsset`, `CpuAsset`, `GpuTextureComponent`, `PromotingGpuComponent` | 5-variant primary asset state machine (`.none`, `.loaded_cpu`, `.loaded_gpu`, `.promoting_gpu`, `.failed`). `displayView()` collapses `.loaded_gpu` and `.promoting_gpu` into `.gpu`.                                   |
 | `ThumbnailState`, `PendingThumbSurface`                                     | 6-variant thumbnail state machine (`.none`, `.pending`, `.staged_cpu`, `.not_available`, `.unloaded`, `.loaded`) with explicit transition mutators that destroy superseded CPU surfaces.                                |
 | `InFlightState`, `QueuedDecode`, `ActiveDecode`, `ActiveUpload`             | Mutually exclusive job lifecycle (`.idle`, `.queued_decode`, `.decoding`, `.uploading`).                                                                                                                                |
-| `detectThumbnailDctPadding`                                                 | Inspects thumbnail edge rows or columns to detect 8 px DCT-snapped letterbox or pillarbox bars while avoiding false positives on dark scenes.                                                                           |
-| `convertAndScaleSurface`, `ConvertResult`, `max_surface_dim`                | Prepares decoded surfaces on workers: preserves RGB24/BGR24 for GPU compute unpack, converts exotic formats to RGBA32, and caps dimensions at 16384 px.                                                                 |
 
 ## Key internals
 

@@ -6,6 +6,7 @@
 const context = @import("context.zig");
 const events = @import("events.zig");
 const geom = @import("geom");
+const decode = @import("decode");
 const mpsc_queue = @import("mpsc_queue.zig");
 const probe = @import("probe");
 const sdl = @import("sdl");
@@ -222,7 +223,7 @@ pub const WorkerManager = struct {
         io: std.Io,
     ) void {
         defer {
-            sdl.reclaimProcessHeap();
+            decode.reclaimProcessHeap();
             _ = self.active_thumb_writers.fetchSub(1, .release);
             self.wakeMainThread();
         }
@@ -386,7 +387,7 @@ pub const WorkerManager = struct {
                 );
             }
             batch.deinit();
-            sdl.reclaimProcessHeap();
+            decode.reclaimProcessHeap();
             _ = self.active_thumb_writers.fetchSub(1, .release);
             self.wakeMainThread();
         }

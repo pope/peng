@@ -3,7 +3,6 @@
 //! Idiomatic Zig wrappers around SDL3 C APIs for window management,
 //! GPU command buffers, event polling, surfaces, and fonts.
 
-const builtin = @import("builtin");
 pub const events = @import("events.zig");
 pub const font = @import("font.zig");
 pub const gpu = @import("gpu.zig");
@@ -33,20 +32,6 @@ pub const SystemCursor = window.SystemCursor;
 pub const wasInit = events.wasInit;
 pub const Window = window.Window;
 pub const window_flags = window.window_flags;
-
-const has_glibc_malloc_trim = builtin.link_libc and
-    builtin.os.tag == .linux and
-    builtin.abi.isGnu();
-
-extern "c" fn malloc_trim(pad: usize) c_int;
-
-/// Returns unused freed pages from C `malloc` arenas (including worker thread
-/// arenas created by `SDL_image` / `SDL_Surface` decodes) to the OS kernel.
-pub fn reclaimProcessHeap() void {
-    if (comptime has_glibc_malloc_trim) {
-        _ = malloc_trim(0);
-    }
-}
 
 test {
     _ = events;
