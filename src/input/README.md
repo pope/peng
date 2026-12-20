@@ -55,10 +55,10 @@ Concrete invariants in the implementation:
 
 ## Testing
 
-`input` runs as part of `zig build test-unit` (there is no standalone `test-input` step in `build.zig`). Filter its tests by name:
+Run the module unit suite, optionally narrowed with `-Dtest-filter`:
 
 ```bash
-zig build test-unit -Dtest-filter=mapKey -Dtest-filter=updateDirectionalPan -Dtest-filter=updateZoomMotion -Dtest-filter=processSdlEvent -Dtest-filter=sampleHeld -Dtest-filter=selectEventWaitStrategy -Dtest-filter=computeClampedDeltaTime -Dtest-filter=direction_unit_lut
+zig build test-input
 ```
 
 The unit tests run headlessly without creating an SDL window and cover:

@@ -51,10 +51,10 @@ The module consists of `src/config/root.zig` and `src/config/cli.zig`:
 
 ## Testing
 
-`config` runs as part of `zig build test-unit` (there is no standalone `test-config` step in `build.zig`). Filter its tests by name:
+Run the module unit suite, optionally narrowed with `-Dtest-filter`:
 
 ```bash
-zig build test-unit -Dtest-filter=parseArgsIterator -Dtest-filter=parsePreviewArgsIterator -Dtest-filter=parsePrecacheArgsIterator -Dtest-filter=parseIpcArgsIterator -Dtest-filter=CliTarget -Dtest-filter=findOptionFor -Dtest-filter=help_text -Dtest-filter=parseDurationSeconds -Dtest-filter="all config CLI parsers"
+zig build test-config
 ```
 
 The unit tests use `SliceIterator` with `std.testing.allocator` (verifying zero leaks on normal runs, early `--help`, repeated flags, and parse errors) to cover:

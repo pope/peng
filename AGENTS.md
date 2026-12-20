@@ -13,10 +13,10 @@ ______________________________________________________________________
   `geom`, `probe`, `vfs`, `triage`, `palette`, `sdl`, `deflate`, `gpu`, `state`,
   `cache`, `core`, `app`, `ui`, `tui`, `intents`, `config`, `input`, `ipc`,
   `thumbcache`, `termgfx`). Supports `-Dtest-filter=<substr>` (repeatable).
-- `zig build test-<mod>` — Isolated module tests (`flagparse`, `geom`, `probe`,
-  `vfs`, `triage`, `palette`, `thumbcache`, `sdl`, `deflate`, `termgfx`, `tui`,
-  `cache`, `core`, `state`, `gpu`, `ui`, `ipc`). Supports
-  `-Dtest-filter=<substr>`.
+- `zig build test-<mod>` — Isolated module tests (all 21 modules: `flagparse`,
+  `geom`, `probe`, `vfs`, `triage`, `palette`, `thumbcache`, `sdl`, `deflate`,
+  `termgfx`, `tui`, `cache`, `core`, `state`, `gpu`, `ui`, `ipc`, `app`,
+  `intents`, `config`, `input`). Supports `-Dtest-filter=<substr>`.
 - `zig build fuzz --fuzz[=10K]` — Run all registered `std.testing.fuzz`
   (`std.testing.Smith`) targets with LLVM coverage enabled automatically
   (supports `-Dtest-filter=<substr>` to subset targets; use a bounded limit

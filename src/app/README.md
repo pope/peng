@@ -169,12 +169,11 @@ Image decode jobs accept two scheduling controls:
 
 ## Testing
 
-`app` has no standalone `test-app` build step. Run its tests through the unit
-suite, optionally narrowed with `-Dtest-filter`:
+Run the module unit suite, optionally narrowed with `-Dtest-filter`:
 
 ```bash
-zig build test-unit
-zig build test-unit -Dtest-filter=drainWorkerEvents
+zig build test-app
+zig build test-app -Dtest-filter=drainWorkerEvents
 ```
 
 `app` includes Tier 2 integration unit tests across `events.zig`, `state.zig`,

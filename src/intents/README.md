@@ -58,10 +58,10 @@ Key compile-time and numerical invariants:
 
 ## Testing
 
-`intents` runs as part of `zig build test-unit` (there is no standalone `test-intents` step in `build.zig`). Filter its tests by name:
+Run the module unit suite, optionally narrowed with `-Dtest-filter`:
 
 ```bash
-zig build test-unit -Dtest-filter=ParamSpec -Dtest-filter=actions -Dtest-filter=PaletteMode -Dtest-filter=formatEditParamValue -Dtest-filter=ZoomPreset -Dtest-filter=KeyModifiers
+zig build test-intents
 ```
 
 The unit tests verify:

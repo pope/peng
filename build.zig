@@ -697,6 +697,8 @@ pub fn build(b: *std.Build) void {
         },
         .{
             .module = app_module,
+            .step_name = "test-app",
+            .step_desc = "Run app tests",
             .needs_cwd = true,
             .needs_shaders = true,
         },
@@ -711,9 +713,21 @@ pub fn build(b: *std.Build) void {
             .step_name = "test-flagparse",
             .step_desc = "Run flagparse tests",
         },
-        .{ .module = intents_module },
-        .{ .module = config_module },
-        .{ .module = input_module },
+        .{
+            .module = intents_module,
+            .step_name = "test-intents",
+            .step_desc = "Run intents tests",
+        },
+        .{
+            .module = config_module,
+            .step_name = "test-config",
+            .step_desc = "Run config tests",
+        },
+        .{
+            .module = input_module,
+            .step_name = "test-input",
+            .step_desc = "Run input tests",
+        },
         .{
             .module = ipc_module,
             .step_name = "test-ipc",
