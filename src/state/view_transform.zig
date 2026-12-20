@@ -1,14 +1,14 @@
 const geom = @import("geom");
 const intents = @import("intents");
 const std = @import("std");
-const viewport = @import("viewport.zig");
+const zoom = @import("zoom.zig");
 
 const DpiScale = geom.DpiScale;
 const LogicalDims = geom.LogicalDims;
 const PhysicalDims = geom.PhysicalDims;
 const UvRect = geom.UvRect;
-const ZoomDirection = viewport.ZoomDirection;
-const ZoomFactor = viewport.ZoomFactor;
+const ZoomDirection = zoom.ZoomDirection;
+const ZoomFactor = zoom.ZoomFactor;
 const ZoomPreset = intents.ZoomPreset;
 
 /// Returns `true` if the normalized rotation angle is approximately 90 or

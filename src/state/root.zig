@@ -16,6 +16,7 @@ pub const ui_state = @import("ui_state.zig");
 pub const viewer_state = @import("viewer_state.zig");
 pub const view_transform = @import("view_transform.zig");
 pub const viewport = @import("viewport.zig");
+const zoom = @import("zoom.zig");
 
 pub const activeDurationMs = telemetry.activeDurationMs;
 pub const ActiveImageTransition = types.ActiveImageTransition;
@@ -107,8 +108,8 @@ pub const ViewerStats = telemetry.ViewerStats;
 pub const ViewportParams = viewport.ViewportParams;
 pub const VisibleState = types.VisibleState;
 pub const ZoomController = viewport.ZoomController;
-pub const ZoomDirection = viewport.ZoomDirection;
-pub const ZoomFactor = viewport.ZoomFactor;
+pub const ZoomDirection = zoom.ZoomDirection;
+pub const ZoomFactor = zoom.ZoomFactor;
 pub const ZoomFlags = viewport.ZoomFlags;
 pub const ZoomMode = viewport.ZoomMode;
 pub const ZoomPhase = viewport.ZoomPhase;
@@ -126,4 +127,5 @@ test {
     _ = viewer_state;
     _ = view_transform;
     _ = viewport;
+    _ = zoom;
 }

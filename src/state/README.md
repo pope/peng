@@ -54,7 +54,7 @@ File layout in `src/state/`:
 - `root.zig`: module entry point and top-level re-exports.
 - `viewer_state.zig` and `ui_state.zig`: composite session containers and `resetToDefaults` / `settleSuspendedMotion` resets.
 - `navigation.zig`: playlist storage, `MediaId` indexing, triage wrapper, and directory arena management.
-- `viewport.zig` and `view_transform.zig`: viewport transforms, pan clamping, `PanMetrics`, and UV crop math.
+- `viewport.zig`, `view_transform.zig`, and `zoom.zig`: viewport transforms, pan clamping, `PanMetrics`, UV crop math, and leaf zoom types (`ZoomFactor`, `ZoomDirection`).
 - `animation_state.zig` and `easing.zig`: static SoA channel arrays and curve evaluators.
 - `interaction.zig`, `snackbar.zig`, `telemetry.zig`, and `types.zig`: hit-testing, notifications, metrics, and shared value types.
 

@@ -3,6 +3,7 @@
 //! Provides the boundary for UI interaction state, layout hit-testing, and
 //! scroll synchronization across viewer overlays.
 
+const builtin = @import("builtin");
 const geom = @import("geom");
 const intents = @import("intents");
 const palette_pkg = @import("palette");
@@ -126,6 +127,9 @@ pub const InteractionState = struct {
         self: *InteractionState,
         pt: LogicalPoint,
     ) void {
+        if (!builtin.is_test) {
+            @compileError("setPointerStateForTest is only for unit tests");
+        }
         self.pointer = pt;
     }
 

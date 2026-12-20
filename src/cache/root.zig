@@ -700,7 +700,7 @@ pub const ImageCache = struct {
     }
 
     /// Cancels all active in-flight worker jobs and resets the mask.
-    pub fn cancelAllJobs(self: *ImageCache) void {
+    fn cancelAllJobs(self: *ImageCache) void {
         var mask = self.job_alloc_mask;
         while (mask != 0) {
             const job_id: u4 = @intCast(@ctz(mask));
