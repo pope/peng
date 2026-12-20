@@ -473,7 +473,7 @@ fn computeBaseSceneHash(
         } else {
             hasher.update(&.{0});
         }
-        const tex_addr: usize = @intFromPtr(batch.texture.ptr);
+        const tex_addr: usize = batch.texture.id();
         hasher.update(std.mem.asBytes(&tex_addr));
         const upload_id_raw: u64 = @backingInt(batch.texture_upload_id);
         hasher.update(std.mem.asBytes(&upload_id_raw));
@@ -551,7 +551,7 @@ fn drawBatches(
         const batch_kind: VertexBatchKind = switch (batch.material) {
             .sdf_ui, .blurred_surface, .overlay_shadow => {
                 if (last_pipeline == null or
-                    last_pipeline.?.ptr != gpu.sdf_pipeline.ptr)
+                    !last_pipeline.?.eql(gpu.sdf_pipeline))
                 {
                     render_pass.bindPipeline(gpu.sdf_pipeline);
                     last_pipeline = gpu.sdf_pipeline;
@@ -622,7 +622,7 @@ fn drawBatches(
                 gpu.blit_pipeline,
         };
 
-        if (last_pipeline == null or last_pipeline.?.ptr != pipeline.ptr) {
+        if (last_pipeline == null or !last_pipeline.?.eql(pipeline)) {
             render_pass.bindPipeline(pipeline);
             last_pipeline = pipeline;
         }

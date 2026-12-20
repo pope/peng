@@ -1800,16 +1800,13 @@ test "BlurResources tagged union lifecycle and failure latching" {
     );
     const initial_blur_tex = blur.getBlurTexture() orelse
         return error.TestExpectedBlurTexture;
-    try std.testing.expectEqual(
-        initial_init.textures.blur.ptr,
-        initial_blur_tex.ptr,
-    );
+    try std.testing.expect(initial_init.textures.blur.eql(initial_blur_tex));
 
     // Calling ensure with matching dimensions and format is a no-op.
     blur.ensure(dev, .{ .w = 800, .h = 600 }, .rgba8_unorm);
     const same_blur_tex = blur.getBlurTexture() orelse
         return error.TestExpectedBlurTexture;
-    try std.testing.expectEqual(initial_blur_tex.ptr, same_blur_tex.ptr);
+    try std.testing.expect(initial_blur_tex.eql(same_blur_tex));
 
     // Resizing reallocates textures while retaining compiled pipelines.
     blur.ensure(dev, .{ .w = 1024, .h = 768 }, .rgba8_unorm);
@@ -1819,13 +1816,11 @@ test "BlurResources tagged union lifecycle and failure latching" {
             return error.TestExpectedInitialized;
         },
     };
-    try std.testing.expectEqual(
-        initial_init.pipelines.down.ptr,
-        resized_init.pipelines.down.ptr,
+    try std.testing.expect(
+        initial_init.pipelines.down.eql(resized_init.pipelines.down),
     );
-    try std.testing.expectEqual(
-        initial_init.pipelines.up.ptr,
-        resized_init.pipelines.up.ptr,
+    try std.testing.expect(
+        initial_init.pipelines.up.eql(resized_init.pipelines.up),
     );
     try std.testing.expect(
         resized_init.textures.matches(.{ .w = 1024, .h = 768 }, .rgba8_unorm),
@@ -1848,14 +1843,8 @@ test "BlurResources tagged union lifecycle and failure latching" {
             return error.TestExpectedPipelinesReady;
         },
     };
-    try std.testing.expectEqual(
-        initial_init.pipelines.down.ptr,
-        warm_pipes.down.ptr,
-    );
-    try std.testing.expectEqual(
-        initial_init.pipelines.up.ptr,
-        warm_pipes.up.ptr,
-    );
+    try std.testing.expect(initial_init.pipelines.down.eql(warm_pipes.down));
+    try std.testing.expect(initial_init.pipelines.up.eql(warm_pipes.up));
     try std.testing.expect(blur.getBlurTexture() == null);
     try std.testing.expect(!blur.releaseTextures(dev));
 
@@ -1867,8 +1856,8 @@ test "BlurResources tagged union lifecycle and failure latching" {
             return error.TestExpectedInitialized;
         },
     };
-    try std.testing.expectEqual(warm_pipes.down.ptr, reinit.pipelines.down.ptr);
-    try std.testing.expectEqual(warm_pipes.up.ptr, reinit.pipelines.up.ptr);
+    try std.testing.expect(warm_pipes.down.eql(reinit.pipelines.down));
+    try std.testing.expect(warm_pipes.up.eql(reinit.pipelines.up));
     try std.testing.expect(
         reinit.textures.matches(.{ .w = 640, .h = 480 }, .rgba8_unorm),
     );

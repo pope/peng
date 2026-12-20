@@ -458,13 +458,13 @@ test "scaleAndOrientSurface - identity, rgba32 conversion, and invalid dims" {
     var id_res = try scaleAndOrientSurface(src, 16, 12, .normal, false);
     defer id_res.deinit();
     try std.testing.expect(!id_res.owned);
-    try std.testing.expectEqual(src.ptr, id_res.surface.ptr);
+    try std.testing.expect(src.eql(id_res.surface));
 
     // 2. Format conversion on rgb24 with ensure_rgba32 = true -> owned rgba32
     var conv_res = try scaleAndOrientSurface(src, 16, 12, .normal, true);
     defer conv_res.deinit();
     try std.testing.expect(conv_res.owned);
-    try std.testing.expect(conv_res.surface.ptr != src.ptr);
+    try std.testing.expect(!conv_res.surface.eql(src));
     try std.testing.expectEqual(
         sdl.PixelFormat.rgba32,
         conv_res.surface.format(),

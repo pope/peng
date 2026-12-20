@@ -33,6 +33,16 @@ pub const Font = struct {
     ptr: *c.TTF_Font,
     fallback_ptr: ?*c.TTF_Font = null,
 
+    /// Returns an opaque numeric identity for this font handle.
+    pub fn id(self: Font) usize {
+        return @intFromPtr(self.ptr);
+    }
+
+    /// Compares two font handles for identity equality.
+    pub fn eql(self: Font, other: Font) bool {
+        return self.ptr == other.ptr;
+    }
+
     /// Horizontal and vertical bounding box and advance metrics for a glyph.
     pub const GlyphMetrics = struct {
         minx: i32,

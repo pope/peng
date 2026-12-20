@@ -26,8 +26,8 @@ pub const Cursor = extern struct {
     ptr: *c.SDL_Cursor,
 
     /// Creates a standard OS system cursor handle.
-    pub fn createSystem(id: SystemCursor) ?Cursor {
-        const raw = c.SDL_CreateSystemCursor(@intCast(@backingInt(id)));
+    pub fn createSystem(cursor: SystemCursor) ?Cursor {
+        const raw = c.SDL_CreateSystemCursor(@intCast(@backingInt(cursor)));
         return if (raw) |r| .{ .ptr = r } else null;
     }
 
@@ -45,6 +45,16 @@ pub const Cursor = extern struct {
     /// Destroys a cursor created with `createSystem`.
     pub fn destroy(self: Cursor) void {
         c.SDL_DestroyCursor(self.ptr);
+    }
+
+    /// Returns an opaque numeric identity for this cursor handle.
+    pub fn id(self: Cursor) usize {
+        return @intFromPtr(self.ptr);
+    }
+
+    /// Compares two cursor handles for identity equality.
+    pub fn eql(self: Cursor, other: Cursor) bool {
+        return self.ptr == other.ptr;
     }
 };
 
@@ -76,6 +86,16 @@ pub const Window = extern struct {
         var h: c_int = 0;
         _ = c.SDL_GetWindowSize(self.ptr, &w, &h);
         return .{ .w = w, .h = h };
+    }
+
+    /// Returns an opaque numeric identity for this window handle.
+    pub fn id(self: Window) usize {
+        return @intFromPtr(self.ptr);
+    }
+
+    /// Compares two window handles for identity equality.
+    pub fn eql(self: Window, other: Window) bool {
+        return self.ptr == other.ptr;
     }
 
     /// Returns the physical framebuffer size of the window in pixels.

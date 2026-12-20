@@ -106,7 +106,7 @@ pub const TextureRef = struct {
     /// Returns the opaque numeric handle address of the underlying GPU texture
     /// for pure-Zig hashing without exposing SDL pointer types to `ui`.
     pub inline fn rawHandle(self: TextureRef) usize {
-        return @intFromPtr(self.tex.ptr);
+        return self.tex.id();
     }
 };
 

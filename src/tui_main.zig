@@ -625,7 +625,7 @@ fn resolveActiveImageQuad(
             .tex_id = .{
                 .upload_id = g.upload_id,
                 .cache_key = cache_key,
-                .tex_ptr = @intFromPtr(g.gpu_texture.ptr),
+                .tex_ptr = g.gpu_texture.id(),
                 .layer = .primary,
             },
             .render_crop = render_crop,
@@ -654,7 +654,7 @@ fn resolveActiveImageQuad(
                 .tex_id = .{
                     .upload_id = thumb.upload_id,
                     .cache_key = cache_key,
-                    .tex_ptr = @intFromPtr(thumb.texture.ptr),
+                    .tex_ptr = thumb.texture.id(),
                     .layer = .thumbnail,
                 },
                 .render_crop = render_crop,

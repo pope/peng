@@ -271,8 +271,9 @@ pub fn quit() void {
 }
 
 /// Retrieves the most recent error message reported by an SDL function.
-pub fn getError() [*:0]const u8 {
-    return c.SDL_GetError();
+pub fn getError() [:0]const u8 {
+    const raw = c.SDL_GetError();
+    return if (raw) |r| std.mem.span(r) else "";
 }
 
 /// Pushes an empty `SDL_EVENT_USER` into the event queue to wake a blocking event loop.

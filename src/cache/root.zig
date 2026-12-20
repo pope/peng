@@ -2324,12 +2324,12 @@ test "ResidentAsset accessors for loaded_gpu and promoting_gpu" {
     };
     const gpu_asset: ResidentAsset = .{ .loaded_gpu = gpu_comp };
     switch (gpu_asset.displayView()) {
-        .gpu => |g| try std.testing.expectEqual(tex.ptr, g.gpu_texture.ptr),
+        .gpu => |g| try std.testing.expect(tex.eql(g.gpu_texture)),
         .none, .cpu, .failed => return error.TestUnexpectedResult,
     }
     const active_from_gpu = gpu_asset.activeGpu() orelse
         return error.TestUnexpectedResult;
-    try std.testing.expectEqual(tex.ptr, active_from_gpu.gpu_texture.ptr);
+    try std.testing.expect(tex.eql(active_from_gpu.gpu_texture));
     try std.testing.expectEqual(@as(?u64, 5678), gpu_asset.diskSizeBytes());
     try std.testing.expectEqual(
         @as(?DecodeTelemetry, gpu_decode),
@@ -2356,7 +2356,7 @@ test "ResidentAsset accessors for loaded_gpu and promoting_gpu" {
     }
     const active_from_promo = promo_asset.activeGpu() orelse
         return error.TestUnexpectedResult;
-    try std.testing.expectEqual(tex.ptr, active_from_promo.gpu_texture.ptr);
+    try std.testing.expect(tex.eql(active_from_promo.gpu_texture));
     try std.testing.expectEqual(@as(?u64, 5678), promo_asset.diskSizeBytes());
     try std.testing.expectEqual(
         @as(?DecodeTelemetry, gpu_decode),

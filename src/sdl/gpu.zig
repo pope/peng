@@ -173,6 +173,11 @@ pub const ColorComponent = struct {
 pub const Texture = struct {
     ptr: *c.SDL_GPUTexture,
 
+    /// Returns an opaque numeric identity for this texture handle.
+    pub fn id(self: Texture) usize {
+        return @intFromPtr(self.ptr);
+    }
+
     /// Compares two texture handles for pointer equality.
     pub fn eql(self: Texture, other: Texture) bool {
         return self.ptr == other.ptr;
@@ -182,31 +187,91 @@ pub const Texture = struct {
 /// Opaque handle representing a GPU data buffer.
 pub const Buffer = struct {
     ptr: *c.SDL_GPUBuffer,
+
+    /// Returns an opaque numeric identity for this buffer handle.
+    pub fn id(self: Buffer) usize {
+        return @intFromPtr(self.ptr);
+    }
+
+    /// Compares two buffer handles for pointer equality.
+    pub fn eql(self: Buffer, other: Buffer) bool {
+        return self.ptr == other.ptr;
+    }
 };
 
 /// Opaque handle representing a GPU texture sampler configuration.
 pub const Sampler = struct {
     ptr: *c.SDL_GPUSampler,
+
+    /// Returns an opaque numeric identity for this sampler handle.
+    pub fn id(self: Sampler) usize {
+        return @intFromPtr(self.ptr);
+    }
+
+    /// Compares two sampler handles for pointer equality.
+    pub fn eql(self: Sampler, other: Sampler) bool {
+        return self.ptr == other.ptr;
+    }
 };
 
 /// Opaque handle representing a compiled GPU vertex or fragment shader.
 pub const Shader = struct {
     ptr: *c.SDL_GPUShader,
+
+    /// Returns an opaque numeric identity for this shader handle.
+    pub fn id(self: Shader) usize {
+        return @intFromPtr(self.ptr);
+    }
+
+    /// Compares two shader handles for pointer equality.
+    pub fn eql(self: Shader, other: Shader) bool {
+        return self.ptr == other.ptr;
+    }
 };
 
 /// Opaque handle representing a compiled GPU graphics pipeline state object.
 pub const Pipeline = struct {
     ptr: *c.SDL_GPUGraphicsPipeline,
+
+    /// Returns an opaque numeric identity for this pipeline handle.
+    pub fn id(self: Pipeline) usize {
+        return @intFromPtr(self.ptr);
+    }
+
+    /// Compares two pipeline handles for pointer equality.
+    pub fn eql(self: Pipeline, other: Pipeline) bool {
+        return self.ptr == other.ptr;
+    }
 };
 
 /// Opaque handle representing a compiled GPU compute pipeline state object.
 pub const ComputePipeline = struct {
     ptr: *c.SDL_GPUComputePipeline,
+
+    /// Returns an opaque numeric identity for this compute pipeline handle.
+    pub fn id(self: ComputePipeline) usize {
+        return @intFromPtr(self.ptr);
+    }
+
+    /// Compares two compute pipeline handles for pointer equality.
+    pub fn eql(self: ComputePipeline, other: ComputePipeline) bool {
+        return self.ptr == other.ptr;
+    }
 };
 
 /// Opaque handle representing host-accessible staging memory for GPU transfers.
 pub const TransferBuffer = struct {
     ptr: *c.SDL_GPUTransferBuffer,
+
+    /// Returns an opaque numeric identity for this transfer buffer handle.
+    pub fn id(self: TransferBuffer) usize {
+        return @intFromPtr(self.ptr);
+    }
+
+    /// Compares two transfer buffer handles for pointer equality.
+    pub fn eql(self: TransferBuffer, other: TransferBuffer) bool {
+        return self.ptr == other.ptr;
+    }
 };
 
 fn RetainedResource(comptime Handle: type) type {

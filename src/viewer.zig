@@ -433,7 +433,7 @@ fn computeSoftwareFrameKey(
                 .none, .pending, .loaded, .not_available, .unloaded => null,
             },
         };
-        break :blk if (surf_opt) |s| @intFromPtr(s.ptr) else 0;
+        break :blk if (surf_opt) |s| s.id() else 0;
     } else 0;
     var auth_w: f32 = 0.0;
     var auth_h: f32 = 0.0;

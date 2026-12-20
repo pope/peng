@@ -471,13 +471,10 @@ pub fn pollFrameInput(
 
     var directional_held: state.DirectionFlags = .{};
     var zoom_held: state.ZoomFlags = .{};
-    var num_keys: c_int = 0;
-    if (sdl.keys.getKeyboardState(&num_keys)) |kb_state| {
-        if (num_keys > 0) {
-            const count = @as(usize, @intCast(num_keys));
-            directional_held = sampleHeldDirections(kb_state, count);
-            zoom_held = sampleHeldZoom(kb_state, count);
-        }
+    const kb_state = sdl.keys.getKeyboardState();
+    if (kb_state.len > 0) {
+        directional_held = sampleHeldDirections(kb_state.ptr, kb_state.len);
+        zoom_held = sampleHeldZoom(kb_state.ptr, kb_state.len);
     }
 
     var mouse_x_raw: f32 = 0;

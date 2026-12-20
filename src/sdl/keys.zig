@@ -116,7 +116,10 @@ pub const scancode = struct {
     pub const kp_minus: c_uint = c.SDL_SCANCODE_KP_MINUS;
 };
 
-/// Queries the snapshot array of physical keyboard key states from SDL.
-pub fn getKeyboardState(numkeys: ?*c_int) ?[*]const bool {
-    return c.SDL_GetKeyboardState(numkeys);
+/// Queries the snapshot slice of physical keyboard key states from SDL.
+pub fn getKeyboardState() []const bool {
+    var num_keys: c_int = 0;
+    const raw = c.SDL_GetKeyboardState(&num_keys) orelse return &.{};
+    if (num_keys <= 0) return &.{};
+    return raw[0..@intCast(num_keys)];
 }

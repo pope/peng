@@ -181,6 +181,16 @@ const OwnedPixelBuffer = union(enum) {
 pub const Surface = struct {
     ptr: *c.SDL_Surface,
 
+    /// Returns an opaque numeric identity for this surface handle.
+    pub fn id(self: Surface) usize {
+        return @intFromPtr(self.ptr);
+    }
+
+    /// Compares two surface handles for identity equality.
+    pub fn eql(self: Surface, other: Surface) bool {
+        return self.ptr == other.ptr;
+    }
+
     /// Creates a newly allocated CPU pixel surface with specified dimensions and pixel format.
     pub fn create(width: i32, height: i32, format_id: u32) ?Surface {
         const raw = c.SDL_CreateSurface(width, height, format_id);
