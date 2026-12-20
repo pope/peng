@@ -1,17 +1,17 @@
 # config
 
-Command-line option definitions, compile-time help generation, and typed argument parsers for the `peng`, `peng-msg`, `peng-preview`, and `peng-precache` command-line interfaces.
+Command-line option definitions, compile-time help generation, and typed argument parsers for the `peng`, `peng-tui`, `peng-msg`, `peng-preview`, and `peng-precache` command-line interfaces.
 
 ## Purpose and non-goals
 
 The `config` module validates startup flags and positional arguments into strongly typed tagged unions for CLI entrypoints. It owns:
 
 - The declarative `CliOption` registry for the `peng` and `peng-msg` CLI schemas, combining `process_flags` with startup flags projected from `intents.actions.action_cli_options`.
-- Compile-time generation of help text (`generateHelp`, `main_help_text`, `ipc_help_text`) and streaming stdout writers (`printHelp`, `printIpcHelp`, `printPreviewHelp`, `printPrecacheHelp`).
-- Typed argument parsers and owned-memory wrappers for each supported CLI schema (`ParsedArgs`, `ParsedIpcArgs`, `PreviewArgs`, `PrecacheArgs`).
+- Compile-time generation of help text (`generateHelp`, `main_help_text`, `ipc_help_text`) and streaming stdout writers (`printHelp`, `printTuiHelp`, `printIpcHelp`, `printPreviewHelp`, `printPrecacheHelp`).
+- Typed argument parsers and owned-memory wrappers for each supported CLI schema (`ParsedArgs`, `TuiCliArgs`, `ParsedIpcArgs`, `PreviewArgs`, `PrecacheArgs`).
 - Shared value parsers for idle timeout durations (`parseDurationSeconds`), socket path heuristics (`looksLikeSocketPath`), and `WxH` dimensions (`parsePreviewSize`).
 
-It intentionally excludes terminal-UI CLI parsing, environment variable lookup, socket I/O, and runtime state mutation.
+It intentionally excludes environment variable lookup, socket I/O, and runtime state mutation.
 
 ## Dependencies and boundaries
 
@@ -30,6 +30,7 @@ Parsers are pure functions of an argument iterator and an allocator. Only the `p
 | :-------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `parseCommandLineArgs`, `ParsedArgs`, `IpcMode`, `ServerSocket`, `IdleTimeout`                                  | Parses `peng` flags and optional path. Returns `.help` or `.run`; caller must call `parsed.deinit(gpa)` to free duplicated `arg_path` and custom socket paths.                       |
 | `parseIpcCommandLineArgs`, `ParsedIpcArgs`, `SpawnMode`                                                         | Parses `peng-msg` outer flags, optional socket path, and command tokens. Returns `.help` or `.send`; `parsed.deinit(gpa)` frees `socket_path`, joined `command`, and `command_args`. |
+| `parseTuiArgs`, `TuiCliArgs`, `printTuiHelp`                                                                    | Parses `peng-tui` flags and optional path. Returns `.help` or `.run`; caller calls `parsed.deinit(allocator)` to free duplicated `path` and `log_file`.                              |
 | `parsePreviewArgs`, `PreviewArgs`, `PreviewDestination`                                                         | Parses `peng-preview` flags, optional positional `W H`, and required image path. Caller calls `parsed.deinit(gpa)` to free `path` and `.output_file`.                                |
 | `parsePrecacheArgs`, `PrecacheArgs`, `PrecacheWritePolicy`                                                      | Parses `peng-precache` flags and optional directory path. Caller calls `parsed.deinit(gpa)` to free `path`.                                                                          |
 | `printHelp`, `printIpcHelp`, `printPreviewHelp`, `printPrecacheHelp`                                            | Streams formatted usage text to `stdout` using `.writerStreaming`.                                                                                                                   |

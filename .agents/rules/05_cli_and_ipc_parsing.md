@@ -65,8 +65,8 @@ description: >-
 ## 4. Parse-Error Logging & Exit Hygiene
 
 - Free prior heap allocations explicitly on early `.help` returns in CLI
-  parsers (`src/config/cli.zig`, `src/tui/cli.zig`), because `errdefer` does
-  not run on normal returns.
+  parsers (`src/config/cli.zig`), because `errdefer` does not run on normal
+  returns.
 - Gate `std.log.err` inside pure parser functions on `if (!builtin.is_test)`
   and log per-flag diagnostics once at the parse site.
 - In binary entry points (`src/*main.zig`), propagate `error.OutOfMemory` or

@@ -392,7 +392,6 @@ pub fn build(b: *std.Build) void {
         optimize,
         "src/tui/root.zig",
         &.{
-            .{ .name = "flagparse", .module = flagparse_module },
             .{ .name = "geom", .module = geom_module },
             .{ .name = "intents", .module = intents_module },
             .{ .name = "keymap", .module = keymap_module },
@@ -562,9 +561,11 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "app", .module = app_module },
                 .{ .name = "cache", .module = cache_module },
+                .{ .name = "config", .module = config_module },
                 .{ .name = "deflate", .module = deflate_module },
                 .{ .name = "geom", .module = geom_module },
                 .{ .name = "gpu", .module = gpu_module },
+                .{ .name = "intents", .module = intents_module },
                 .{ .name = "sdl", .module = sdl_module },
                 .{ .name = "state", .module = state_module },
                 .{ .name = "termgfx", .module = termgfx_module },

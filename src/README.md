@@ -52,18 +52,18 @@ Layer 0: Leaf primitives and private C wrappers
 
 ### Layer 1: Pure domain packages
 
-| Module                             | Direct dependencies                                     | Role                                                                                    | Test command                |
-| :--------------------------------- | :------------------------------------------------------ | :-------------------------------------------------------------------------------------- | :-------------------------- |
-| [probe](probe/README.md)           | `geom`                                                  | MIME detection, header dimensions, EXIF, RAW preview probing                            | `zig build test-probe`      |
-| [triage](triage/README.md)         | `vfs`                                                   | Pick/reject flags, 256-bit SIMD view filtering, JSON/TSV export                         | `zig build test-triage`     |
-| [intents](intents/README.md)       | `geom`, `triage`                                        | `AppIntent` schema, edit specs, key types, unified action registry                      | `zig build test-intents`    |
-| [thumbcache](thumbcache/README.md) | `geom`, `probe`, `vfs`                                  | Freedesktop MD5/PNG `tEXt` thumbnail cache and precache scheduler                       | `zig build test-thumbcache` |
-| [termgfx](termgfx/README.md)       | `geom`                                                  | Kitty, iTerm2, Sixel, and Halfblocks encoders, detection, shm transport                 | `zig build test-termgfx`    |
-| [palette](palette/README.md)       | `fuzzig`, `intents`, `vfs`                              | Unmanaged command palette, fuzzy scoring, directory browser state                       | `zig build test-palette`    |
-| [ipc](ipc/README.md)               | `flagparse`, `geom`, `intents`, `triage`                | UNIX socket lifecycle, text command parser, JSON response codec                         | `zig build test-ipc`        |
-| [config](config/README.md)         | `flagparse`, `geom`, `intents`, `termgfx`, `thumbcache` | CLI parsers and help generators for `peng`, `peng-msg`, `peng-preview`, `peng-precache` | `zig build test-config`     |
-| [state](state/README.md)           | `geom`, `intents`, `palette`, `triage`, `vfs`           | Clock-free `ViewerState`, `UiState`, animations, viewport, metrics                      | `zig build test-state`      |
-| [keymap](keymap/README.md)         | `intents`, `state`                                      | Pure shortcut lookup, shared scroll cadence, smooth pan and zoom motion                 | `zig build test-keymap`     |
+| Module                             | Direct dependencies                                     | Role                                                                                                                    | Test command                |
+| :--------------------------------- | :------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------- | :-------------------------- |
+| [probe](probe/README.md)           | `geom`                                                  | MIME detection, header dimensions, EXIF, RAW preview probing                                                            | `zig build test-probe`      |
+| [triage](triage/README.md)         | `vfs`                                                   | Pick/reject flags, 256-bit SIMD view filtering, JSON/TSV export                                                         | `zig build test-triage`     |
+| [intents](intents/README.md)       | `geom`, `triage`                                        | `AppIntent` schema, edit specs, key types, unified action registry                                                      | `zig build test-intents`    |
+| [thumbcache](thumbcache/README.md) | `geom`, `probe`, `vfs`                                  | Freedesktop MD5/PNG `tEXt` thumbnail cache and precache scheduler                                                       | `zig build test-thumbcache` |
+| [termgfx](termgfx/README.md)       | `geom`                                                  | Kitty, iTerm2, Sixel, and Halfblocks encoders, detection, shm transport                                                 | `zig build test-termgfx`    |
+| [palette](palette/README.md)       | `fuzzig`, `intents`, `vfs`                              | Unmanaged command palette, fuzzy scoring, directory browser state                                                       | `zig build test-palette`    |
+| [ipc](ipc/README.md)               | `flagparse`, `geom`, `intents`, `triage`                | UNIX socket lifecycle, text command parser, JSON response codec                                                         | `zig build test-ipc`        |
+| [config](config/README.md)         | `flagparse`, `geom`, `intents`, `termgfx`, `thumbcache` | CLI parsers and help generators for all five binaries (`peng`, `peng-tui`, `peng-msg`, `peng-preview`, `peng-precache`) | `zig build test-config`     |
+| [state](state/README.md)           | `geom`, `intents`, `palette`, `triage`, `vfs`           | Clock-free `ViewerState`, `UiState`, animations, viewport, metrics                                                      | `zig build test-state`      |
+| [keymap](keymap/README.md)         | `intents`, `state`                                      | Pure shortcut lookup, shared scroll cadence, smooth pan and zoom motion                                                 | `zig build test-keymap`     |
 
 ### Layer 2: Engine and hardware adapters
 
@@ -77,26 +77,26 @@ Layer 0: Leaf primitives and private C wrappers
 
 ### Layer 3: Presentation and orchestration
 
-| Module               | Direct dependencies                                                                                                                           | Role                                                                               | Test command         |
-| :------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------- | :------------------- |
-| [ui](ui/README.md)   | `geom`, `intents`, `palette`, `probe`, `state`, `triage`, `vfs`                                                                               | Pure-Zig `RectCut` layouts, `UiViewModel`, `TextMeasurer`, draw-list hashing       | `zig build test-ui`  |
-| [tui](tui/README.md) | `flagparse`, `geom`, `intents`, `keymap`, `palette`, `state`, `termgfx`, `thumbcache`, `triage`, `vaxis`, `vfs`                               | `libvaxis` input adapter, cell layout, infobar, overlays, async frame encoder, CLI | `zig build test-tui` |
-| [app](app/README.md) | `cache`, `geom`, `gpu`, `input`, `intents`, `ipc`, `keymap`, `preview`, `probe`, `sdl`, `state`, `thumbcache`, `thumbencode`, `triage`, `vfs` | `AppState`, 3-phase frame update systems, `std.Io.Group` decode and scan workers   | `zig build test-app` |
+| Module               | Direct dependencies                                                                                                                           | Role                                                                             | Test command         |
+| :------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------- | :------------------- |
+| [ui](ui/README.md)   | `geom`, `intents`, `palette`, `probe`, `state`, `triage`, `vfs`                                                                               | Pure-Zig `RectCut` layouts, `UiViewModel`, `TextMeasurer`, draw-list hashing     | `zig build test-ui`  |
+| [tui](tui/README.md) | `geom`, `intents`, `keymap`, `palette`, `state`, `termgfx`, `thumbcache`, `triage`, `vaxis`, `vfs`                                            | `libvaxis` input adapter, cell layout, infobar, overlays, async frame encoder    | `zig build test-tui` |
+| [app](app/README.md) | `cache`, `geom`, `gpu`, `input`, `intents`, `ipc`, `keymap`, `preview`, `probe`, `sdl`, `state`, `thumbcache`, `thumbencode`, `triage`, `vfs` | `AppState`, 3-phase frame update systems, `std.Io.Group` decode and scan workers | `zig build test-app` |
 
 ## Composition roots
 
 Top-level files in `src/` wire modules into installable binaries and the optional hot-reload viewer library.
 Only `main` (or `viewerUpdate` in `viewer.zig`) is exported from these roots.
 
-| File                       | Artifact           | Direct imports                                                                         | Role                                                                                                          |
-| :------------------------- | :----------------- | :------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------ |
-| `src/viewer.zig`           | `libviewer`        | `app`, `geom`, `gpu`, `input`, `sdl`, `state`, `ui`                                    | GUI frame loop (`updateFrame`, C-ABI `viewerUpdate`); only file joining `app` and `ui` via `buildUiViewModel` |
-| `src/main.zig`             | `peng`             | `app`, `config`, `gpu`, `ipc`, `sdl`, `state`, `thumbcache`, `thumbencode`, (`viewer`) | GUI host entrypoint, single-instance IPC socket, async software-to-GPU startup, hot-reload loader             |
-| `src/tui_main.zig`         | `peng-tui`         | `app`, `cache`, `deflate`, `geom`, `gpu`, `sdl`, `state`, `termgfx`, `tui`, `vaxis`    | Terminal viewer entrypoint wiring `libvaxis`, headless SDL3 GPU offscreen readback, and `AppState`            |
-| `src/msg_main.zig`         | `peng-msg`         | `config`, `flagparse`, `geom`, `ipc`, `termgfx`                                        | Zero-SDL IPC client CLI, `--spawn` server launch, preview flag rewriting, terminal preview output             |
-| `src/preview_main.zig`     | `peng-preview`     | `config`, `deflate`, `preview`, `termgfx`, `thumbcache`                                | One-shot standalone terminal image preview CLI with no GPU device or IPC server                               |
-| `src/precache_main.zig`    | `peng-precache`    | `config`, `sdl`, `thumbcache`, `thumbencode`                                           | Parallel Freedesktop thumbnail cache pre-warmer with display DPI tier selection                               |
-| `src/test_runner_main.zig` | `peng-test-runner` | `flagparse`, `ipc`, `sdl`                                                              | Headless integration harness for IPC scenarios, golden screenshot diffs, CLI tools, and PTY TUI tests         |
+| File                       | Artifact           | Direct imports                                                                                           | Role                                                                                                          |
+| :------------------------- | :----------------- | :------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------ |
+| `src/viewer.zig`           | `libviewer`        | `app`, `geom`, `gpu`, `input`, `sdl`, `state`, `ui`                                                      | GUI frame loop (`updateFrame`, C-ABI `viewerUpdate`); only file joining `app` and `ui` via `buildUiViewModel` |
+| `src/main.zig`             | `peng`             | `app`, `config`, `gpu`, `ipc`, `sdl`, `state`, `thumbcache`, `thumbencode`, (`viewer`)                   | GUI host entrypoint, single-instance IPC socket, async software-to-GPU startup, hot-reload loader             |
+| `src/tui_main.zig`         | `peng-tui`         | `app`, `cache`, `config`, `deflate`, `geom`, `gpu`, `intents`, `sdl`, `state`, `termgfx`, `tui`, `vaxis` | Terminal viewer entrypoint wiring `libvaxis`, headless SDL3 GPU offscreen readback, and `AppState`            |
+| `src/msg_main.zig`         | `peng-msg`         | `config`, `flagparse`, `geom`, `ipc`, `termgfx`                                                          | Zero-SDL IPC client CLI, `--spawn` server launch, preview flag rewriting, terminal preview output             |
+| `src/preview_main.zig`     | `peng-preview`     | `config`, `deflate`, `preview`, `termgfx`, `thumbcache`                                                  | One-shot standalone terminal image preview CLI with no GPU device or IPC server                               |
+| `src/precache_main.zig`    | `peng-precache`    | `config`, `sdl`, `thumbcache`, `thumbencode`                                                             | Parallel Freedesktop thumbnail cache pre-warmer with display DPI tier selection                               |
+| `src/test_runner_main.zig` | `peng-test-runner` | `flagparse`, `ipc`, `sdl`                                                                                | Headless integration harness for IPC scenarios, golden screenshot diffs, CLI tools, and PTY TUI tests         |
 
 ## Frame pipeline
 

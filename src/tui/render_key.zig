@@ -7,13 +7,14 @@
 const canvas = @import("canvas.zig");
 const geom = @import("geom");
 const infobar = @import("infobar.zig");
+const intents = @import("intents");
 const overlays = @import("overlays.zig");
 const palette = @import("palette");
 const present = @import("present.zig");
 const std = @import("std");
 
 const InfobarModel = infobar.InfobarModel;
-const InfobarPosition = canvas.InfobarPosition;
+const InfobarPosition = intents.InfobarPosition;
 const PaletteState = palette.PaletteState;
 const UiImageState = present.UiImageState;
 const ViewportLayout = canvas.ViewportLayout;

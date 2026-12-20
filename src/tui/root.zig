@@ -4,7 +4,6 @@
 //! terminal presentation helpers without depending on SDL or `app`.
 
 pub const canvas = @import("canvas.zig");
-pub const cli = @import("cli.zig");
 pub const encoder = @import("encoder.zig");
 pub const fence = @import("fence.zig");
 pub const infobar = @import("infobar.zig");
@@ -17,7 +16,6 @@ pub const render_key = @import("render_key.zig");
 
 test {
     _ = canvas;
-    _ = cli;
     _ = encoder;
     _ = fence;
     _ = infobar;

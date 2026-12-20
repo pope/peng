@@ -4,10 +4,12 @@
 //! GPU image-processing pipeline and `termgfx` graphics protocol encoders.
 
 const app = @import("app");
+const app_config = @import("config");
 const cache = @import("cache");
 const deflate = @import("deflate");
 const geom = @import("geom");
 const gpu = @import("gpu");
+const intents = @import("intents");
 const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
@@ -22,7 +24,7 @@ const FRect = geom.FRect;
 const FrameEncoder = tui.encoder.FrameEncoder;
 const ImageCacheKey = cache.ImageCacheKey;
 const ImageCellCrop = tui.canvas.ImageCellCrop;
-const InfobarPosition = tui.canvas.InfobarPosition;
+const InfobarPosition = intents.InfobarPosition;
 const InputAccumulator = tui.input.InputAccumulator;
 const KittyPixelOffset = tui.encoder.KittyPixelOffset;
 const KittyTransferMode = termgfx.KittyTransferMode;
@@ -46,7 +48,7 @@ const RgbaView = termgfx.RgbaView;
 const TermReadbackMode = gpu.pass.TermReadbackMode;
 const TextureRef = gpu.TextureRef;
 const TextureUploadId = state_pkg.TextureUploadId;
-const TuiCliArgs = tui.cli.TuiCliArgs;
+const TuiCliArgs = app_config.cli.TuiCliArgs;
 const UiImageState = tui.present.UiImageState;
 const UvRect = geom.UvRect;
 const ViewportLayout = tui.canvas.ViewportLayout;
@@ -339,7 +341,7 @@ fn parseProcessArgs(init: std.process.Init) !TuiCliArgs {
     while (iter.next()) |arg| {
         try raw.append(init.gpa, arg);
     }
-    return tui.cli.parseArgs(init.gpa, raw.items);
+    return app_config.cli.parseTuiArgs(init.gpa, raw.items);
 }
 
 fn postTuiEvent(loop: *vaxis.Loop(TuiEvent), event: TuiEvent) void {
@@ -1058,7 +1060,7 @@ pub fn main(init: std.process.Init) !void {
 
     const cli = switch (parsed_cli) {
         .help => {
-            tui.cli.printHelp(io, init.environ_map);
+            app_config.cli.printTuiHelp(io, init.environ_map);
             return;
         },
         .run => |r| r,

@@ -20,6 +20,7 @@ pub const formatEditParamValue = types.formatEditParamValue;
 pub const formatEditParamValueAlloc = types.formatEditParamValueAlloc;
 pub const fromSlug = types.fromSlug;
 pub const getSpec = types.getSpec;
+pub const InfobarPosition = types.InfobarPosition;
 pub const IpcCommandDesc = actions.IpcCommandDesc;
 pub const Key = keys.Key;
 pub const KeyboardShortcut = keys.KeyboardShortcut;

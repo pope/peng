@@ -31,7 +31,8 @@ fn trimTrailingSeparators(path: []const u8) []const u8 {
 
 // Maximum Unix domain socket path length (leaving room for the NUL
 // terminator in `sockaddr_un.sun_path` across Linux and macOS).
-const max_socket_path_len: usize = 104;
+/// Maximum Unix domain socket path length (matches BSD/macOS `sun_path`).
+pub const max_socket_path_len: usize = 104;
 
 /// Resolves the default Unix domain socket path from the process environment:
 /// 1. `$XDG_RUNTIME_DIR/peng.sock`

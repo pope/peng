@@ -1010,3 +1010,48 @@ test "ZoomPreset.parse covers canonical names, aliases, labels, and invalid" {
         try std.testing.expectEqual(preset == .crop, preset.isFill());
     }
 }
+
+/// Placement of the 1-row status bar inside the terminal viewport.
+pub const InfobarPosition = enum {
+    bottom,
+    top,
+    none,
+
+    /// Cycles infobar placement (`bottom` -> `top` -> `none` -> `bottom`).
+    pub fn next(self: InfobarPosition) InfobarPosition {
+        return switch (self) {
+            .bottom => .top,
+            .top => .none,
+            .none => .bottom,
+        };
+    }
+
+    /// Parses a case-insensitive infobar placement string
+    /// (`bottom`, `top`, `none`).
+    pub fn parse(raw: []const u8) ?InfobarPosition {
+        if (std.ascii.eqlIgnoreCase(raw, "bottom")) return .bottom;
+        if (std.ascii.eqlIgnoreCase(raw, "top")) return .top;
+        if (std.ascii.eqlIgnoreCase(raw, "none")) return .none;
+        return null;
+    }
+};
+
+test "InfobarPosition.next cycles bottom -> top -> none -> bottom" {
+    try std.testing.expectEqual(
+        InfobarPosition.top,
+        InfobarPosition.bottom.next(),
+    );
+    try std.testing.expectEqual(
+        InfobarPosition.none,
+        InfobarPosition.top.next(),
+    );
+    try std.testing.expectEqual(
+        InfobarPosition.bottom,
+        InfobarPosition.none.next(),
+    );
+    try std.testing.expectEqual(
+        @as(?InfobarPosition, .top),
+        InfobarPosition.parse("TOP"),
+    );
+    try std.testing.expect(InfobarPosition.parse("invalid") == null);
+}

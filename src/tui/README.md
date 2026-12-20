@@ -6,7 +6,6 @@
 
 `tui` owns the terminal-facing components that run and test headlessly without a GPU or display server:
 
-- Terminal viewer CLI flag parsing and usage text (`cli.zig`).
 - Keyboard and mouse event translation from `vaxis` into `state.FrameInput` (`input.zig`).
 - Terminal cell layout, visible-rect cropping, readback sub-rect math, and half-block cell blitting (`canvas.zig`).
 - 3-section status bar rendering (`infobar.zig`) and centered modal overlays for the palette, image details, and runtime stats (`overlays.zig`).
@@ -16,7 +15,7 @@
 
 ## Dependencies and boundaries
 
-In `build.zig`, `tui` imports eleven modules: `flagparse`, `geom`, `intents`, `keymap`, `palette`, `state`, `termgfx`, `thumbcache`, `triage`, `vaxis`, and `vfs`.
+In `build.zig`, `tui` imports ten modules: `geom`, `intents`, `keymap`, `palette`, `state`, `termgfx`, `thumbcache`, `triage`, `vaxis`, and `vfs`.
 
 Boundary invariants:
 
@@ -26,13 +25,12 @@ Boundary invariants:
 
 ## Main public API
 
-`src/tui/root.zig` re-exports eleven submodules as public namespaces (`canvas`, `cli`, `encoder`, `fence`, `infobar`, `input`, `overlays`, `present`, `quality`, `readback_plan`, `render_key`):
+`src/tui/root.zig` re-exports ten submodules as public namespaces (`canvas`, `encoder`, `fence`, `infobar`, `input`, `overlays`, `present`, `quality`, `readback_plan`, `render_key`):
 
 | Submodule       | Key exports                                                                                                                                                                | Ownership and lifetime                                                                                                                                  |
 | :-------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `cli`           | `TuiCliArgs`, `parseArgs`, `printHelp`                                                                                                                                     | `parseArgs` duplicates `path` and `log_file` with `allocator`; caller frees via `TuiCliArgs.deinit`.                                                    |
 | `input`         | `InputAccumulator`, `TuiLocalActions`, `mapKey`                                                                                                                            | `toFrameInput` borrows `keys_pressed` and `text_input` from the accumulator until `InputAccumulator.deinit`.                                            |
-| `canvas`        | `InfobarPosition`, `ViewportLayout`, `ImageCellCrop`, `ImageCellCrop.ReadbackSubRect`, `blitHalfblocksToCells`                                                             | Pure value types. `blitHalfblocksToCells` writes into a caller-provided `[]vaxis.Cell` slice.                                                           |
+| `canvas`        | `ViewportLayout`, `ImageCellCrop`, `ImageCellCrop.ReadbackSubRect`, `blitHalfblocksToCells`                                                                                | Pure value types. `blitHalfblocksToCells` writes into a caller-provided `[]vaxis.Cell` slice.                                                           |
 | `infobar`       | `InfobarModel`, `render`, `sanitizeUtf8`                                                                                                                                   | `render` allocates formatted strings from `frame_allocator`, which must outlive the subsequent `vaxis.render` call.                                     |
 | `overlays`      | `DetailsModel`, `StatsModel`, `renderPalette`, `renderDetails`, `renderStats`                                                                                              | Modal renderers allocate formatted labels from `frame_allocator`, which must outlive `vaxis.render`.                                                    |
 | `encoder`       | `FrameEncoder(Key)`, `EncodeJob(Key)`, `EncodedFrame(Key)`, `EncodedPayload`, `PostRenderDelivery`, `ReadbackPayloadFormat`, `KittyPixelOffset`, `NotifyFn`                | `FrameEncoder` owns its worker thread, two-slot staging and output pools, and pending/completed jobs; release with `deinit` or `recycleCompletedFrame`. |
@@ -48,8 +46,7 @@ File layout in `src/tui/`:
 
 | File                | Responsibility                                                                               |
 | :------------------ | :------------------------------------------------------------------------------------------- |
-| `root.zig`          | Public namespace re-exports and unit test discovery for all eleven submodules.               |
-| `cli.zig`           | Terminal viewer CLI flag parsing, validation, and usage formatting.                          |
+| `root.zig`          | Public namespace re-exports and unit test discovery for all ten submodules.                  |
 | `input.zig`         | `vaxis.Key`/`vaxis.Mouse` translation, CSI-u normalization, and directional hold tracking.   |
 | `canvas.zig`        | `ViewportLayout`, `ImageCellCrop`, `ReadbackSubRect` trimming, and half-block cell blitting. |
 | `infobar.zig`       | 3-section status bar renderer and SIMD-accelerated `sanitizeUtf8`.                           |

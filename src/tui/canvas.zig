@@ -5,32 +5,18 @@
 //! Unicode half-block (`▀`) blitter targeting `vaxis.Window`.
 
 const geom = @import("geom");
+const intents = @import("intents");
 const std = @import("std");
 const termgfx = @import("termgfx");
 const vaxis = @import("vaxis");
 
 const CellPixelSize = termgfx.CellPixelSize;
 const FRect = geom.FRect;
+const InfobarPosition = intents.InfobarPosition;
 const PositiveDimsU32 = geom.PositiveDimsU32;
 
 const upper_half_block = "\xe2\x96\x80";
 const lower_half_block = "\xe2\x96\x84";
-
-/// Placement of the 1-row status bar inside the terminal viewport.
-pub const InfobarPosition = enum {
-    bottom,
-    top,
-    none,
-
-    /// Cycles infobar placement (`bottom` -> `top` -> `none` -> `bottom`).
-    pub fn next(self: InfobarPosition) InfobarPosition {
-        return switch (self) {
-            .bottom => .top,
-            .top => .none,
-            .none => .bottom,
-        };
-    }
-};
 
 /// Cell-aligned sub-rectangle of `ViewportLayout`'s image area, used to crop
 /// offscreen GPU readbacks and terminal graphics transfers to the visible
@@ -780,21 +766,6 @@ test "ViewportLayout.cropForRect snaps outward, clamps, handles edge cases" {
     try std.testing.expectEqual(@as(u32, 5), trimmed_full.x_off);
     try std.testing.expectEqual(@as(u32, 0), trimmed_full.y_off);
     try std.testing.expect(trimmed_full.crop.eql(crop));
-}
-
-test "InfobarPosition.next cycles bottom -> top -> none -> bottom" {
-    try std.testing.expectEqual(
-        InfobarPosition.top,
-        InfobarPosition.bottom.next(),
-    );
-    try std.testing.expectEqual(
-        InfobarPosition.none,
-        InfobarPosition.top.next(),
-    );
-    try std.testing.expectEqual(
-        InfobarPosition.bottom,
-        InfobarPosition.none.next(),
-    );
 }
 
 test "ViewportLayout computes bottom, top, none, child windows, and clamps" {
