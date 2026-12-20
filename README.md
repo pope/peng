@@ -406,7 +406,9 @@ ______________________________________________________________________
 
 Peng runs a unidirectional game-engine frame pipeline (`src/viewer.zig`,
 `src/app/systems/root.zig`) over an acyclic 21-package Zig module graph
-(`build.zig`) and a custom immediate-mode UI engine.
+(`build.zig`) and a custom immediate-mode UI engine. See
+[src/README.md](src/README.md) for the layer map, dependency graph, composition
+roots, and per-module documentation.
 
 ```text
 Phase 1: Ingest          Phase 2a: Reduce Intents      Phase 2b: Sync Hardware & Workers    Phase 3: Render Snapshot

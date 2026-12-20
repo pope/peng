@@ -29,7 +29,13 @@ ______________________________________________________________________
   return mix(s, 1.0, is_zero);
   ```
 - **Dynamically Uniform Branching (`ubo.has_adjustments`)**:
-  Do NOT replace branches with `step()` / `mix()` when the condition depends strictly on uniform variables (`if (ubo.has_adjustments != 0)`, `if (ubo.clarity != 0.0 || ubo.texture_adj != 0.0)`, `if (overshoot > 0.0)`). Uniform branches evaluate identically across all lanes in the quad with **0% warp divergence**, allowing the GPU to completely skip expensive transcendental blocks and preserve bit-exact sRGB identity when edits are neutral.
+  Do NOT replace branches with `step()` / `mix()` when the condition depends
+  strictly on uniform variables (`if (ubo.has_adjustments != 0)`,
+  `if (abs(ubo.clarity) > 1e-5 || abs(ubo.texture_adj) > 1e-5)`,
+  `if (ubo.shoulder_knee < 1.0)`). Uniform branches evaluate identically across
+  all lanes in the quad with **0% warp divergence**, allowing the GPU to
+  completely skip expensive transcendental blocks and preserve bit-exact sRGB
+  identity when edits are neutral.
 
 ______________________________________________________________________
 
@@ -43,7 +49,9 @@ ______________________________________________________________________
   `blur_down.frag.glsl`, `blur_up.frag.glsl`, `unpack_rgb.comp.glsl`,
   `pack_rgb24.comp.glsl`, `png_filter.comp.glsl`, `sixel_quant.comp.glsl`) are
   compiled via `glslangValidator -V -Os` to SPIR-V (`.spv`) and cross-compiled
-  via `spirv-cross --msl` to Metal (`.msl`).
+  via `spirv-cross --msl` to Metal (`.msl`). See
+  [`src/gpu/README.md`](../../../../src/gpu/README.md) for compute shader
+  `-DTARGET_MSL` binding rules.
 
 ______________________________________________________________________
 
@@ -122,7 +130,7 @@ When `ubo.has_adjustments != 0` in `main()`, `image.frag.glsl` converts the samp
 
 ### Step 5: Perceptual Saturation & Skin-Protected Vibrance (`saturation`, `vibrance`)
 
-- Evaluates chroma in linear space (`c_safe = max(linear, vec3(0.0))`) and isolates the human skin locus branchlessly via the opponent chromatic ratio (`skin_ratio = d_rg / max(d_rg + d_gb, 1e-5)` centered at `0.55` via `1.0 - smoothstep(0.15, 0.35, abs(skin_ratio - 0.55))`), damping vibrance on skin tones by `1.0 - 0.75 * skin_factor`.
+- Evaluates chroma in linear space (`c_safe = max(linear, vec3(0.0))`) and isolates the human skin locus branchlessly via the opponent chromatic ratio (`skin_ratio = d_rg / max(d_rg + d_gb, 1e-5)` centered at `0.55` via `1.0 - smoothstep(0.08, 0.35, abs(skin_ratio - 0.55))`), damping vibrance on skin tones by `1.0 - 0.75 * skin_factor`.
 
 ### Step 5.5: Presence & Detail — Bilateral Texture & Mipmap Clarity (`ubo.texture_adj`, `ubo.clarity`)
 
@@ -139,4 +147,9 @@ When `ubo.has_adjustments != 0` in `main()`, `image.frag.glsl` converts the samp
 
 ### Steps 6 & 7: Display Encoding & Continuous Rational Highlight Soft-Knee
 
-- Converts back to display sRGB (`linear_to_srgb`) and computes scalar peak ceiling via `linear_to_srgb_scalar(peak_linear)`. When `overshoot > 0.0`, computes `knee = mix(1.0, 0.75, min(overshoot * 0.75, 1.0))` and rolls off highlights above `knee` using $C^1$-continuous rational compression `srgb - excess^2 / (excess + w)`.
+- Converts back to display sRGB (`linear_to_srgb`). `computeShoulderKnee`
+  (`src/gpu/pass.zig`) precomputes `ubo.shoulder_knee` on the CPU
+  (`mix(1.0, 0.75, min(overshoot * 0.75, 1.0))` when `peak_srgb > 1.0`, else
+  `1.0`). When `ubo.shoulder_knee < 1.0`, `image.frag.glsl` rolls off
+  highlights above `knee` using $C^1$-continuous rational compression
+  `srgb - excess^2 / (excess + w)` with `w = max(1.0 - knee, 1e-5)`.

@@ -1,70 +1,66 @@
 ---
 trigger: glob
 globs: '**/src/config/**, **/src/flagparse/**, **/src/ipc/**, **/src/intents/actions.zig, **/src/tui/cli.zig, **/src/*main.zig'
-description: CLI flag tokenization, --flag=value validation, lossless argv-to-IPC round-tripping, end-of-options (--) handling, and parse-error exits across Peng binaries. Use when modifying CLI option parsers, IPC command parsing, or binary entry points; skip for GUI/GPU rendering or image decoding work.
+description: >-
+  CLI flag tokenization, --flag=value validation, lossless argv-to-IPC
+  round-tripping, end-of-options (--) handling, and parse-error exits across
+  Peng binaries. Use when modifying CLI option parsers, IPC command parsing, or
+  binary entry points. Don't use for GUI/GPU rendering or image decoding work.
 ---
 
 # CLI & IPC Command Parsing Rules
 
+*Parser APIs, schemas & wire protocol:*
+[`flagparse`](../../src/flagparse/README.md),
+[`config`](../../src/config/README.md), [`ipc`](../../src/ipc/README.md).
+
 ## 1. Consistent `--flag=value` & Boolean Flag Parsing
 
 - **Shared Tokenization (`flagparse.FlagToken`)**:
-  - Keep CLI tokenization in `src/flagparse/root.zig` (`std`-only) so binaries
-    that do not use runtime intents (`peng-msg`, `peng-test-runner`) never
-    import `intents` just to split flags.
-  - Split long options via `FlagToken.split(arg)` across all binaries (`peng`,
-    `peng-msg`, `peng-preview`, `peng-precache`, `peng-tui`,
-    `peng-test-runner`) and server-side `IpcCommand.parsePreviewCommand`
-    (`src/ipc/root.zig`).
-  - Only `--name=value` with `eq_idx > 2` splits on `'='`; malformed
-    `--=value` and short `-f=value` forms stay unsplit and fall into unknown
-    flag rejection.
+  - Keep CLI tokenization in `src/flagparse/root.zig` (`std`-only) so
+    non-intent binaries (`peng-msg`, `peng-test-runner`) never import `intents`
+    just to split flags.
+  - Split long options via `FlagToken.split(arg)` across all binaries and
+    server-side `IpcCommand.parsePreviewCommand` (`src/ipc/root.zig`). Only
+    `--name=value` with `eq_idx > 2` splits; malformed `--=value` and `-f=value`
+    stay unsplit and fall into unknown flag rejection.
   - Reject inline values (`tok.inline_value != null`) on every boolean flag via
-    `rejectInlineValue` or an explicit check. Also reject empty inline values
+    `rejectInlineValue` or an explicit check, and reject empty inline values
     (`--flag=`) for flags expecting non-empty paths, enums, or numbers.
-- **Option Schemas & Typed Results**:
-  - Keep `intents.ActionOptionId` limited to action-backed startup flags and
-    keep process lifecycle flags (`ProcessOptionId`, `ProcessCliOption`,
-    `CliTarget`, `CliOption`) in `src/config/cli.zig`. Match
-    `CliOption.arg_name` with every parser switch so `CliOption.takesValue()`
-    stays accurate.
-  - Model mutually exclusive CLI/IPC results and destinations as tagged unions
-    (`ParsedArgs`, `ParsedIpcArgs`, `PreviewArgs`, `PrecacheArgs`,
-    `TuiCliArgs`, `config.cli.PreviewDestination`, `ipc.PreviewDestination`).
-  - Use narrow enums or tagged unions (`IpcMode`, `ServerSocket`, `SpawnMode`,
-    `IdleTimeout`, `PrecacheWritePolicy`) rather than flat `help: bool`,
-    `?[]u8`, or `0` sentinels.
+- **Option Schemas & Typed Results**: Keep `intents.ActionOptionId` limited to
+  action-backed startup flags and process lifecycle flags in
+  `src/config/cli.zig`; match `CliOption.arg_name` with every parser switch so
+  `CliOption.takesValue()` stays accurate. Model mutually exclusive CLI/IPC
+  results, destinations, and option states as tagged unions or narrow enums
+  rather than flat `help: bool`, `?[]u8`, or `0` sentinels.
 
 ## 2. Lossless Argv-to-IPC Round-Tripping
 
-- **Never Flatten and Re-Tokenize Argv**:
-  - Pass raw argv tokens (`ParsedIpcArgs.Send.command_args`) from
-    `src/config/cli.zig` to `src/msg_main.zig`. Do not quote arguments into a
-    space-delimited string and re-split them with `ipc.nextPreviewToken`.
-  - When supporting legacy single-string invocations (`peng-msg "preview ..."`),
-    reject `\r` and `\n` before splitting tokens so whitespace-class
-    mismatches (`" \t"` vs `" \t\r\n"`) cannot inject options such as
-    `--output`.
-  - Keep preview verb classification single-sourced in `ipc.isPreviewVerb` and
-    `ipc.isPreviewClearVerb` (`src/ipc/root.zig`); never copy verb lists into
-    `src/config/`.
-  - Emit `--` before the source path on rewritten server `preview` commands
-    (`src/msg_main.zig`). Reject `\r` and `\n` in source paths, and reject
-    `\r`, `\n`, and `"` in `-o`/`--output` values.
+- Pass raw argv tokens (`ParsedIpcArgs.Send.command_args`) from
+  `src/config/cli.zig` to `src/msg_main.zig`; never flatten arguments into a
+  space-delimited string and re-split them with `ipc.nextPreviewToken`.
+- For legacy single-string invocations (`peng-msg "preview ..."`), reject `\r`
+  and `\n` before splitting tokens so whitespace-class mismatches (`" \t"` vs
+  `" \t\r\n"`) cannot inject options such as `--output`.
+- Keep preview verb classification single-sourced in `ipc.isPreviewVerb` and
+  `ipc.isPreviewClearVerb` (`src/ipc/root.zig`); never copy verb lists into
+  `src/config/`.
+- Emit `--` before the source path on rewritten server `preview` commands
+  (`src/msg_main.zig`). Reject `\r` and `\n` in source paths, and reject `\r`,
+  `\n`, and `"` in `-o`/`--output` values.
 
 ## 3. End-of-Options (`--`), Unknown Flags & Positional Guards
 
-- **Uniform Flag Classification**:
-  - Classify flag-like tokens with `FlagToken.isFlag(arg)` (`len > 1` and
-    leading `'-'`) so bare `"-"` remains a positional argument.
-  - Handle `--` as end-of-options in every CLI and IPC preview parser,
-    including zero-positional tools like `src/test_runner_main.zig`.
-  - Reject unknown flags, including unsplit short `=` forms like `-c=1`, in
-    both `src/msg_main.zig` and `src/ipc/root.zig` instead of falling through
-    to a filepath.
-  - Reject unexpected positional arguments in zero-positional binaries
-    (`src/test_runner_main.zig`) with an explicit `else` branch, and bound
-    percentage flags like `--tolerance` to finite `0..100` values.
+- Classify flag-like tokens with `FlagToken.isFlag(arg)` (`len > 1` and leading
+  `'-'`) so bare `"-"` remains a positional argument.
+- Handle `--` as end-of-options in every CLI and IPC preview parser, including
+  zero-positional tools (`src/test_runner_main.zig`).
+- Reject unknown flags, including unsplit short `=` forms like `-c=1`, in both
+  `src/msg_main.zig` and `src/ipc/root.zig` instead of falling through to a
+  filepath.
+- Reject unexpected positional arguments in zero-positional binaries
+  (`src/test_runner_main.zig`) with an explicit `else` branch, and bound
+  percentage flags (`--tolerance`) to finite `0..100` values.
 
 ## 4. Parse-Error Logging & Exit Hygiene
 

@@ -59,6 +59,12 @@ ______________________________________________________________________
 
 ## 3. Frame Pipeline & Acyclic Package Boundaries (`src/`)
 
+- **Module Map & Per-Module Docs**:
+  - Read [`src/README.md`](src/README.md) for the 21-module layer DAG, direct
+    `build.zig` dependencies, and 7 composition roots (`src/*.zig`).
+  - Read the relevant `src/<mod>/README.md` before changing a module's public
+    API or boundaries, and update it when public APIs, dependencies, or
+    invariants change.
 - **North-Star Game-Engine Frame Loop (`src/viewer.zig`, `src/app/systems/root.zig`)**:
   - Each frame executes unidirectionally: **1. Ingest** (`pollFrameInput` + O(1)
     `drainWorkerEvents` staging onto CPU state, zero GPU/VRAM calls) $\\to$
@@ -73,46 +79,19 @@ ______________________________________________________________________
     data-plane CPU staging vs. pure-value `AppIntent`s, and overlapped
     cold-start/discrete scans are detailed in
     [`02_concurrency_and_architecture.md`](.agents/rules/02_concurrency_and_architecture.md).
-- **Zero-SDL Pure Packages**:
-  - `flagparse` (pure `std` `--flag=value` `FlagToken` splitting & flag
-    classification), `geom` (pure `std` 2D geometry, DPI, `FRect` `RectCut`),
-    `probe` (MIME, EXIF, RAW headers), `vfs` (dir scan, CBZ seek, RAW+JPEG
-    pairs), `triage` (picks/rejects, 256-bit SIMD filter), `palette` (unmanaged
-    fuzzy/nav state), `thumbcache` (Freedesktop MD5/PNG `tEXt`, DPI-mapped
-    `ThumbTier` selection, precache scheduling), `termgfx` (Kitty
-    `t=s`/`t=t`/`t=d`/`U=1`, local `transfer.zig`, iTerm2, Sixel, Halfblocks,
-    `PngSource`/`SixelSource`, `NativeCodecs`, and protocol detection/labels),
-    `intents` (`AppIntent`, `actions.zig`), `ipc` (UDS JSON protocol), `state`
-    (`ViewerState`, `UiState`, `InteractionState`, `AnimationState`, motion
-    controllers), `config` (CLI).
-  - `ui`: Immediate-mode `RectCut` layouts, `UiViewModel`, `UiDrawList` & 2-pass
-    `RenderPacket` builder. **Zero `@import("sdl")`, zero `@import("core")`**
-    (imports `cache`, `geom`, `gpu`, `intents`, `palette`, `probe`, `state`,
-    `triage`, `vfs`).
-  - `tui`: `libvaxis`-backed terminal input adapter, `ViewportLayout` /
-    `ImageCellCrop`, infobar, overlays, `encoder.zig` (`FrameEncoder`),
-    `present.zig` (`PresentationState`, `writePostRenderSync`), and CLI.
-    **Zero `@import("sdl")`, zero `@import("app")`, zero `@import("gpu")`**
-    (imports `flagparse`, `geom`, `intents`, `palette`, `state`, `termgfx`,
-    `thumbcache`, `triage`, `vaxis`, `vfs`).
-- **Engine & Hardware Packages**:
-  - `sdl` (SDL3/TTF/Image C wrapper via private `src/sdl/c.zig`, plus
-    `libturbojpeg` on non-Windows), `deflate` (`libdeflate` C wrapper via
-    private `deflate_c` on non-Windows, comptime `available` fallback), `core`
-    (`display`, `mpsc_queue`, `preview`, `thumbcache`), `cache` (`ImageCache`,
-    `CacheEntry`, `job_epochs`), `input` (`FrameInput` polling & shortcuts),
-    `gpu` (pipelines, shaders including `pack_rgb24.comp`, `png_filter.comp`,
-    and `sixel_quant.comp`, `TextCache`, `UploadStagingBuffer`, `pass.zig`,
-    `readback.zig`), `app` (`state.zig`, `events.zig`, `systems/`, `workers/` —
-    **zero `@import("ui")`**).
-  - `src/viewer.zig`: GUI composition root bridging `app` and `ui` via
-    `buildUiViewModel(*const AppState, *const RenderResources, now_ms)`
-    (static or `-Dhot_reload=true`).
-  - `src/tui_main.zig`: TUI composition root bridging `app`, headless `gpu`
-    (`executeOffscreenTermReadback`), `deflate`, `termgfx`, `tui`, and `vaxis`.
-- **Boundary Rules**: Pure/engine packages MUST NOT import `app`. Never import
-  across modules by relative file path (use `@import("<mod>")`), and never add
-  cross-module `pub const` proxy re-exports or `OldName = NewName` aliases.
+- **Hard Boundary Rules**:
+  - Pure packages (`flagparse`, `geom`, `vfs`, `probe`, `triage`, `intents`,
+    `thumbcache`, `termgfx`, `palette`, `ipc`, `config`, `state`) MUST NOT
+    import `sdl`.
+  - `ui` MUST NOT import `sdl` or `core`; `tui` MUST NOT import `sdl`, `gpu`,
+    or `app`; `app` MUST NOT import `ui`, `tui`, or `config`.
+  - Pure and engine packages MUST NOT import `app`. Only `src/viewer.zig`
+    bridges `app` and `ui`.
+  - Keep `sdl_c` private to `src/sdl/` and `deflate_c` private to
+    `src/deflate/`.
+  - Never import across modules by relative file path (use `@import("<mod>")`),
+    and never add cross-module `pub const` proxy re-exports or
+    `OldName = NewName` aliases.
 
 ______________________________________________________________________
 
@@ -170,6 +149,7 @@ ______________________________________________________________________
   - [`03_c_abi_and_module_hygiene.md`](.agents/rules/03_c_abi_and_module_hygiene.md)
   - [`04_ui_rendering_and_performance.md`](.agents/rules/04_ui_rendering_and_performance.md)
   - [`05_cli_and_ipc_parsing.md`](.agents/rules/05_cli_and_ipc_parsing.md)
+  - [`06_module_documentation.md`](.agents/rules/06_module_documentation.md)
 - **Procedural Skills (`.agents/skills/`)**:
   - [`zig-gui-practices`](.agents/skills/zig-gui-practices/SKILL.md) &
     [`zig-gui-animations`](.agents/skills/zig-gui-animations/SKILL.md)

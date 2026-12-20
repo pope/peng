@@ -62,8 +62,9 @@ Inspect modified hunks against:
    logging.
 3. **[`02_concurrency_and_architecture.md`](../rules/02_concurrency_and_architecture.md)**:
    `AppState` / `ViewerState` / `UiViewModel` split, 3-phase frame pipeline,
-   11-step `runUpdatePhase`, `AppIntent` queue, main-thread GPU exclusivity,
-   `DecodeMode` worker header probing, and `DecodePriority` headroom gating.
+   Phase 2a/2b `runUpdatePhase`, `AppIntent` queue, main-thread GPU
+   exclusivity, `DecodeMode` worker header probing, and `DecodePriority`
+   headroom gating.
 4. **[`03_c_abi_and_module_hygiene.md`](../rules/03_c_abi_and_module_hygiene.md)**:
    `src/sdl/c.zig` encapsulation, `extern struct` hot-reload boundaries,
    `std.json.Stringify` IPC, minimal `pub` visibility, and zero `@ptrFromInt`
@@ -77,6 +78,9 @@ Inspect modified hunks against:
    `flagparse.FlagToken` `--flag=value`/boolean validation, lossless argv-to-IPC
    round-tripping, `--`/unknown-flag/positional guards, and leak-free
    parse-error exits.
+7. **[`06_module_documentation.md`](../rules/06_module_documentation.md)**:
+   Flag stale `src/<mod>/README.md` or `src/README.md` docs when edits alter
+   public APIs, `build.zig` dependencies, or core invariants.
 
 Report concise, file-linked findings with severity, evidence tier, and concrete
 consequence.

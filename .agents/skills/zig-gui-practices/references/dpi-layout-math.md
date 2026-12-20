@@ -1,5 +1,11 @@
 # DPI Layout & SDF Geometry Math Reference
 
+For coordinate wrapper and UI module APIs, see
+[`src/geom/README.md`](../../../../src/geom/README.md),
+[`src/state/README.md`](../../../../src/state/README.md),
+[`src/input/README.md`](../../../../src/input/README.md), and
+[`src/ui/README.md`](../../../../src/ui/README.md).
+
 ## High-DPI Coordinate Transformations
 
 - **Logical to Physical Pixels**:
@@ -62,8 +68,8 @@ ______________________________________________________________________
   $$\\text{pan_x} \\mathrel{+}= \\Delta x\_{\\text{phys}}, \\quad \\text{pan_y} \\mathrel{+}= \\Delta y\_{\\text{phys}}$$
 
 - **Scroll Wheel & 2-Finger Touchpad Panning**:
-  Scroll events accumulate into `scroll_delta_x/y` in `polling.zig`:
-  $$\\text{scroll_delta} = \\text{event.wheel.x} \\times \\text{MOUSE_WHEEL_SCROLL_MULTIPLIER} \\quad (\\text{MOUSE_WHEEL_SCROLL_MULTIPLIER} = 6.0)$$
+  Scroll events accumulate into `scroll_delta_x/y` in `src/input/polling.zig`:
+  $$\\text{scroll_delta} = \\text{event.wheel.x} \\times \\text{mouse_wheel_scroll_multiplier} \\quad (\\text{mouse_wheel_scroll_multiplier} = 6.0)$$
   Viewport panning converts scroll deltas to physical framebuffer pixels:
   $$\\Delta \\text{pan_x} = \\text{scroll_delta_x} \\times \\text{scale_x} \\times 5.0$$
   $$\\Delta \\text{pan_y} = \\text{scroll_delta_y} \\times \\text{scale_y} \\times 5.0$$
