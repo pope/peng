@@ -690,27 +690,44 @@ fn handleFallbackHotReloadEvent(
     state: *app.state.AppState,
     event: sdl.Event,
 ) void {
-    switch (event.type) {
-        sdl.event_type.quit => state.viewer.running = false,
-        sdl.event_type.window_close_requested => {
+    switch (event) {
+        .quit => state.viewer.running = false,
+        .window_close_requested => {
             if (state.server.isResident()) {
                 state.hideWindow();
             } else {
                 state.viewer.running = false;
             }
         },
-        sdl.event_type.window_minimized => state.display.setMinimized(true),
-        sdl.event_type.window_restored,
-        sdl.event_type.window_maximized,
-        sdl.event_type.window_enter_fullscreen,
+        .window_minimized => state.display.setMinimized(true),
+        .window_restored,
+        .window_maximized,
+        .window_enter_fullscreen,
         => state.display.setMinimized(false),
-        sdl.event_type.window_shown => {
+        .window_shown => {
             state.display.setMinimized(false);
             state.display.setOccluded(false);
         },
-        sdl.event_type.window_occluded => state.display.setOccluded(true),
-        sdl.event_type.window_exposed => state.display.setOccluded(false),
-        else => {},
+        .window_occluded => state.display.setOccluded(true),
+        .window_exposed => state.display.setOccluded(false),
+        .window_resized,
+        .window_pixel_size_changed,
+        .window_display_scale_changed,
+        .mouse_enter,
+        .mouse_leave,
+        .window_leave_fullscreen,
+        .key_down,
+        .text_input,
+        .drop_file,
+        .mouse_wheel,
+        .mouse_button_down,
+        .finger_down,
+        .finger_up,
+        .finger_motion,
+        .pinch_begin,
+        .pinch_update,
+        .ignored,
+        => {},
     }
 }
 

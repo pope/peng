@@ -16,7 +16,6 @@ pub const Cursor = window.Cursor;
 pub const disableScreenSaver = window.disableScreenSaver;
 pub const enableScreenSaver = window.enableScreenSaver;
 pub const Event = events.Event;
-pub const event_type = events.event_type;
 pub const Font = font.Font;
 pub const getError = events.getError;
 pub const getPrimaryDisplayContentScale = window.getPrimaryDisplayContentScale;

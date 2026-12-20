@@ -1,7 +1,6 @@
 const intents = @import("intents");
 pub const key_mapping = @import("key_mapping.zig");
 pub const polling = @import("polling.zig");
-const sdl = @import("sdl");
 const std = @import("std");
 
 pub const EventWaitStrategy = polling.EventWaitStrategy;
@@ -44,29 +43,17 @@ test "processSdlEvent updates FrameInputState" {
     };
     defer input_state.keys_pressed.deinit(allocator);
 
-    var evt: sdl.Event = .{
-        .type = sdl.event_type.mouse_enter,
-    };
-    try processSdlEvent(evt, &input_state);
+    try processSdlEvent(.mouse_enter, &input_state);
     try std.testing.expect(input_state.mouse_inside);
 
-    evt = sdl.Event{
-        .type = sdl.event_type.window_close_requested,
-    };
-    try processSdlEvent(evt, &input_state);
+    try processSdlEvent(.window_close_requested, &input_state);
     try std.testing.expectEqual(.window_close, input_state.quit_request);
 
     // Terminate supersedes window_close and cannot be downgraded by a
     // subsequent window_close
-    evt = sdl.Event{
-        .type = sdl.event_type.quit,
-    };
-    try processSdlEvent(evt, &input_state);
+    try processSdlEvent(.quit, &input_state);
     try std.testing.expectEqual(.terminate, input_state.quit_request);
 
-    evt = sdl.Event{
-        .type = sdl.event_type.window_close_requested,
-    };
-    try processSdlEvent(evt, &input_state);
+    try processSdlEvent(.window_close_requested, &input_state);
     try std.testing.expectEqual(.terminate, input_state.quit_request);
 }

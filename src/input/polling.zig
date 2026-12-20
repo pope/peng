@@ -116,128 +116,125 @@ pub const FrameInputState = struct {
 
 /// Processes a single SDL event and updates the frame input accumulator state.
 pub fn processSdlEvent(event: sdl.Event, frame_input: *FrameInputState) !void {
-    switch (event.type) {
-        sdl.event_type.quit => frame_input.quit_request = .terminate,
-        sdl.event_type.window_close_requested => {
+    switch (event) {
+        .quit => frame_input.quit_request = .terminate,
+        .window_close_requested => {
             if (frame_input.quit_request == .none) {
                 frame_input.quit_request = .window_close;
             }
         },
-        sdl.event_type.window_minimized => {
+        .window_minimized => {
             frame_input.window_minimized = true;
         },
-        sdl.event_type.window_restored,
-        sdl.event_type.window_maximized,
-        sdl.event_type.window_enter_fullscreen,
+        .window_restored,
+        .window_maximized,
+        .window_enter_fullscreen,
         => {
             frame_input.window_minimized = false;
             frame_input.window_needs_present = true;
         },
-        sdl.event_type.window_leave_fullscreen,
-        sdl.event_type.window_resized,
-        sdl.event_type.window_pixel_size_changed,
-        sdl.event_type.window_display_scale_changed,
+        .window_leave_fullscreen,
+        .window_resized,
+        .window_pixel_size_changed,
+        .window_display_scale_changed,
         => {
             frame_input.window_needs_present = true;
         },
-        sdl.event_type.window_shown => {
+        .window_shown => {
             frame_input.window_minimized = false;
             frame_input.window_occluded = false;
             frame_input.window_needs_present = true;
         },
-        sdl.event_type.window_occluded => {
+        .window_occluded => {
             frame_input.window_occluded = true;
         },
-        sdl.event_type.window_exposed => {
+        .window_exposed => {
             frame_input.window_occluded = false;
             frame_input.window_needs_present = true;
         },
-        sdl.event_type.mouse_enter => {
+        .mouse_enter => {
             frame_input.mouse_inside = true;
         },
-        sdl.event_type.mouse_leave => {
+        .mouse_leave => {
             frame_input.mouse_inside = false;
         },
-        sdl.event_type.key_down => {
-            const mapped_key = mapKeyFromSdl(event.key.key);
-            try frame_input.keys_pressed.append(frame_input.frame_allocator, mapped_key);
+        .key_down => |key_ev| {
+            const mapped_key = mapKeyFromSdl(key_ev.key);
+            try frame_input.keys_pressed.append(
+                frame_input.frame_allocator,
+                mapped_key,
+            );
         },
-        sdl.event_type.text_input => {
-            if (event.text.text) |ptr| {
-                const len = std.mem.len(ptr);
-                if (len > 0) {
-                    const slice = ptr[0..len];
-                    if (frame_input.text_input_opt) |prev| {
-                        const combined = try frame_input.frame_allocator.alloc(
-                            u8,
-                            prev.len + slice.len,
-                        );
-                        @memcpy(combined[0..prev.len], prev);
-                        @memcpy(combined[prev.len..], slice);
-                        frame_input.text_input_opt = combined;
-                    } else {
-                        frame_input.text_input_opt =
-                            try frame_input.frame_allocator.dupe(u8, slice);
-                    }
+        .text_input => |slice| {
+            if (slice.len > 0) {
+                if (frame_input.text_input_opt) |prev| {
+                    const combined = try frame_input.frame_allocator.alloc(
+                        u8,
+                        prev.len + slice.len,
+                    );
+                    @memcpy(combined[0..prev.len], prev);
+                    @memcpy(combined[prev.len..], slice);
+                    frame_input.text_input_opt = combined;
+                } else {
+                    frame_input.text_input_opt =
+                        try frame_input.frame_allocator.dupe(u8, slice);
                 }
             }
         },
-        sdl.event_type.drop_file => {
-            if (event.drop.data) |ptr| {
-                const len = std.mem.len(ptr);
-                const dup = try frame_input.frame_allocator.dupe(u8, ptr[0..len]);
-                frame_input.dropped_path_opt = dup;
-            }
+        .drop_file => |slice| {
+            const dup = try frame_input.frame_allocator.dupe(u8, slice);
+            frame_input.dropped_path_opt = dup;
         },
-        sdl.event_type.mouse_button_down => {
-            if (event.button.button == sdl.mouse.left) {
+        .mouse_button_down => |btn_ev| {
+            if (btn_ev.button == sdl.mouse.left) {
                 frame_input.mouse_left_clicked = true;
             }
         },
-        sdl.event_type.mouse_wheel => {
-            const is_flipped = (event.wheel.direction == sdl.mouse.wheel_flipped);
-            if (is_flipped) {
+        .mouse_wheel => |wheel| {
+            if (wheel.flipped) {
                 // Flipped / Natural scrolling (Touchpads with Natural Scroll):
                 // Swiping UP moves content UP; swiping LEFT moves content LEFT.
-                frame_input.scroll_delta_x += event.wheel.x * mouse_wheel_scroll_multiplier;
-                frame_input.scroll_delta_y -= event.wheel.y * mouse_wheel_scroll_multiplier;
+                frame_input.scroll_delta_x +=
+                    wheel.x * mouse_wheel_scroll_multiplier;
+                frame_input.scroll_delta_y -=
+                    wheel.y * mouse_wheel_scroll_multiplier;
             } else {
                 // Normal / Traditional scrolling (Physical Mouse Wheels):
                 // Rolling DOWN scrolls view DOWN; tilting RIGHT scrolls view RIGHT.
-                frame_input.scroll_delta_x -= event.wheel.x * mouse_wheel_scroll_multiplier;
-                frame_input.scroll_delta_y += event.wheel.y * mouse_wheel_scroll_multiplier;
+                frame_input.scroll_delta_x -=
+                    wheel.x * mouse_wheel_scroll_multiplier;
+                frame_input.scroll_delta_y +=
+                    wheel.y * mouse_wheel_scroll_multiplier;
             }
         },
-        sdl.event_type.finger_down => {
+        .finger_down => |tf| {
             const tracker = &frame_input.touch_tracker;
             if (tracker.count < 8) {
                 var found = false;
-                const fid = event.tfinger.fingerID;
                 for (0..tracker.count) |i| {
-                    if (tracker.active_fingers[i].finger_id == fid) {
-                        tracker.active_fingers[i].x = event.tfinger.x;
-                        tracker.active_fingers[i].y = event.tfinger.y;
+                    if (tracker.active_fingers[i].finger_id == tf.finger_id) {
+                        tracker.active_fingers[i].x = tf.x;
+                        tracker.active_fingers[i].y = tf.y;
                         found = true;
                         break;
                     }
                 }
                 if (!found) {
                     tracker.active_fingers[tracker.count] = .{
-                        .finger_id = fid,
-                        .x = event.tfinger.x,
-                        .y = event.tfinger.y,
+                        .finger_id = tf.finger_id,
+                        .x = tf.x,
+                        .y = tf.y,
                     };
                     tracker.count += 1;
                     tracker.last_dist = 0.0;
                 }
             }
         },
-        sdl.event_type.finger_up => {
+        .finger_up => |tf| {
             const tracker = &frame_input.touch_tracker;
-            const fid = event.tfinger.fingerID;
             var i: usize = 0;
             while (i < tracker.count) {
-                if (tracker.active_fingers[i].finger_id == fid) {
+                if (tracker.active_fingers[i].finger_id == tf.finger_id) {
                     tracker.active_fingers[i] =
                         tracker.active_fingers[tracker.count - 1];
                     tracker.count -= 1;
@@ -249,13 +246,12 @@ pub fn processSdlEvent(event: sdl.Event, frame_input: *FrameInputState) !void {
                 tracker.last_dist = 0.0;
             }
         },
-        sdl.event_type.finger_motion => {
+        .finger_motion => |tf| {
             const tracker = &frame_input.touch_tracker;
-            const fid = event.tfinger.fingerID;
             for (0..tracker.count) |i| {
-                if (tracker.active_fingers[i].finger_id == fid) {
-                    tracker.active_fingers[i].x = event.tfinger.x;
-                    tracker.active_fingers[i].y = event.tfinger.y;
+                if (tracker.active_fingers[i].finger_id == tf.finger_id) {
+                    tracker.active_fingers[i].x = tf.x;
+                    tracker.active_fingers[i].y = tf.y;
                     break;
                 }
             }
@@ -279,16 +275,16 @@ pub fn processSdlEvent(event: sdl.Event, frame_input: *FrameInputState) !void {
                 tracker.last_dist = dist;
             }
         },
-        sdl.event_type.pinch_begin => {
+        .pinch_begin => {
             var mx: f32 = 0;
             var my: f32 = 0;
             _ = sdl.mouse.getState(&mx, &my);
             frame_input.pinch_center_x = mx;
             frame_input.pinch_center_y = my;
         },
-        sdl.event_type.pinch_update => {
-            if (event.pinch.scale > 0.0) {
-                frame_input.pinch_delta += (event.pinch.scale - 1.0);
+        .pinch_update => |pinch| {
+            if (pinch.scale > 0.0) {
+                frame_input.pinch_delta += (pinch.scale - 1.0);
             }
             var mx: f32 = 0;
             var my: f32 = 0;
@@ -296,7 +292,7 @@ pub fn processSdlEvent(event: sdl.Event, frame_input: *FrameInputState) !void {
             frame_input.pinch_center_x = mx;
             frame_input.pinch_center_y = my;
         },
-        else => {},
+        .ignored => {},
     }
 }
 
@@ -457,7 +453,7 @@ pub fn pollFrameInput(
     };
 
     if (!wait_success) {
-        event.type = 0;
+        event = .ignored;
     }
 
     var has_event = wait_success;
@@ -563,11 +559,9 @@ test "processSdlEvent mouse_wheel normal and flipped directional axes" {
     // 1. Normal/traditional mouse wheel:
     // Rolling wheel DOWN (y = -1.0) -> scroll_delta_y negative (moves view down)
     // Tilting wheel RIGHT (x = 1.0) -> scroll_delta_x negative (moves view right)
-    var evt_normal = std.mem.zeroes(sdl.Event);
-    evt_normal.type = sdl.event_type.mouse_wheel;
-    evt_normal.wheel.x = 1.0;
-    evt_normal.wheel.y = -1.0;
-    evt_normal.wheel.direction = 0;
+    const evt_normal: sdl.Event = .{
+        .mouse_wheel = .{ .x = 1.0, .y = -1.0, .flipped = false },
+    };
     try processSdlEvent(evt_normal, &fis);
 
     try std.testing.expectApproxEqAbs(
@@ -587,11 +581,9 @@ test "processSdlEvent mouse_wheel normal and flipped directional axes" {
     fis.scroll_delta_x = 0.0;
     fis.scroll_delta_y = 0.0;
 
-    var evt_flipped = std.mem.zeroes(sdl.Event);
-    evt_flipped.type = sdl.event_type.mouse_wheel;
-    evt_flipped.wheel.x = 1.0;
-    evt_flipped.wheel.y = -1.0;
-    evt_flipped.wheel.direction = sdl.mouse.wheel_flipped;
+    const evt_flipped: sdl.Event = .{
+        .mouse_wheel = .{ .x = 1.0, .y = -1.0, .flipped = true },
+    };
     try processSdlEvent(evt_flipped, &fis);
 
     try std.testing.expectApproxEqAbs(
@@ -697,15 +689,8 @@ test "processSdlEvent concatenates multiple text_input events per frame" {
         .keys_pressed = .empty,
     };
 
-    var evt1 = std.mem.zeroes(sdl.Event);
-    evt1.type = sdl.event_type.text_input;
-    evt1.text.text = "ab";
-    try processSdlEvent(evt1, &fis);
-
-    var evt2 = std.mem.zeroes(sdl.Event);
-    evt2.type = sdl.event_type.text_input;
-    evt2.text.text = "cd";
-    try processSdlEvent(evt2, &fis);
+    try processSdlEvent(.{ .text_input = "ab" }, &fis);
+    try processSdlEvent(.{ .text_input = "cd" }, &fis);
 
     try std.testing.expectEqualStrings("abcd", fis.text_input_opt.?);
 }
@@ -722,28 +707,28 @@ test "processSdlEvent tracks window minimize and occlusion transitions" {
     try std.testing.expectEqual(@as(?bool, null), fis.window_occluded);
     try std.testing.expect(!fis.window_needs_present);
 
-    try processSdlEvent(.{ .type = sdl.event_type.window_minimized }, &fis);
+    try processSdlEvent(.window_minimized, &fis);
     try std.testing.expectEqual(@as(?bool, true), fis.window_minimized);
     try std.testing.expect(!fis.window_needs_present);
 
-    try processSdlEvent(.{ .type = sdl.event_type.window_occluded }, &fis);
+    try processSdlEvent(.window_occluded, &fis);
     try std.testing.expectEqual(@as(?bool, true), fis.window_occluded);
     try std.testing.expect(!fis.window_needs_present);
 
     // window_restored clears minimized without clearing occluded
-    try processSdlEvent(.{ .type = sdl.event_type.window_restored }, &fis);
+    try processSdlEvent(.window_restored, &fis);
     try std.testing.expectEqual(@as(?bool, false), fis.window_minimized);
     try std.testing.expectEqual(@as(?bool, true), fis.window_occluded);
     try std.testing.expect(fis.window_needs_present);
 
     fis.window_needs_present = false;
-    try processSdlEvent(.{ .type = sdl.event_type.window_exposed }, &fis);
+    try processSdlEvent(.window_exposed, &fis);
     try std.testing.expectEqual(@as(?bool, false), fis.window_occluded);
     try std.testing.expectEqual(@as(?bool, false), fis.window_minimized);
     try std.testing.expect(fis.window_needs_present);
 
     fis.window_needs_present = false;
-    try processSdlEvent(.{ .type = sdl.event_type.window_resized }, &fis);
+    try processSdlEvent(.window_resized, &fis);
     try std.testing.expect(fis.window_needs_present);
 }
 
@@ -758,12 +743,9 @@ test "processSdlEvent pinch-to-zoom touch gesture lifecycle and hermeticity" {
     defer fis.keys_pressed.deinit(allocator);
 
     // 1. Finger 1 down at (0.2, 0.5)
-    var evt1 = std.mem.zeroes(sdl.Event);
-    evt1.type = sdl.event_type.finger_down;
-    evt1.tfinger.fingerID = 101;
-    evt1.tfinger.x = 0.2;
-    evt1.tfinger.y = 0.5;
-    try processSdlEvent(evt1, &fis);
+    try processSdlEvent(.{
+        .finger_down = .{ .finger_id = 101, .x = 0.2, .y = 0.5 },
+    }, &fis);
 
     try std.testing.expectEqual(@as(u4, 1), fis.touch_tracker.count);
     try std.testing.expectEqual(
@@ -773,23 +755,17 @@ test "processSdlEvent pinch-to-zoom touch gesture lifecycle and hermeticity" {
     try std.testing.expectEqual(@as(f32, 0.0), fis.pinch_delta);
 
     // 2. Finger 2 down at (0.6, 0.5)
-    var evt2 = std.mem.zeroes(sdl.Event);
-    evt2.type = sdl.event_type.finger_down;
-    evt2.tfinger.fingerID = 102;
-    evt2.tfinger.x = 0.6;
-    evt2.tfinger.y = 0.5;
-    try processSdlEvent(evt2, &fis);
+    try processSdlEvent(.{
+        .finger_down = .{ .finger_id = 102, .x = 0.6, .y = 0.5 },
+    }, &fis);
 
     try std.testing.expectEqual(@as(u4, 2), fis.touch_tracker.count);
     try std.testing.expectEqual(@as(f32, 0.0), fis.touch_tracker.last_dist);
 
     // 3. First finger_motion: establishes baseline last_dist = 320px
-    var evt_m1 = std.mem.zeroes(sdl.Event);
-    evt_m1.type = sdl.event_type.finger_motion;
-    evt_m1.tfinger.fingerID = 102;
-    evt_m1.tfinger.x = 0.6;
-    evt_m1.tfinger.y = 0.5;
-    try processSdlEvent(evt_m1, &fis);
+    try processSdlEvent(.{
+        .finger_motion = .{ .finger_id = 102, .x = 0.6, .y = 0.5 },
+    }, &fis);
 
     try std.testing.expectApproxEqAbs(
         @as(f32, 320.0),
@@ -800,12 +776,9 @@ test "processSdlEvent pinch-to-zoom touch gesture lifecycle and hermeticity" {
 
     // 4. Second finger_motion: finger 2 moves to (0.8, 0.5) -> dist = 480px
     // delta = (480 - 320) / 320 = 0.5 (zoom in)
-    var evt_m2 = std.mem.zeroes(sdl.Event);
-    evt_m2.type = sdl.event_type.finger_motion;
-    evt_m2.tfinger.fingerID = 102;
-    evt_m2.tfinger.x = 0.8;
-    evt_m2.tfinger.y = 0.5;
-    try processSdlEvent(evt_m2, &fis);
+    try processSdlEvent(.{
+        .finger_motion = .{ .finger_id = 102, .x = 0.8, .y = 0.5 },
+    }, &fis);
 
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), fis.pinch_delta, 0.001);
     try std.testing.expectApproxEqAbs(
@@ -826,10 +799,9 @@ test "processSdlEvent pinch-to-zoom touch gesture lifecycle and hermeticity" {
     );
 
     // 5. Finger 1 up: drops count to 1, resets last_dist to 0
-    var evt_u1 = std.mem.zeroes(sdl.Event);
-    evt_u1.type = sdl.event_type.finger_up;
-    evt_u1.tfinger.fingerID = 101;
-    try processSdlEvent(evt_u1, &fis);
+    try processSdlEvent(.{
+        .finger_up = .{ .finger_id = 101, .x = 0.0, .y = 0.0 },
+    }, &fis);
 
     try std.testing.expectEqual(@as(u4, 1), fis.touch_tracker.count);
     try std.testing.expectEqual(@as(f32, 0.0), fis.touch_tracker.last_dist);
@@ -885,44 +857,37 @@ test "processSdlEvent quit priority, mouse, key_down, drop_file, and shown" {
 
     // window_close_requested -> .window_close, escalated by quit -> .terminate,
     // and never downgraded back by a later window_close_requested.
-    const close_evt: sdl.Event = .{
-        .type = sdl.event_type.window_close_requested,
-    };
-    try processSdlEvent(close_evt, &fis);
+    try processSdlEvent(.window_close_requested, &fis);
     try std.testing.expectEqual(
         state.QuitRequest.window_close,
         fis.quit_request,
     );
-    try processSdlEvent(.{ .type = sdl.event_type.quit }, &fis);
+    try processSdlEvent(.quit, &fis);
     try std.testing.expectEqual(state.QuitRequest.terminate, fis.quit_request);
-    try processSdlEvent(close_evt, &fis);
+    try processSdlEvent(.window_close_requested, &fis);
     try std.testing.expectEqual(state.QuitRequest.terminate, fis.quit_request);
 
     // mouse enter/leave and left vs non-left button clicks
-    try processSdlEvent(.{ .type = sdl.event_type.mouse_enter }, &fis);
+    try processSdlEvent(.mouse_enter, &fis);
     try std.testing.expect(fis.mouse_inside);
-    try processSdlEvent(.{ .type = sdl.event_type.mouse_leave }, &fis);
+    try processSdlEvent(.mouse_leave, &fis);
     try std.testing.expect(!fis.mouse_inside);
 
-    var rbtn = std.mem.zeroes(sdl.Event);
-    rbtn.type = sdl.event_type.mouse_button_down;
-    rbtn.button.button = sdl.mouse.left + 1;
-    try processSdlEvent(rbtn, &fis);
+    try processSdlEvent(
+        .{ .mouse_button_down = .{ .button = sdl.mouse.left + 1 } },
+        &fis,
+    );
     try std.testing.expect(!fis.mouse_left_clicked);
 
-    var lbtn = std.mem.zeroes(sdl.Event);
-    lbtn.type = sdl.event_type.mouse_button_down;
-    lbtn.button.button = sdl.mouse.left;
-    try processSdlEvent(lbtn, &fis);
+    try processSdlEvent(
+        .{ .mouse_button_down = .{ .button = sdl.mouse.left } },
+        &fis,
+    );
     try std.testing.expect(fis.mouse_left_clicked);
 
     // key_down appends mapped Key variants
-    var kd = std.mem.zeroes(sdl.Event);
-    kd.type = sdl.event_type.key_down;
-    kd.key.key = sdl.keys.kp_enter;
-    try processSdlEvent(kd, &fis);
-    kd.key.key = sdl.keys.key_q;
-    try processSdlEvent(kd, &fis);
+    try processSdlEvent(.{ .key_down = .{ .key = sdl.keys.kp_enter } }, &fis);
+    try processSdlEvent(.{ .key_down = .{ .key = sdl.keys.key_q } }, &fis);
     try std.testing.expectEqualSlices(
         Key,
         &[_]Key{ .return_key, .char_q },
@@ -930,10 +895,7 @@ test "processSdlEvent quit priority, mouse, key_down, drop_file, and shown" {
     );
 
     // drop_file duplicates the C-string into frame_allocator
-    var drop_evt = std.mem.zeroes(sdl.Event);
-    drop_evt.type = sdl.event_type.drop_file;
-    drop_evt.drop.data = "/tmp/dropped.png";
-    try processSdlEvent(drop_evt, &fis);
+    try processSdlEvent(.{ .drop_file = "/tmp/dropped.png" }, &fis);
     try std.testing.expectEqualStrings(
         "/tmp/dropped.png",
         fis.dropped_path_opt.?,
@@ -943,15 +905,12 @@ test "processSdlEvent quit priority, mouse, key_down, drop_file, and shown" {
     fis.window_minimized = true;
     fis.window_occluded = true;
     fis.window_needs_present = false;
-    try processSdlEvent(.{ .type = sdl.event_type.window_shown }, &fis);
+    try processSdlEvent(.window_shown, &fis);
     try std.testing.expectEqual(@as(?bool, false), fis.window_minimized);
     try std.testing.expectEqual(@as(?bool, false), fis.window_occluded);
     try std.testing.expect(fis.window_needs_present);
 
     fis.window_needs_present = false;
-    try processSdlEvent(
-        .{ .type = sdl.event_type.window_display_scale_changed },
-        &fis,
-    );
+    try processSdlEvent(.window_display_scale_changed, &fis);
     try std.testing.expect(fis.window_needs_present);
 }

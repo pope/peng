@@ -4,7 +4,131 @@ const std = @import("std");
 
 const c = c_pkg.c;
 
-pub const Event = c.SDL_Event; // ziglint-ignore: Z006
+/// Keyboard event payload carrying the SDL keycode.
+pub const KeyEvent = struct {
+    key: u32,
+};
+
+/// Mouse wheel scroll event payload with direction normalization flag.
+pub const MouseWheelEvent = struct {
+    x: f32,
+    y: f32,
+    flipped: bool,
+};
+
+/// Mouse button event payload carrying the 1-based SDL button identifier.
+pub const MouseButtonEvent = struct {
+    button: u32,
+};
+
+/// Normalized touch finger event payload.
+pub const TouchFingerEvent = struct {
+    finger_id: u64,
+    x: f32,
+    y: f32,
+};
+
+/// Trackpad pinch gesture scale event payload.
+pub const PinchEvent = struct {
+    scale: f32,
+};
+
+/// Native Zig tagged union wrapping SDL3 events without exposing `c.SDL_Event`.
+pub const Event = union(enum) {
+    quit,
+    window_shown,
+    window_exposed,
+    window_resized,
+    window_pixel_size_changed,
+    window_display_scale_changed,
+    window_minimized,
+    window_maximized,
+    window_restored,
+    mouse_enter,
+    mouse_leave,
+    window_close_requested,
+    window_occluded,
+    window_enter_fullscreen,
+    window_leave_fullscreen,
+    key_down: KeyEvent,
+    text_input: [:0]const u8,
+    drop_file: [:0]const u8,
+    mouse_wheel: MouseWheelEvent,
+    mouse_button_down: MouseButtonEvent,
+    finger_down: TouchFingerEvent,
+    finger_up: TouchFingerEvent,
+    finger_motion: TouchFingerEvent,
+    pinch_begin,
+    pinch_update: PinchEvent,
+    ignored,
+
+    fn fromC(raw: c.SDL_Event) Event {
+        return switch (raw.type) {
+            c.SDL_EVENT_QUIT => .quit,
+            c.SDL_EVENT_WINDOW_SHOWN => .window_shown,
+            c.SDL_EVENT_WINDOW_EXPOSED => .window_exposed,
+            c.SDL_EVENT_WINDOW_RESIZED => .window_resized,
+            c.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => .window_pixel_size_changed,
+            c.SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED => .window_display_scale_changed,
+            c.SDL_EVENT_WINDOW_MINIMIZED => .window_minimized,
+            c.SDL_EVENT_WINDOW_MAXIMIZED => .window_maximized,
+            c.SDL_EVENT_WINDOW_RESTORED => .window_restored,
+            c.SDL_EVENT_WINDOW_MOUSE_ENTER => .mouse_enter,
+            c.SDL_EVENT_WINDOW_MOUSE_LEAVE => .mouse_leave,
+            c.SDL_EVENT_WINDOW_CLOSE_REQUESTED => .window_close_requested,
+            c.SDL_EVENT_WINDOW_OCCLUDED => .window_occluded,
+            c.SDL_EVENT_WINDOW_ENTER_FULLSCREEN => .window_enter_fullscreen,
+            c.SDL_EVENT_WINDOW_LEAVE_FULLSCREEN => .window_leave_fullscreen,
+            c.SDL_EVENT_KEY_DOWN => .{
+                .key_down = .{ .key = raw.key.key },
+            },
+            c.SDL_EVENT_TEXT_INPUT => if (raw.text.text) |ptr|
+                .{ .text_input = std.mem.span(ptr) }
+            else
+                .ignored,
+            c.SDL_EVENT_DROP_FILE => if (raw.drop.data) |ptr|
+                .{ .drop_file = std.mem.span(ptr) }
+            else
+                .ignored,
+            c.SDL_EVENT_MOUSE_WHEEL => .{
+                .mouse_wheel = .{
+                    .x = raw.wheel.x,
+                    .y = raw.wheel.y,
+                    .flipped = (raw.wheel.direction == c.SDL_MOUSEWHEEL_FLIPPED),
+                },
+            },
+            c.SDL_EVENT_MOUSE_BUTTON_DOWN => .{
+                .mouse_button_down = .{ .button = raw.button.button },
+            },
+            c.SDL_EVENT_FINGER_DOWN => .{
+                .finger_down = .{
+                    .finger_id = raw.tfinger.fingerID,
+                    .x = raw.tfinger.x,
+                    .y = raw.tfinger.y,
+                },
+            },
+            c.SDL_EVENT_FINGER_UP => .{
+                .finger_up = .{
+                    .finger_id = raw.tfinger.fingerID,
+                    .x = raw.tfinger.x,
+                    .y = raw.tfinger.y,
+                },
+            },
+            c.SDL_EVENT_FINGER_MOTION => .{
+                .finger_motion = .{
+                    .finger_id = raw.tfinger.fingerID,
+                    .x = raw.tfinger.x,
+                    .y = raw.tfinger.y,
+                },
+            },
+            c.SDL_EVENT_PINCH_BEGIN => .pinch_begin,
+            c.SDL_EVENT_PINCH_UPDATE => .{
+                .pinch_update = .{ .scale = raw.pinch.scale },
+            },
+            else => .ignored,
+        };
+    }
+};
 
 /// SDL subsystem initialization bitflags.
 pub const init_flags = struct {
@@ -27,37 +151,6 @@ pub const mouse = struct {
     pub fn getState(x: *f32, y: *f32) u32 {
         return c.SDL_GetMouseState(x, y);
     }
-};
-
-/// Event type constants corresponding to SDL3 window, keyboard, touch, and input events.
-pub const event_type = struct {
-    pub const quit = c.SDL_EVENT_QUIT;
-    pub const window_shown = c.SDL_EVENT_WINDOW_SHOWN;
-    pub const window_exposed = c.SDL_EVENT_WINDOW_EXPOSED;
-    pub const window_resized = c.SDL_EVENT_WINDOW_RESIZED;
-    pub const window_pixel_size_changed =
-        c.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED;
-    pub const window_display_scale_changed =
-        c.SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED;
-    pub const window_minimized = c.SDL_EVENT_WINDOW_MINIMIZED;
-    pub const window_maximized = c.SDL_EVENT_WINDOW_MAXIMIZED;
-    pub const window_restored = c.SDL_EVENT_WINDOW_RESTORED;
-    pub const mouse_enter = c.SDL_EVENT_WINDOW_MOUSE_ENTER;
-    pub const mouse_leave = c.SDL_EVENT_WINDOW_MOUSE_LEAVE;
-    pub const window_close_requested = c.SDL_EVENT_WINDOW_CLOSE_REQUESTED;
-    pub const window_occluded = c.SDL_EVENT_WINDOW_OCCLUDED;
-    pub const window_enter_fullscreen = c.SDL_EVENT_WINDOW_ENTER_FULLSCREEN;
-    pub const window_leave_fullscreen = c.SDL_EVENT_WINDOW_LEAVE_FULLSCREEN;
-    pub const key_down = c.SDL_EVENT_KEY_DOWN;
-    pub const text_input = c.SDL_EVENT_TEXT_INPUT;
-    pub const drop_file = c.SDL_EVENT_DROP_FILE;
-    pub const mouse_wheel = c.SDL_EVENT_MOUSE_WHEEL;
-    pub const mouse_button_down = c.SDL_EVENT_MOUSE_BUTTON_DOWN;
-    pub const finger_down = c.SDL_EVENT_FINGER_DOWN;
-    pub const finger_up = c.SDL_EVENT_FINGER_UP;
-    pub const finger_motion = c.SDL_EVENT_FINGER_MOTION;
-    pub const pinch_begin = c.SDL_EVENT_PINCH_BEGIN;
-    pub const pinch_update = c.SDL_EVENT_PINCH_UPDATE;
 };
 
 /// SDL configuration hints interface.
@@ -283,19 +376,29 @@ pub fn pushUserEvent() bool {
     return c.SDL_PushEvent(&event);
 }
 
-/// Non-blockingly polls for currently pending events, returning `true` if an event was popped.
-pub fn pollEvent(event: *c.SDL_Event) bool {
-    return c.SDL_PollEvent(event);
+/// Non-blockingly polls for currently pending events, returning `true` if an
+/// event was popped. String payloads borrow from SDL until the next poll.
+pub fn pollEvent(event: *Event) bool {
+    var raw: c.SDL_Event = undefined;
+    if (!c.SDL_PollEvent(&raw)) return false;
+    event.* = Event.fromC(raw);
+    return true;
 }
 
 /// Blocks indefinitely until the next SDL event arrives.
-pub fn waitEvent(event: *c.SDL_Event) bool {
-    return c.SDL_WaitEvent(event);
+pub fn waitEvent(event: *Event) bool {
+    var raw: c.SDL_Event = undefined;
+    if (!c.SDL_WaitEvent(&raw)) return false;
+    event.* = Event.fromC(raw);
+    return true;
 }
 
 /// Blocks up to `timeout_ms` milliseconds waiting for the next SDL event.
-pub fn waitEventTimeout(event: *c.SDL_Event, timeout_ms: i32) bool {
-    return c.SDL_WaitEventTimeout(event, timeout_ms);
+pub fn waitEventTimeout(event: *Event, timeout_ms: i32) bool {
+    var raw: c.SDL_Event = undefined;
+    if (!c.SDL_WaitEventTimeout(&raw, timeout_ms)) return false;
+    event.* = Event.fromC(raw);
+    return true;
 }
 
 test "POSIX signal handler captures SIGINT and restores disposition on quit" {
