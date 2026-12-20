@@ -360,6 +360,17 @@ pub fn build(b: *std.Build) void {
             .{ .name = "vfs", .module = vfs_module },
         },
     );
+    const codecs_module = createInternalModule(
+        b,
+        target,
+        optimize,
+        "src/codecs/root.zig",
+        &.{
+            .{ .name = "deflate", .module = deflate_module },
+            .{ .name = "sdl", .module = sdl_module },
+            .{ .name = "termgfx", .module = termgfx_module },
+        },
+    );
     const gpu_module = createInternalModule(
         b,
         target,
@@ -533,8 +544,8 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{
+                .{ .name = "codecs", .module = codecs_module },
                 .{ .name = "config", .module = config_module },
-                .{ .name = "deflate", .module = deflate_module },
                 .{ .name = "preview", .module = preview_module },
                 .{ .name = "termgfx", .module = termgfx_module },
                 .{ .name = "thumbcache", .module = thumbcache_module },
@@ -561,8 +572,8 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "app", .module = app_module },
                 .{ .name = "cache", .module = cache_module },
+                .{ .name = "codecs", .module = codecs_module },
                 .{ .name = "config", .module = config_module },
-                .{ .name = "deflate", .module = deflate_module },
                 .{ .name = "geom", .module = geom_module },
                 .{ .name = "gpu", .module = gpu_module },
                 .{ .name = "intents", .module = intents_module },
@@ -774,6 +785,11 @@ pub fn build(b: *std.Build) void {
             .module = deflate_module,
             .step_name = "test-deflate",
             .step_desc = "Run deflate tests",
+        },
+        .{
+            .module = codecs_module,
+            .step_name = "test-codecs",
+            .step_desc = "Run codecs tests",
         },
         .{
             .module = termgfx_module,

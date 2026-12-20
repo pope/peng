@@ -6,7 +6,7 @@
 const app = @import("app");
 const app_config = @import("config");
 const cache = @import("cache");
-const deflate = @import("deflate");
+const codecs = @import("codecs");
 const geom = @import("geom");
 const gpu = @import("gpu");
 const intents = @import("intents");
@@ -30,7 +30,6 @@ const KittyPixelOffset = tui.encoder.KittyPixelOffset;
 const KittyTransferMode = termgfx.KittyTransferMode;
 const LogicalDims = geom.LogicalDims;
 const MappedReadback = gpu.readback.MappedReadback;
-const NativeCodecs = termgfx.NativeCodecs;
 const PacketBuildContext = gpu.pass.PacketBuildContext;
 const PhysicalDims = geom.PhysicalDims;
 const PngFilterType = gpu.readback.PngFilterType;
@@ -44,7 +43,6 @@ const ReadbackRegion = gpu.readback.ReadbackRegion;
 const RenderPacket = gpu.pass.RenderPacket;
 const RenderResources = gpu.graphics.RenderResources;
 const ResolvedTarget = termgfx.ResolvedTarget;
-const RgbaView = termgfx.RgbaView;
 const TermReadbackMode = gpu.pass.TermReadbackMode;
 const TextureRef = gpu.TextureRef;
 const TextureUploadId = state_pkg.TextureUploadId;
@@ -804,37 +802,6 @@ fn tryWriteDirectKittyLocal(
     }
 }
 
-fn encodeRgbaJpegViaSdl(
-    gpa: std.mem.Allocator,
-    rgba: RgbaView,
-    quality: u8,
-) !?[]u8 {
-    const w_i32 = std.math.cast(i32, rgba.dims.w) orelse
-        return error.InvalidDimensions;
-    const h_i32 = std.math.cast(i32, rgba.dims.h) orelse
-        return error.InvalidDimensions;
-    const pitch_i32 = std.math.cast(i32, rgba.pitch) orelse
-        return error.InvalidPitch;
-    const surf = sdl.Surface.createFrom(
-        w_i32,
-        h_i32,
-        sdl.PixelFormat.rgba32,
-        @constCast(rgba.pixels.ptr),
-        pitch_i32,
-    ) orelse return error.SurfaceCreationFailed;
-    defer surf.destroy();
-    return surf.encodeJpegAlloc(gpa, quality);
-}
-
-const tui_native_codecs: NativeCodecs = .{
-    .png_zlib = if (deflate.available) .{
-        .compress_zlib = deflate.zlibCompressAlloc,
-        .crc32_chunk = deflate.crc32Chunk,
-        .level = 1,
-    } else null,
-    .encode_jpeg = encodeRgbaJpegViaSdl,
-};
-
 fn notifyFrameEncoded(ctx: *anyopaque) void {
     const loop: *vaxis.Loop(TuiEvent) = @ptrCast(@alignCast(ctx));
     postTuiEvent(loop, .frame_encoded);
@@ -1250,7 +1217,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs.Run) !SessionExit {
     var encoder: FrameEncoder(RenderKey) = .{
         .gpa = gpa,
         .io = io,
-        .codecs = tui_native_codecs,
+        .codecs = codecs.nativeCodecs(),
         .on_complete = notifyFrameEncoded,
         .on_complete_ctx = @ptrCast(&loop),
     };

@@ -1,6 +1,6 @@
 const app_config = @import("config");
+const codecs = @import("codecs");
 const preview_mod = @import("preview");
-const deflate = @import("deflate");
 const std = @import("std");
 const termgfx = @import("termgfx");
 const thumbcache = @import("thumbcache");
@@ -263,12 +263,7 @@ pub fn main(init: std.process.Init) !void {
             }
 
             const rgba = surfaceRgbaViewOrExit(preview, target_path);
-            const png_backend: ?termgfx.PngZlibBackend =
-                if (deflate.available) .{
-                    .compress_zlib = deflate.zlibCompressAlloc,
-                    .crc32_chunk = deflate.crc32Chunk,
-                    .level = 1,
-                } else null;
+            const png_backend = codecs.pngZlibBackend();
             const png_bytes = termgfx.encodePngParallelAlloc(
                 gpa,
                 io,
