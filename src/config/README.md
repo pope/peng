@@ -43,7 +43,7 @@ The module consists of `src/config/root.zig` and `src/config/cli.zig`:
 
 - `options` merges `process_flags` (`help`, thumbnail cache, IPC/server lifecycle, `headless`, `test_mode`, `profile_startup`) with `intents.actions.action_cli_options` at compile time.
 - Every parser splits tokens with `flagparse.FlagToken.split`, supporting `--flag=value` on value-taking long flags and rejecting inline `=` values on boolean flags with `error.UnexpectedFlagValue`.
-- All four parsers honor `--` as an end-of-options separator so filenames starting with `-` parse as positional paths.
+- All five parsers honor `--` as an end-of-options separator so filenames starting with `-` parse as positional paths.
 - `parseArgsIterator` resolves `--ipc`, `--socket`, and `--server` into `IpcMode` (`.disabled`, `.pid_socket`, `.custom_socket`, or `.server`). It rejects socket paths at or above 104 bytes.
 - `parseIpcArgsIterator` stops parsing flags once the first IPC command word begins. Negative numbers (`adjust -0.25 1.2`) and subcommand flags pass verbatim into `command` (`\n`-terminated) and `command_args`.
 - When `-h` or `--help` appears after earlier options, every parser frees allocated strings before returning `.help`. Error paths rely on `errdefer` to avoid leaks.
@@ -62,5 +62,5 @@ The unit tests use `SliceIterator` with `std.testing.allocator` (verifying zero 
 
 - `CliTarget.appliesTo`, `findOptionFor` scope filtering, and `process_flags` uniqueness against `ProcessOptionId`.
 - Visibility of options and IPC commands in `main_help_text` and `ipc_help_text` (ensuring hidden `--test-mode` stays out of help output).
-- All `peng`, `peng-msg`, `peng-preview`, and `peng-precache` flags, aliases, `--flag=value` forms, `--` separators, and error cases.
+- All `peng`, `peng-tui`, `peng-msg`, `peng-preview`, and `peng-precache` flags, aliases, `--flag=value` forms, `--` separators, and error cases.
 - `parseDurationSeconds` suffixes (`s`, `m`, `h`, bare seconds, `0`, and invalid inputs).

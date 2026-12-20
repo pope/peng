@@ -100,4 +100,4 @@ Pure tests cover:
 - fallback scale dimensions, VRAM sizing, and staging cooldown math (`upload.zig`)
 - shelf packing, `TextCache` pages and resets, and `FontMeasurer` HiDPI and UTF-8 suffix handling (`text_cache.zig`)
 
-Headless GPU tests skip cleanly when no GPU device is available. They cover `BlurResources` transitions, `RenderResources` metrics and transient release, glyph staging cycling, and `UploadStagingBuffer` growth and idle decay. They also check RGB24 and BGR24 compute unpack, `appendImageCommand`, `OffscreenTarget` readback, and all four `executeOffscreenTermReadback` modes.
+Headless GPU tests skip cleanly when no GPU device is available. They cover `BlurResources` transitions, `RenderResources` metrics and transient release, glyph staging cycling, and `UploadStagingBuffer` growth and idle decay. They also check RGB24 and BGR24 compute unpack, `appendImageCommand`, `buildRenderPacket` (`ui_packet.zig`), `OffscreenTarget` readback, and all four `executeOffscreenTermReadback` modes.

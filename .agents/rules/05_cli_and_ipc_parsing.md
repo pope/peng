@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: '**/src/config/**, **/src/flagparse/**, **/src/ipc/**, **/src/intents/actions.zig, **/src/tui/cli.zig, **/src/*main.zig'
+globs: '**/src/config/**, **/src/flagparse/**, **/src/ipc/**, **/src/intents/actions.zig, **/src/*main.zig'
 description: >-
   CLI flag tokenization, --flag=value validation, lossless argv-to-IPC
   round-tripping, end-of-options (--) handling, and parse-error exits across

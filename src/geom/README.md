@@ -18,7 +18,7 @@ All public symbols live in `src/geom/root.zig`. Every type is a plain stack valu
 
 | Symbol                          | Role                                                                                                                                                                           |
 | :------------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PositiveDimsU32`               | Positive integer dimensions (`w`, `h`, default `800 x 600`). Provides `initClamped` and `parseWxH` (`<W>x<H>` or `<W>X<H>` with optional axis clamp).                          |
+| `PositiveDimsU32`               | Positive integer dimensions (`w`, `h`). Provides `initClamped` and `parseWxH` (`<W>x<H>` or `<W>X<H>` with optional axis clamp).                                               |
 | `DpiScale`                      | Per-axis display scale (`x`, `y`, default `1.0`). `DpiScale.init` replaces non-positive or non-finite values with `1.0`.                                                       |
 | `LogicalDims`, `PhysicalDims`   | Floating-point 2D sizes in logical points or physical pixels. Convert via `toPhysical` and `toLogical`. `PhysicalDims` adds `initPositive`, `asPositive`, and `toPositiveU32`. |
 | `LogicalPoint`, `PhysicalPoint` | Floating-point 2D coordinates in logical or physical space. `LogicalPoint` converts via `toPhysical`.                                                                          |

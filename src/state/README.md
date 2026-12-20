@@ -56,6 +56,7 @@ File layout in `src/state/`:
 - `navigation.zig`: playlist storage, `MediaId` indexing, triage wrapper, and directory arena management.
 - `viewport.zig`, `view_transform.zig`, and `zoom.zig`: viewport transforms, pan clamping, `PanMetrics`, UV crop math, and leaf zoom types (`ZoomFactor`, `ZoomDirection`).
 - `animation_state.zig` and `easing.zig`: static SoA channel arrays and curve evaluators.
+- `draw_list.zig`: backend-agnostic `UiDrawList` command buffer and `hasBlurredSurface`.
 - `interaction.zig`, `snackbar.zig`, `telemetry.zig`, and `types.zig`: hit-testing, notifications, metrics, and shared value types.
 
 `AnimationState` stores 6 channels (`palette_reveal`, `thumb_crossfade`, `title_overlay`, `snackbar`, `image_crossfade`, `edit_panel`) in parallel fixed arrays indexed by `@backingInt(channel)`. Two `u32` bitmasks (`active_mask` and `spring_mask`) let `tick(delta_ms)` skip idle channels with `@ctz`. Springs integrate an analytical critically-damped solution that keeps velocity across mid-flight reversals and settles once position delta falls below `0.002` and velocity below `0.01`.
@@ -83,6 +84,7 @@ The test suite covers these areas:
 - `NavigationState` SIMD ID lookups, u32 wraparound, triage persistence, and arena or capacity trimming.
 - `InteractionState` modal capture, hit-testing, and scroll clamping.
 - `SnackbarState` formatting, intent rules, `SlideshowMode`, `ScrollCadence`, and `PresentTracker` cadence latching.
+- `UiDrawList` command accumulation, infallible `popScissor()`, and blur surface detection (`draw_list.zig`).
 - `ViewportParams` pan clamping, zoom anchoring, `PanMetrics`, and `view_transform` geometry.
 
 Two deterministic PRNG property tests run inside `test-state`, and two fuzz targets are registered in `build.zig` under `zig build fuzz --fuzz=10K`:

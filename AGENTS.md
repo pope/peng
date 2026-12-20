@@ -62,7 +62,7 @@ ______________________________________________________________________
 ## 3. Frame Pipeline & Acyclic Package Boundaries (`src/`)
 
 - **Module Map & Per-Module Docs**:
-  - Read [`src/README.md`](src/README.md) for the 21-module layer DAG, direct
+  - Read [`src/README.md`](src/README.md) for the 23-module layer DAG, direct
     `build.zig` dependencies, and 7 composition roots (`src/*.zig`).
   - Read the relevant `src/<mod>/README.md` before changing a module's public
     API or boundaries, and update it when public APIs, dependencies, or
@@ -75,8 +75,8 @@ ______________________________________________________________________
     Hardware & Workers** (`sysSyncWindow` $\\to$ `sysProcessAssetUploads` $\\to$
     `sysUpdateCache`) $\\to$ **3. Render Snapshot**
     (`buildUiViewModel(*const AppState, *const RenderResources, now_ms)` $\\to$
-    `ui.layout.renderFrame`, recording next-frame hit rects on explicit
-    `*InteractionState`).
+    `ui.layout.buildFrame` $\\to$ `gpu.pass.executeFrame`, recording next-frame
+    hit rects on explicit `*InteractionState`).
   - **Intentional Pipeline Trade-Offs**: Pre-render sync (0-frame lag),
     data-plane CPU staging vs. pure-value `AppIntent`s, and overlapped
     cold-start/discrete scans are detailed in
@@ -85,8 +85,8 @@ ______________________________________________________________________
   - Pure packages (`flagparse`, `geom`, `vfs`, `probe`, `triage`, `intents`,
     `thumbcache`, `termgfx`, `palette`, `ipc`, `config`, `state`, `keymap`) MUST
     NOT import `sdl`.
-  - `ui` MUST NOT import `sdl`; `tui` MUST NOT import `sdl`, `gpu`, or `app`;
-    `app` MUST NOT import `ui`, `tui`, or `config`.
+  - `ui` MUST NOT import `sdl`, `gpu`, or `cache`; `tui` MUST NOT import `sdl`,
+    `gpu`, or `app`; `app` MUST NOT import `ui`, `tui`, or `config`.
   - Pure and engine packages MUST NOT import `app`. Only `src/viewer.zig`
     bridges `app` and `ui`.
   - Keep `sdl_c` private to `src/sdl/` and `deflate_c` private to

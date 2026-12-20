@@ -5,7 +5,8 @@ Each module directory contains its own `README.md` covering purpose, boundaries,
 
 ## Layer overview
 
-Dependencies flow strictly downward from composition roots to leaf modules.
+Dependencies form a strict downward DAG from composition roots to leaf modules.
+Layers describe dependency rank rather than adjacent-layer-only encapsulation: a higher-layer module may import any lower-layer module directly (for example, `app` imports `geom`, `vfs`, and `sdl` from Layer 0, while `ui` skips Layer 2 altogether to stay pure Zig with zero SDL or GPU dependencies).
 
 ```text
 Layer 4: Composition roots (src/*.zig)
@@ -34,7 +35,7 @@ Layer 0: Leaf primitives and private C wrappers
 - Every cross-module import uses a named package from `build.zig` (`@import("geom")`), never a relative file path.
 - Pure packages in layers 0 and 1 never import `sdl`. (`termgfx` links libc on non-Windows only for POSIX shared memory.)
 - No module imports `app`. `app` never imports `ui`, `tui`, or `config`.
-- `ui` never imports `sdl` directly. `tui` never imports `sdl`, `gpu`, or `app`.
+- `ui` never imports `sdl`, `gpu`, or `cache` (zero C libraries, zero shaders). `tui` never imports `sdl`, `gpu`, or `app`.
 - C translation units stay private inside their wrapper packages: `sdl_c` inside `src/sdl/`, and `deflate_c` inside `src/deflate/`.
 - Modules avoid cross-module proxy re-exports and type aliases.
 
@@ -104,6 +105,6 @@ Both `peng` and `peng-tui` drive `AppState` through the same unidirectional fram
 
 1. Ingest OS input (`input.pollFrameInput` or `tui.input.InputAccumulator`) and drain events from background workers (`app.drainWorkerEvents`) onto CPU cache state with zero GPU calls.
 2. Reduce intents (`app.systems.runUpdatePhase` Phase 2a) and sync window state, GPU uploads, and cache workers (Phase 2b).
-3. Render a read-only frame snapshot: `viewer.zig` builds `UiViewModel` for `ui.layout.renderFrame`, while `tui_main.zig` runs `gpu.pass.executeOffscreenTermReadback` and presents cells through `tui` and `vaxis`.
+3. Render a read-only frame snapshot: `viewer.zig` builds `UiViewModel` for `ui.layout.buildFrame` and submits the resulting `state.draw_list.UiDrawList` through `gpu.pass.executeFrame` (`gpu.ui_packet.buildRenderPacket`), while `tui_main.zig` runs `gpu.pass.executeOffscreenTermReadback` and presents cells through `tui` and `vaxis`.
 
 For deep details on each phase, see [app/README.md](app/README.md), [ui/README.md](ui/README.md), [gpu/README.md](gpu/README.md), and [tui/README.md](tui/README.md).

@@ -144,7 +144,7 @@ ______________________________________________________________________
   dimensions change dynamically due to side panels, animations, or DPI changes.
 
 - **Record Bounds During Layout & Query in `src/state/interaction.zig`**:
-  During the immediate-mode `RectCut` layout pass (`renderFrame`,
+  During the immediate-mode `RectCut` layout pass (`buildFrame`,
   `renderEditPanel`, `renderPalette`, `renderStatsOverlay`), record widget
   `FRect` bounds into `InteractionState` (`setSliderRects`, `setEditPanelRects`,
   `setPaletteModalRect`, `recordPaletteItem`, `setFloatingPanelRects`), and

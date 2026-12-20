@@ -78,8 +78,6 @@ File layout in `src/tui/`:
 
 `quality.zig` tracks an EMA (alpha 0.35) of `.full` frame turnaround times. It enters `.interactive` above 18 ms and exits at or below 14 ms. Motion snaps back to `.full` after 140 ms of idle time or immediately on image switch.
 
-`cli.zig` parses terminal viewer flags (`--protocol`, `--compress`, `--infobar`, `-s/--scale`, `--filter`, `--slideshow`, `--[no-]stack-raw-jpeg`, `--[no-]thumb-cache`, `--log-file`, `-h/--help`) using `flagparse.FlagToken`, supporting `--` and `--flag=value` forms.
-
 ## Testing
 
 Run the isolated module unit suite with:
@@ -88,11 +86,11 @@ Run the isolated module unit suite with:
 zig build test-tui
 ```
 
-`tui` has no registered fuzz targets in `build.zig`. Its headless unit suite tests all nine submodules:
+`tui` has no registered fuzz targets in `build.zig`. Its headless unit suite tests all ten submodules:
 
-- `cli.zig`: all CLI flags, `--` separators, `--flag=value` syntax, error rejection, and allocation-failure safety.
 - `input.zig`: Kitty CSI-u, legacy VT, mouse wheel/drag/release, and directional key-hold tracking.
 - `canvas.zig`: layout clamping, rotated AABBs, sub-rect pixel trimming, 4-pixel width alignment, and half-block cell blitting.
 - `infobar.zig` and `overlays.zig`: 3-section clipping, CJK width handling, UTF-8 sanitization, and palette/details/stats modal rendering.
 - `encoder.zig` and `present.zig`: off-thread encoding, coalescing, pool recycling, DEC 2026 sync framing, and one-shot transfer ownership.
 - `fence.zig` and `quality.zig`: `CSI 6 n` timeout/disable transitions and adaptive quality hysteresis.
+- `readback_plan.zig` and `render_key.zig`: GPU offload flags, aligned readback crops, and UI frame dirty hashing.

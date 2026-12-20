@@ -405,7 +405,7 @@ ______________________________________________________________________
 ## Architecture and implementation details
 
 Peng runs a unidirectional game-engine frame pipeline (`src/viewer.zig`,
-`src/app/systems/root.zig`) over an acyclic 21-package Zig module graph
+`src/app/systems/root.zig`) over an acyclic 23-package Zig module graph
 (`build.zig`) and a custom immediate-mode UI engine. See
 [src/README.md](src/README.md) for the layer map, dependency graph, composition
 roots, and per-module documentation.
@@ -415,7 +415,7 @@ Phase 1: Ingest          Phase 2a: Reduce Intents      Phase 2b: Sync Hardware &
 ┌─────────────────────┐  ┌──────────────────────────┐  ┌─────────────────────────────────┐  ┌──────────────────────────┐
 │ • pollFrameInput    │─▶│ • IPC / Palette / Keys   │─▶│ • sysSyncWindow                 │─▶│ • buildUiViewModel       │
 │ • drainWorkerEvents │  │ • Pointer Hits & Motion  │  │ • sysProcessAssetUploads (GPU)  │  │   (*const AppState)      │
-│   (O(1) MPSC swap,  │  │ • sysExecuteIntents      │  │ • sysUpdateCache (DecodeMode &  │  │ • ui.layout.renderFrame  │
+│   (O(1) MPSC swap,  │  │ • sysExecuteIntents      │  │ • sysUpdateCache (DecodeMode &  │  │ • ui.layout.buildFrame   │
 │    CPU staging)     │  │   (single-pass reducer)  │  │   DecodePriority workers)       │  │ • 2-pass RenderPacket    │
 └─────────────────────┘  └──────────────────────────┘  └─────────────────────────────────┘  └──────────────────────────┘
 ```
@@ -431,16 +431,16 @@ per-slot atomic `job_epochs`.
 
 #### Decoupled simulation and UI (`app` and `ui`)
 
-`app` and `ui` are sibling modules. `app` never imports `ui`, and `ui` links
-against neither SDL nor `core`. `src/viewer.zig` bridges them with an immutable
-`UiViewModel` snapshot (`*const AppState`) and explicit `*InteractionState` hit
-rects.
+`app` and `ui` are sibling modules. `app` never imports `ui`, and `ui` has zero
+SDL, GPU, cache, or shader dependencies. `src/viewer.zig` bridges them with an
+immutable `UiViewModel` snapshot (`*const AppState`) and explicit
+`*InteractionState` hit rects.
 
 #### Same-frame GPU uploads
 
 `sysProcessAssetUploads` and `sysUpdateCache` run at the end of Phase 2, right
-before `renderFrame`. CPU-staged thumbnails and full surfaces upload to VRAM and
-draw on the same frame without an extra frame of latency.
+before `buildFrame` and `executeFrame`. CPU-staged thumbnails and full surfaces
+upload to VRAM and draw on the same frame without an extra frame of latency.
 
 #### Control-plane and data-plane separation
 

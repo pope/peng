@@ -26,11 +26,11 @@ Parsing and formatting functions are pure and thread-safe. Socket I/O and `Socke
 
 ## Main public API
 
-All public symbols live in `src/ipc/root.zig`:
+Primary symbols live in `src/ipc/root.zig`, with pure preview client subcommand parsing in `src/ipc/preview_client.zig`:
 
 | Symbol                                                                                                                                                      | Role and lifetime contract                                                                                                                                                                                                                    |
 | :---------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `resolveDefaultSocketPath`                                                                                                                                  | Resolves `$XDG_RUNTIME_DIR/peng.sock`, `/tmp/peng-$UID.sock`, `$TMPDIR/peng.sock` (macOS), or `%TEMP%\peng.sock` (Windows). Caller frees returned `[]u8`.                                                                                     |
+| `resolveDefaultSocketPath`, `max_socket_path_len`                                                                                                           | Resolves `$XDG_RUNTIME_DIR/peng.sock`, `/tmp/peng-$UID.sock`, `$TMPDIR/peng.sock` (macOS), or `%TEMP%\peng.sock` (Windows). Caller frees returned `[]u8`. `max_socket_path_len` is `104`.                                                     |
 | `SocketLock`, `formatLockPath`                                                                                                                              | Non-blocking exclusive file lock (`tryAcquire`, `release`) over `<socket_path>.lock` or `<socket_path>.spawn.lock`. OS releases the lock on exit.                                                                                             |
 | `IpcServer`                                                                                                                                                 | Heap-allocated server handle (`init`, `tryAcquireLock`, `deinit`). `deinit` wakes and joins `thread`, releases `lock`, and frees `socket_path` and `self`.                                                                                    |
 | `IpcCommandData`                                                                                                                                            | Queued request pair holding a raw command slice and open client `std.Io.net.Stream`.                                                                                                                                                          |
@@ -45,7 +45,7 @@ All public symbols live in `src/ipc/root.zig`:
 
 ## Key internals
 
-The entire module is implemented in `src/ipc/root.zig`. Important wire and parser contracts:
+The module splits between `src/ipc/root.zig` (sockets, wire protocol, server/client I/O) and `src/ipc/preview_client.zig` (preview subcommand flag parsing and canonical rewriting). Important wire and parser contracts:
 
 - Socket paths are capped below `max_socket_path_len` (104 bytes) so `sockaddr_un.sun_path` retains space for its NUL terminator on Linux and macOS.
 - Request lines are plain UTF-8 command words ending in `\n`. Numeric float arguments reject `NaN`, `Inf`, and tokens longer than 128 bytes.
@@ -54,7 +54,7 @@ The entire module is implemented in `src/ipc/root.zig`. Important wire and parse
 - `isAllowedWhenHidden` enforces an exhaustive switch allowing only `open`, `preview`, `selections`, `clear_selections`, `close`, and `quit` while a resident server window is hidden.
 - `parsePreviewCommand` parses flags (`--clear`/`-c`, `--size`, `--format`, `--output`/`-o`, `--`) using `flagparse.FlagToken`. When `--size` and `--` are absent, it accepts legacy positional `W H <path>` dimensions, clamps sizes to `4096`, and rejects `\r` or `\n` in paths.
 - Responses are single-line JSON objects emitted via `std.json.Stringify` so arbitrary paths and error strings are escaped safely.
-- `isErrorResponse` parses `{ ok: bool }` with `ignore_unknown_fields = true` inside a 256-byte stack `FixedBufferAllocator`, treating malformed or truncated JSON as errors.
+- `isErrorResponse` scans the reply with `std.json.Scanner` through `.end_of_document` to read top-level `"ok"`, handling arbitrarily large valid JSON replies while rejecting malformed or truncated JSON.
 - `readLineTimeout` and `readLineTimeoutAlloc` return `null` on clean initial EOF and `error.EndOfStream` on a mid-line disconnect. They return `error.Timeout` on deadline expiry and `error.BufferOverflow` past the buffer or 16 MiB cap.
 
 ## Testing

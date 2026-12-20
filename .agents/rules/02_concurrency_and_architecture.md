@@ -23,7 +23,7 @@ description: >-
   collections, and only `navigation` and `palette` own bounded CPU arenas).
 - **Read-Only Phase 3 Boundary**: `src/viewer.zig` builds an immutable
   `UiViewModel` via `buildUiViewModel(*const AppState, *const RenderResources, now_ms)`
-  between Phase 2 and Phase 3. Phase 3 (`renderFrame` -> `buildRenderPacket` ->
+  between Phase 2 and Phase 3. Phase 3 (`buildFrame` -> `buildRenderPacket` ->
   `executeFrame`) MUST NEVER mutate app state, window state, or intents.
 
 ## 2. 3-Phase Frame Pipeline, Clock & Intent Registry
@@ -53,7 +53,7 @@ description: >-
   - Complete visible frames in `updateFrame` call
     `app_state.frame_metrics.present.settle(input.now_ms)` before
     `buildUiViewModel` and record phase timings + `swapchain_present_ts`
-    (`reset` on `hideWindow`/`.hidden`). Keep `ui.layout.renderFrame`
+    (`reset` on `hideWindow`/`.hidden`). Keep `ui.layout.buildFrame`
     clock-free, and exclude `swapchain_wait_ms` from `FrameSample.totalMs()`.
 - **Unified `std.Io.Clock.awake` Rule**: Every clock read uses
   `std.Io.Clock.awake.now(io)` (`sdl` wraps zero C timers). Thread logical
@@ -62,7 +62,7 @@ description: >-
   `src/ui/` 100% clock-free (`RenderResources.io` supplies `src/gpu/pass.zig`).
 - **Intentional Pipeline Trade-Offs (Preserve)**:
   1. *Pre-Render Sync*: `sysProcessAssetUploads` and `sysUpdateCache` run right
-     *before* `renderFrame` for 0-frame GPU promotion lag.
+     *before* `buildFrame` and `executeFrame` for 0-frame GPU promotion lag.
   2. *Data-Plane vs Control-Plane*: Only `ipc_command` pushes `AppIntent`s;
      decoded `sdl.Surface` and scan payloads stage onto CPU state in
      `drainWorkerEvents` so `AppIntent` stays pure value data.
