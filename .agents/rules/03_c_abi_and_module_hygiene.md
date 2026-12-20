@@ -16,9 +16,13 @@ description: >-
 
 ## 1. C-ABI Encapsulation & Hot-Reload Boundaries
 
-- **Private C Translation Units**: Keep `sdl_c` private to `src/sdl/` (via
-  private `src/sdl/c.zig`) and `deflate_c` private to `src/deflate/root.zig`.
-  Never import `sdl_c` or `deflate_c` outside their wrapper packages.
+- **Private C Translation Units & Layer 2 FFI Fencing**: Keep `sdl_c` private
+  to `src/sdl/` (via private `src/sdl/c.zig`) and `deflate_c` private to
+  `src/deflate/root.zig`. Never import `sdl_c` or `deflate_c` outside their
+  wrapper packages. Only Layer 2 adapters (`codecs`, `decode`, `gpu`, `input`,
+  `preview`, `thumbencode`, `window`) may import `sdl` or `deflate`; Layer 3
+  modules and Layer 4 composition roots must not import `sdl`, `deflate`, or
+  `cache` directly (enforced by `tools/lint_agent_artifacts.py`).
 - **Native Zig Types**: Wrap C handles and structs in native Zig types
   (`src/geom/` converted at the `src/sdl/` boundary; `pub const FRect = c.SDL_FRect;`
   is forbidden).

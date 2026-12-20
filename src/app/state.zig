@@ -2787,7 +2787,7 @@ test "AppState.computeFrameWaitStrategy polls visible GPU window on motion" {
     state.display = .{
         .visible = .{
             .windowed = .{
-                .handle = .fromSdl(win_setup.window),
+                .handle = win_setup.window,
             },
         },
     };

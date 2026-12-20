@@ -1,55 +1,66 @@
 # Source architecture
 
-Peng organizes its source code into an acyclic graph of 25 Zig modules wired in `build.zig`, plus 7 top-level composition roots in `src/`.
+Peng organizes its source code into an acyclic graph of 26 Zig modules wired in `build.zig`, plus 7 top-level composition roots in `src/`.
 Each module directory contains its own `README.md` covering purpose, boundaries, public API, internals, and test commands.
 
 ## Layer overview
 
 Dependencies form a strict downward DAG from composition roots to leaf modules.
-Layers describe dependency rank rather than adjacent-layer-only encapsulation: a higher-layer module may import any lower-layer module directly (for example, `app` imports `geom`, `vfs`, and `sdl` from Layer 0, while `ui` skips Layer 2 altogether to stay pure Zig with zero SDL or GPU dependencies).
+Pure foundation and domain packages remain importable from any higher layer without proxy re-exports.
+FFI capability wrappers (`sdl`, `deflate`) are fenced strictly behind Layer 2 adapters.
 
 ```text
 Layer 4: Composition roots (src/*.zig)
-  peng (main.zig + viewer.zig), peng-tui (tui_main.zig), peng-msg,
-  peng-preview, peng-precache, peng-test-runner
+  peng (main.zig + viewer.zig), peng-tui, peng-msg, peng-preview,
+  peng-precache, peng-test-runner  (zero direct sdl, deflate, or cache)
         │
         ▼
 Layer 3: Presentation and orchestration
-  app (simulation, systems, workers)   ui (GUI)   tui (terminal UI)
-        │                                 │            │
-        ▼                                 ▼            ▼
-Layer 2: Engine and hardware adapters
-  gpu (pipelines, shaders, text atlas)   cache   thumbencode   preview   input
+  app (zero sdl)          ui (zero sdl/gpu/cache)     tui (zero sdl/gpu/app)
+        │                        │                           │
+        ▼                        ▼                           ▼
+Layer 2: Hardware, codec, and OS adapters (ONLY layer importing sdl or deflate)
+  decode   codecs   thumbencode   window   input   gpu   cache   preview
+        │                                                │
+        ▼                                                ▼
+Layer 1: Pure domain packages                     Layer 0b: FFI wrappers
+  state   config   ipc   palette   termgfx          sdl (sdl_c)
+  thumbcache   intents   triage   probe   keymap    deflate (deflate_c)
         │
         ▼
-Layer 1: Pure domain packages (zero SDL)
-  state   config   ipc   palette   termgfx   thumbcache   intents   triage   probe
-        │
-        ▼
-Layer 0: Leaf primitives and private C wrappers
-  flagparse   geom   vfs   |   sdl (sdl_c)   deflate (deflate_c)
+Layer 0a: Pure foundation (importable anywhere)
+  flagparse   geom   vfs
 ```
 
 ## Module boundary rules
 
 - Every cross-module import uses a named package from `build.zig` (`@import("geom")`), never a relative file path.
-- Pure packages in layers 0 and 1 never import `sdl`. (`termgfx` links libc on non-Windows only for POSIX shared memory.)
+- Only Layer 2 adapters (`codecs`, `decode`, `gpu`, `input`, `preview`, `thumbencode`, `window`) may import `sdl` or `deflate`. No Layer 3 module or Layer 4 composition root imports `sdl` or `deflate`.
+- No Layer 4 composition root or `viewer_lib` imports `cache` directly.
+- Pure packages in Layers 0a and 1 never import `sdl`. (`termgfx` links libc on non-Windows only for POSIX shared memory.)
 - No module imports `app`. `app` never imports `ui`, `tui`, or `config`.
 - `ui` never imports `sdl`, `gpu`, or `cache` (zero C libraries, zero shaders). `tui` never imports `sdl`, `gpu`, or `app`.
 - C translation units stay private inside their wrapper packages: `sdl_c` inside `src/sdl/`, and `deflate_c` inside `src/deflate/`.
 - Modules avoid cross-module proxy re-exports and type aliases.
 
+`tools/lint_agent_artifacts.py` audits `build.zig` automatically to enforce the Layer 2 FFI fencing and Layer 4 `cache` boundary rules.
+
 ## Module index
 
-### Layer 0: Leaf primitives and C wrappers
+### Layer 0a: Pure foundation
 
-| Module                           | Direct dependencies       | Role                                                     | Test command               |
-| :------------------------------- | :------------------------ | :------------------------------------------------------- | :------------------------- |
-| [flagparse](flagparse/README.md) | None                      | `--flag=value` splitting and flag classification         | `zig build test-flagparse` |
-| [geom](geom/README.md)           | None                      | 2D geometry, DPI wrappers, `FRect` `RectCut`, `UvRect`   | `zig build test-geom`      |
-| [vfs](vfs/README.md)             | None                      | Directory scanning, CBZ ZIP seeking, RAW+JPEG pairing    | `zig build test-vfs`       |
-| [deflate](deflate/README.md)     | `deflate_c` (non-Windows) | Optional `libdeflate` zlib compression and CRC32 wrapper | `zig build test-deflate`   |
-| [sdl](sdl/README.md)             | `sdl_c`                   | SDL3, SDL3_ttf, SDL3_image, and `libturbojpeg` C wrapper | `zig build test-sdl`       |
+| Module                           | Direct dependencies | Role                                                   | Test command               |
+| :------------------------------- | :------------------ | :----------------------------------------------------- | :------------------------- |
+| [flagparse](flagparse/README.md) | None                | `--flag=value` splitting and flag classification       | `zig build test-flagparse` |
+| [geom](geom/README.md)           | None                | 2D geometry, DPI wrappers, `FRect` `RectCut`, `UvRect` | `zig build test-geom`      |
+| [vfs](vfs/README.md)             | None                | Directory scanning, CBZ ZIP seeking, RAW+JPEG pairing  | `zig build test-vfs`       |
+
+### Layer 0b: FFI capability wrappers (Layer 2 only)
+
+| Module                       | Direct dependencies       | Role                                                     | Test command             |
+| :--------------------------- | :------------------------ | :------------------------------------------------------- | :----------------------- |
+| [deflate](deflate/README.md) | `deflate_c` (non-Windows) | Optional `libdeflate` zlib compression and CRC32 wrapper | `zig build test-deflate` |
+| [sdl](sdl/README.md)         | `sdl_c`                   | SDL3, SDL3_ttf, SDL3_image, and `libturbojpeg` C wrapper | `zig build test-sdl`     |
 
 ### Layer 1: Pure domain packages
 

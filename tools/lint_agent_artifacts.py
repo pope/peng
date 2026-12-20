@@ -160,6 +160,71 @@ def check_links_and_paths(
                 errors.append(f"{rel}:{line_no}: missing referenced path '{token}'")
 
 
+LAYER_2_ADAPTERS = frozenset(
+    {
+        "codecs",
+        "decode",
+        "gpu",
+        "input",
+        "preview",
+        "thumbencode",
+        "window",
+    }
+)
+FFI_WRAPPERS = frozenset({"sdl", "deflate"})
+
+INTERNAL_MOD_RE = re.compile(
+    r"const\s+([a-z0-9_]+)_module\s*=\s*createInternalModule\((.*?)\);",
+    re.DOTALL,
+)
+ARTIFACT_RE = re.compile(
+    r'add(?:Executable|Library)\(\.\{(.*?)\.name\s*=\s*"([^"]+)"(.*?)\}\);',
+    re.DOTALL,
+)
+IMPORT_NAME_RE = re.compile(r'\.name\s*=\s*"([^"]+)"')
+IMPORTS_BLOCK_RE = re.compile(r"\.imports\s*=\s*&\.\{(.*?)\}", re.DOTALL)
+
+
+def check_build_boundaries(repo_root: Path, errors: list[str]) -> None:
+    build_zig = repo_root / "build.zig"
+    if not build_zig.is_file():
+        errors.append("build.zig: missing build.zig")
+        return
+
+    text = build_zig.read_text(encoding="utf-8")
+
+    for match in INTERNAL_MOD_RE.finditer(text):
+        mod_name = match.group(1)
+        body = match.group(2)
+        deps = IMPORT_NAME_RE.findall(body)
+        if mod_name not in LAYER_2_ADAPTERS:
+            for dep in deps:
+                if dep in FFI_WRAPPERS:
+                    errors.append(
+                        f"build.zig: module '{mod_name}' imports FFI wrapper "
+                        f"'{dep}' (only Layer 2 adapters may import sdl/deflate)"
+                    )
+
+    for match in ARTIFACT_RE.finditer(text):
+        art_name = match.group(2)
+        body = match.group(3)
+        imp_match = IMPORTS_BLOCK_RE.search(body)
+        if imp_match is None:
+            continue
+        deps = IMPORT_NAME_RE.findall(imp_match.group(1))
+        for dep in deps:
+            if dep in FFI_WRAPPERS:
+                errors.append(
+                    f"build.zig: artifact '{art_name}' imports FFI wrapper "
+                    f"'{dep}' (Layer 4 must go through Layer 2 adapters)"
+                )
+            if dep == "cache":
+                errors.append(
+                    f"build.zig: artifact '{art_name}' imports 'cache' "
+                    f"directly (Layer 4 must use app snapshots)"
+                )
+
+
 def lint_repo(repo_root: Path) -> list[str]:
     errors: list[str] = []
     agents_md = repo_root / "AGENTS.md"
@@ -177,6 +242,7 @@ def lint_repo(repo_root: Path) -> list[str]:
         check_links_and_paths(repo_root, agents_md, text, errors)
 
     if not agents_dir.is_dir():
+        check_build_boundaries(repo_root, errors)
         return errors
 
     for rule_file in sorted((agents_dir / "rules").glob("*.md")):
@@ -272,6 +338,7 @@ def lint_repo(repo_root: Path) -> list[str]:
                         errors.append(f"{rel}: unknown Antigravity tool {tool!r}")
         check_links_and_paths(repo_root, agent_file, text, errors)
 
+    check_build_boundaries(repo_root, errors)
     return errors
 
 

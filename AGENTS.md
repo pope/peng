@@ -86,6 +86,10 @@ ______________________________________________________________________
   - Pure packages (`flagparse`, `geom`, `vfs`, `probe`, `triage`, `intents`,
     `thumbcache`, `termgfx`, `palette`, `ipc`, `config`, `state`, `keymap`) MUST
     NOT import `sdl`.
+  - Only Layer 2 adapters (`codecs`, `decode`, `gpu`, `input`, `preview`,
+    `thumbencode`, `window`) may import `sdl` or `deflate`. No Layer 3 module or
+    Layer 4 composition root may import `sdl`, `deflate`, or `cache` (enforced
+    by `tools/lint_agent_artifacts.py`).
   - `ui` MUST NOT import `sdl`, `gpu`, or `cache`; `tui` MUST NOT import `sdl`,
     `gpu`, or `app`; `app` MUST NOT import `ui`, `tui`, or `config`.
   - Pure and engine packages MUST NOT import `app`. Only `src/viewer.zig`
