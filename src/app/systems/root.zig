@@ -5,32 +5,40 @@ const std = @import("std");
 const AppState = state_mod.AppState;
 const FrameInput = state_pkg.FrameInput;
 
-pub const animation = @import("animation.zig");
-pub const asset_upload = @import("asset_upload.zig");
-pub const cache = @import("cache.zig");
-pub const context = @import("context.zig");
-pub const input = @import("input.zig");
-pub const intents = @import("intents.zig");
-pub const ipc = @import("ipc.zig");
-pub const palette_input = @import("palette_input.zig");
-pub const slideshow = @import("slideshow.zig");
-pub const ui_interactions = @import("ui_interactions.zig");
-pub const viewport = @import("viewport.zig");
-pub const window = @import("window.zig");
+const animation = @import("animation.zig");
+const asset_upload = @import("asset_upload.zig");
+const cache = @import("cache.zig");
+const context = @import("context.zig");
+const input = @import("input.zig");
+const intents = @import("intents.zig");
+const ipc = @import("ipc.zig");
+const palette_input = @import("palette_input.zig");
+const slideshow = @import("slideshow.zig");
+const ui_interactions = @import("ui_interactions.zig");
+const viewport = @import("viewport.zig");
+const window = @import("window.zig");
 
+/// Per-frame context passed to each system in `runUpdatePhase`.
 pub const FrameContext = context.FrameContext;
-pub const sysExecuteIntents = intents.sysExecuteIntents;
-pub const sysExecuteIpcCommands = ipc.sysExecuteIpcCommands;
-pub const sysProcessAssetUploads = asset_upload.sysProcessAssetUploads;
-pub const sysProcessInput = input.sysProcessInput;
-pub const sysProcessPaletteInput = palette_input.sysProcessPaletteInput;
-pub const sysProcessUiInteractions = ui_interactions.sysProcessUiInteractions;
-pub const sysSyncWindow = window.sysSyncWindow;
-pub const sysSyncWindowVisibility = window.sysSyncWindowVisibility;
-pub const sysUpdateAnimations = animation.sysUpdateAnimations;
-pub const sysUpdateCache = cache.sysUpdateCache;
-pub const sysUpdateSlideshow = slideshow.sysUpdateSlideshow;
-pub const sysUpdateViewport = viewport.sysUpdateViewport;
+const sysExecuteIntents = intents.sysExecuteIntents;
+const sysExecuteIpcCommands = ipc.sysExecuteIpcCommands;
+const sysProcessAssetUploads = asset_upload.sysProcessAssetUploads;
+const sysProcessInput = input.sysProcessInput;
+const sysProcessPaletteInput = palette_input.sysProcessPaletteInput;
+const sysProcessUiInteractions = ui_interactions.sysProcessUiInteractions;
+const sysSyncWindow = window.sysSyncWindow;
+const sysSyncWindowVisibility = window.sysSyncWindowVisibility;
+const sysUpdateAnimations = animation.sysUpdateAnimations;
+const sysUpdateCache = cache.sysUpdateCache;
+const sysUpdateSlideshow = slideshow.sysUpdateSlideshow;
+const sysUpdateViewport = viewport.sysUpdateViewport;
+
+/// Behavioral options controlling one invocation of `runUpdatePhase`.
+pub const UpdateOptions = struct {
+    /// When true, settles active animations and resets zoom tap state after
+    /// Phase 2b sync (used in headless and test runs).
+    settle_animations: bool = false,
+};
 
 /// Active CPU timings in milliseconds for Phase 2a (intent reduction) and
 /// Phase 2b (window sync, GPU asset uploads, cache management, and settle).
@@ -46,7 +54,7 @@ pub fn runUpdatePhase(
     app_state: *AppState,
     input_frame: FrameInput,
     frame_allocator: std.mem.Allocator,
-    parsed_test_mode: bool,
+    options: UpdateOptions,
 ) !UpdatePhaseTimings {
     const ctx: FrameContext = .{
         .state = app_state,
@@ -152,7 +160,7 @@ pub fn runUpdatePhase(
             },
             .none => {},
         }
-    } else if (parsed_test_mode) {
+    } else if (options.settle_animations) {
         app_state.viewer.animations.settleAll();
         app_state.viewer.zoom_controller.reset();
     }
@@ -179,16 +187,16 @@ pub fn runUpdatePhase(
 }
 
 test {
-    _ = @import("animation.zig");
-    _ = @import("asset_upload.zig");
-    _ = @import("cache.zig");
-    _ = @import("context.zig");
-    _ = @import("input.zig");
-    _ = @import("intents.zig");
-    _ = @import("ipc.zig");
-    _ = @import("palette_input.zig");
-    _ = @import("slideshow.zig");
-    _ = @import("ui_interactions.zig");
-    _ = @import("viewport.zig");
-    _ = @import("window.zig");
+    _ = animation;
+    _ = asset_upload;
+    _ = cache;
+    _ = context;
+    _ = input;
+    _ = intents;
+    _ = ipc;
+    _ = palette_input;
+    _ = slideshow;
+    _ = ui_interactions;
+    _ = viewport;
+    _ = window;
 }

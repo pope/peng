@@ -152,7 +152,7 @@ pub fn updateFrame(
         app_state,
         input,
         frame_allocator,
-        parsed_test_mode or parsed_headless,
+        .{ .settle_animations = parsed_test_mode or parsed_headless },
     );
     app_state.updateServerIdleShutdown(
         input.now_ms,
@@ -776,27 +776,31 @@ fn buildUiViewModel(
 //////////////////////////////////////////////////////////////////////////////
 // C Exports for Hot Reloading Dynamic Library Boundary
 
-/// Core exported frame loop entrypoint called per tick by the hot-reloading
-/// host.
-export fn viewerUpdate(
+/// C-ABI host frame context passed to `viewerUpdate` across the hot-reload
+/// boundary. Must match `LibViewer.HostFrameContext` in `src/main.zig`.
+pub const HostFrameContext = extern struct {
     app_state: *AppState,
-    window: sdl.Window,
+    window: *sdl.Window,
     resources_opt: ?*RenderResources,
     sw_presenter: ?*SoftwarePresenter,
     parsed_headless: bool,
     parsed_test_mode: bool,
     frame_arena: *std.heap.ArenaAllocator,
     last_time: *u64,
-) callconv(.c) void {
+};
+
+/// Core exported frame loop entrypoint called per tick by the hot-reloading
+/// host.
+export fn viewerUpdate(host: *HostFrameContext) callconv(.c) void {
     updateFrame(
-        app_state,
-        window,
-        resources_opt,
-        sw_presenter,
-        parsed_headless,
-        parsed_test_mode,
-        frame_arena,
-        last_time,
+        host.app_state,
+        host.window.*,
+        host.resources_opt,
+        host.sw_presenter,
+        host.parsed_headless,
+        host.parsed_test_mode,
+        host.frame_arena,
+        host.last_time,
     ) catch |err| {
         std.log.err("Viewer update frame error: {}", .{err});
     };

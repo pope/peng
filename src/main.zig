@@ -22,16 +22,19 @@ const LibViewer = struct {
     };
     const lib_name = "zig-out/lib/libviewer." ++ lib_ext;
 
-    const UpdateFn = *const fn (
+    /// C-ABI host frame context matching `viewer.HostFrameContext`.
+    const HostFrameContext = extern struct {
         app_state: *app.state.AppState,
-        window: sdl.Window,
-        resources: ?*gpu.graphics.RenderResources,
+        window: *sdl.Window,
+        resources_opt: ?*gpu.graphics.RenderResources,
         sw_presenter: ?*sdl.SoftwarePresenter,
         parsed_headless: bool,
         parsed_test_mode: bool,
         frame_arena: *std.heap.ArenaAllocator,
         last_time: *u64,
-    ) callconv(.c) void;
+    };
+
+    const UpdateFn = *const fn (host: *HostFrameContext) callconv(.c) void;
 
     const LoadedLib = struct {
         handle: std.DynLib,
@@ -773,16 +776,17 @@ fn runMainLoop(ctx: *AppGraphicsAndState) !void {
                     .software_boot => |*b| &b.presenter,
                     .gpu_ready => null,
                 };
-                lib.update(
-                    &ctx.state,
-                    ctx.window,
-                    res_ptr,
-                    sw_ptr,
-                    ctx.parsed.headless,
-                    ctx.parsed.test_mode,
-                    &frame_arena,
-                    &last_time,
-                );
+                var host_ctx: LibViewer.HostFrameContext = .{
+                    .app_state = &ctx.state,
+                    .window = &ctx.window,
+                    .resources_opt = res_ptr,
+                    .sw_presenter = sw_ptr,
+                    .parsed_headless = ctx.parsed.headless,
+                    .parsed_test_mode = ctx.parsed.test_mode,
+                    .frame_arena = &frame_arena,
+                    .last_time = &last_time,
+                };
+                lib.update(&host_ctx);
             } else {
                 if (sdl.events.consumeTerminateSignal()) {
                     ctx.state.viewer.running = false;

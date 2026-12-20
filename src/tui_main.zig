@@ -1470,7 +1470,7 @@ const TuiSession = struct {
             self.app_state,
             frame_input,
             frame_alloc,
-            false,
+            .{},
         );
         if (!self.app_state.viewer.running) return false;
 
