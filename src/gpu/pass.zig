@@ -12,6 +12,7 @@ const render_image = @import("render_image.zig");
 const sdl = @import("sdl");
 const state = @import("state");
 const std = @import("std");
+const window_pkg = @import("window");
 
 const BaseSceneHash = graphics.BaseSceneHash;
 const BatchItem = render_image.BatchItem;
@@ -47,7 +48,7 @@ const ViewportParams = state.ViewportParams;
 /// Presentation target for a rendered frame: either a native swapchain
 /// window or a headless offscreen render target with physical pixel dimensions.
 pub const FrameTarget = union(enum) {
-    window: sdl.Window,
+    window: window_pkg.Window,
     headless: PhysicalDims,
 };
 
@@ -1195,7 +1196,7 @@ fn executeFrameImpl(
             var swap_w: u32 = 0;
             var swap_h: u32 = 0;
             const wait_start = std.Io.Clock.awake.now(io);
-            const swap_opt = win.waitAndAcquireSwapchainTexture(
+            const swap_opt = win.raw.waitAndAcquireSwapchainTexture(
                 cmd_buf,
                 &swap_w,
                 &swap_h,
@@ -1205,7 +1206,7 @@ fn executeFrameImpl(
                 target_tex = st;
                 target_w = swap_w;
                 target_h = swap_h;
-                target_format = win.getSwapchainTextureFormat(dev);
+                target_format = win.raw.getSwapchainTextureFormat(dev);
             }
         },
     }

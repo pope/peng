@@ -295,30 +295,6 @@ pub fn build(b: *std.Build) void {
             .{ .name = "state", .module = state_module },
         },
     );
-    const input_module = createInternalModule(
-        b,
-        target,
-        optimize,
-        "src/input/root.zig",
-        &.{
-            .{ .name = "intents", .module = intents_module },
-            .{ .name = "keymap", .module = keymap_module },
-            .{ .name = "sdl", .module = sdl_module },
-            .{ .name = "state", .module = state_module },
-        },
-    );
-    const ipc_module = createInternalModule(
-        b,
-        target,
-        optimize,
-        "src/ipc/root.zig",
-        &.{
-            .{ .name = "flagparse", .module = flagparse_module },
-            .{ .name = "geom", .module = geom_module },
-            .{ .name = "intents", .module = intents_module },
-            .{ .name = "triage", .module = triage_module },
-        },
-    );
     const decode_module = createInternalModule(
         b,
         target,
@@ -338,6 +314,31 @@ pub fn build(b: *std.Build) void {
             .{ .name = "sdl", .module = sdl_module },
         },
     );
+    const input_module = createInternalModule(
+        b,
+        target,
+        optimize,
+        "src/input/root.zig",
+        &.{
+            .{ .name = "intents", .module = intents_module },
+            .{ .name = "keymap", .module = keymap_module },
+            .{ .name = "sdl", .module = sdl_module },
+            .{ .name = "state", .module = state_module },
+            .{ .name = "window", .module = window_module },
+        },
+    );
+    const ipc_module = createInternalModule(
+        b,
+        target,
+        optimize,
+        "src/ipc/root.zig",
+        &.{
+            .{ .name = "flagparse", .module = flagparse_module },
+            .{ .name = "geom", .module = geom_module },
+            .{ .name = "intents", .module = intents_module },
+            .{ .name = "triage", .module = triage_module },
+        },
+    );
     const gpu_module = createInternalModule(
         b,
         target,
@@ -348,6 +349,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "geom", .module = geom_module },
             .{ .name = "sdl", .module = sdl_module },
             .{ .name = "state", .module = state_module },
+            .{ .name = "window", .module = window_module },
         },
     );
     const cache_module = createInternalModule(
@@ -478,6 +480,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "sdl", .module = sdl_module },
                 .{ .name = "state", .module = state_module },
                 .{ .name = "ui", .module = ui_module },
+                .{ .name = "window", .module = window_module },
             },
         }),
         .linkage = if (hot_reload) .dynamic else .static,
@@ -505,6 +508,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "state", .module = state_module },
                 .{ .name = "thumbcache", .module = thumbcache_module },
                 .{ .name = "thumbencode", .module = thumbencode_module },
+                .{ .name = "window", .module = window_module },
             },
         }),
         .use_llvm = use_llvm,
@@ -630,6 +634,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "config", .module = config_module },
                 .{ .name = "thumbcache", .module = thumbcache_module },
                 .{ .name = "thumbencode", .module = thumbencode_module },
+                .{ .name = "window", .module = window_module },
             },
         }),
         .use_llvm = use_llvm,

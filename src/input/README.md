@@ -14,9 +14,9 @@ This module owns the SDL3 input boundary:
 
 ## Dependencies and boundaries
 
-`build.zig` wires four internal modules into `input`:
+`build.zig` wires five internal modules into `input`:
 
-- Internal dependencies: `intents` (`Key`, `KeyModifiers`), `keymap` (`wheel_scroll_step`), `sdl` (`Event`, `Window`, `keys`, `mouse`, `events`), and `state` (`DirectionFlags`, `FrameInput`, `QuitRequest`, `TouchTracker`, `ZoomFlags`, `activeDurationMs`, `timestampToMs`).
+- Internal dependencies: `intents` (`Key`, `KeyModifiers`), `keymap` (`wheel_scroll_step`), `sdl` (`Event`, `keys`, `mouse`, `events`), `state` (`DirectionFlags`, `FrameInput`, `QuitRequest`, `TouchTracker`, `ZoomFlags`, `activeDurationMs`, `timestampToMs`), and `window` (`Window`).
 - External dependencies: SDL3 via `sdl`.
 
 `pollFrameInput` must run on the main thread that owns the SDL event pump. `selectEventWaitStrategy` is pure and thread-safe.

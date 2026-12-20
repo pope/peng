@@ -5,6 +5,7 @@ const sdl = @import("sdl");
 const state = @import("state");
 const std = @import("std");
 const text_cache = @import("text_cache.zig");
+const window = @import("window");
 
 const FontMeasurer = text_cache.FontMeasurer;
 const PositiveDimsU32 = geom.PositiveDimsU32;
@@ -98,7 +99,7 @@ pub const DeviceOptions = struct {
 /// Initialized window handle and initial DPI scale factor (before GPU device
 /// creation or claim).
 pub const WindowSetup = struct {
-    window: sdl.Window,
+    window: window.Window,
     initial_dpi_scale: f32,
 };
 
@@ -106,7 +107,7 @@ pub const WindowSetup = struct {
 /// window (matching its swapchain format) or headless offscreen rendering
 /// (`.rgba8_unorm`).
 pub const ResourceTarget = union(enum) {
-    window: sdl.Window,
+    window: window.Window,
     headless,
 };
 
@@ -1412,15 +1413,15 @@ pub fn createWindowOnly(
     if (options.hidden and !options.headless) {
         win_flags |= sdl.window_flags.hidden;
     }
-    const window =
+    const win =
         sdl.Window.createZ(window_title, 1024, 768, win_flags) orelse {
             logInitErr("SDL_CreateWindow Error: {s}", .{sdl.getError()});
             return error.WindowCreationFailed;
         };
-    errdefer window.destroy();
+    errdefer win.destroy();
 
-    const win_size = window.getSize();
-    const pix_size = window.getSizeInPixels();
+    const win_size = win.getSize();
+    const pix_size = win.getSizeInPixels();
     const initial_dpi_scale = if (win_size.w > 0)
         @as(f32, @floatFromInt(pix_size.w)) /
             @as(f32, @floatFromInt(win_size.w))
@@ -1428,7 +1429,7 @@ pub fn createWindowOnly(
         1.0;
 
     return .{
-        .window = window,
+        .window = .fromSdl(win),
         .initial_dpi_scale = initial_dpi_scale,
     };
 }
@@ -1599,7 +1600,7 @@ pub fn initGpuResources(
 ) !RenderResources {
     const dev = dev_handle.raw;
     const target_format = switch (target) {
-        .window => |win| win.getSwapchainTextureFormat(dev),
+        .window => |win| win.raw.getSwapchainTextureFormat(dev),
         .headless => sdl.gpu.TextureFormat.rgba8_unorm,
     };
 

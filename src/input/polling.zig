@@ -3,6 +3,7 @@ const keymap = @import("keymap");
 const sdl = @import("sdl");
 const state = @import("state");
 const std = @import("std");
+const window_pkg = @import("window");
 
 const FrameInput = state.FrameInput;
 const Key = intents.Key;
@@ -396,7 +397,7 @@ pub fn selectEventWaitStrategy(
 pub fn pollFrameInput(
     frame_allocator: std.mem.Allocator,
     io: std.Io,
-    window: sdl.Window,
+    window: window_pkg.Window,
     last_time: *u64,
     prev_mouse_inside: bool,
     prev_touch_tracker: state.TouchTracker,

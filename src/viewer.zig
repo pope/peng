@@ -7,6 +7,7 @@ const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
 const ui = @import("ui");
+const window_pkg = @import("window");
 
 const AppState = app.state.AppState;
 const FontMeasurer = gpu.text_cache.FontMeasurer;
@@ -75,7 +76,7 @@ fn wrapFontMeasurer(fm: *const FontMeasurer) ui.text_utils.TextMeasurer {
 /// viewer library.
 pub fn updateFrame(
     app_state: *AppState,
-    window: sdl.Window,
+    window: window_pkg.Window,
     resources_opt: ?*RenderResources,
     sw_presenter: ?*SoftwarePresenter,
     parsed_headless: bool,
@@ -211,7 +212,7 @@ pub fn updateFrame(
     else
         app_state.display.visibleWindow();
     const frame_target: FrameTarget = if (target_window) |win|
-        .{ .window = win.toSdl() }
+        .{ .window = win }
     else
         .{ .headless = input.logicalWinDims().toPhysical(input.dpiScale()) };
     var fm = resources.fontMeasurer();
@@ -317,7 +318,7 @@ pub fn updateFrame(
 /// the GPU viewport so handoff to Vulkan has zero pixel shift.
 fn blitSoftwareScene(
     app_state: *const AppState,
-    window: sdl.Window,
+    window: window_pkg.Window,
     dst_surf: sdl.Surface,
 ) void {
     const win_w = dst_surf.w();
@@ -515,7 +516,7 @@ fn blitSoftwareScene(
 
 fn computeSoftwareFrameKey(
     app_state: *const AppState,
-    window: sdl.Window,
+    window: window_pkg.Window,
 ) u64 {
     const log_sz = window.getSize();
     const pix_sz = window.getSizeInPixels();
@@ -567,15 +568,15 @@ fn computeSoftwareFrameKey(
 /// `SDL_CreateGPUDevice` initializes asynchronously on a background thread.
 fn renderSoftwareFrame(
     app_state: *const AppState,
-    window: sdl.Window,
+    window: window_pkg.Window,
     sw_presenter: ?*SoftwarePresenter,
 ) void {
     const presenter = sw_presenter orelse return;
     const frame_key = computeSoftwareFrameKey(app_state, window);
     if (presenter.isFrameCurrent(frame_key)) return;
-    const frame = presenter.acquireFrame(window) orelse return;
+    const frame = presenter.acquireFrame(window.toSdl()) orelse return;
     blitSoftwareScene(app_state, window, frame.surface);
-    presenter.presentFrame(window, frame, frame_key);
+    presenter.presentFrame(window.toSdl(), frame, frame_key);
 }
 
 /// Projects a cache entry into a read-only UI image snapshot with no owning
@@ -784,7 +785,7 @@ fn buildUiViewModel(
 /// boundary. Must match `LibViewer.HostFrameContext` in `src/main.zig`.
 pub const HostFrameContext = extern struct {
     app_state: *AppState,
-    window: *sdl.Window,
+    window: *window_pkg.Window,
     resources_opt: ?*RenderResources,
     sw_presenter: ?*SoftwarePresenter,
     parsed_headless: bool,

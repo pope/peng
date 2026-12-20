@@ -11,6 +11,7 @@ const thumbcache = @import("thumbcache");
 const thumbencode = @import("thumbencode");
 // ziglint-ignore: Z028
 const viewer = if (!build_options.hot_reload) @import("viewer") else struct {};
+const window_pkg = @import("window");
 
 const ThumbTier = thumbcache.ThumbTier;
 
@@ -25,7 +26,7 @@ const LibViewer = struct {
     /// C-ABI host frame context matching `viewer.HostFrameContext`.
     const HostFrameContext = extern struct {
         app_state: *app.state.AppState,
-        window: *sdl.Window,
+        window: *window_pkg.Window,
         resources_opt: ?*gpu.graphics.RenderResources,
         sw_presenter: ?*sdl.SoftwarePresenter,
         parsed_headless: bool,
@@ -195,7 +196,7 @@ const AsyncGpuInit = struct {
             t0.untilNow(self.io, .awake),
         );
         self.ready.store(true, .release);
-        _ = sdl.events.pushUserEvent();
+        window_pkg.pushWakeEvent();
     }
 
     fn deinitUnclaimed(self: *AsyncGpuInit) void {
@@ -277,12 +278,12 @@ const GraphicsBackend = union(enum) {
     fn deinit(
         self: *GraphicsBackend,
         gpa: std.mem.Allocator,
-        window: sdl.Window,
+        window: window_pkg.Window,
     ) void {
         switch (self.*) {
             .software_boot => |*boot| {
                 boot.async_gpu.deinitUnclaimed();
-                boot.presenter.deinit(window);
+                boot.presenter.deinit(window.toSdl());
             },
             .gpu_ready => |*ready| {
                 ready.resources.deinit(gpa);
@@ -299,7 +300,7 @@ const AppGraphicsAndState = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     parsed: app_config.cli.ParsedArgs.Run,
-    window: sdl.Window,
+    window: window_pkg.Window,
     initial_dpi_scale: f32,
     backend: GraphicsBackend,
     profiler: StartupProfiler,
@@ -349,15 +350,15 @@ const AppGraphicsAndState = struct {
         errdefer dev.destroy();
 
         const handoff_t0 = std.Io.Clock.awake.now(self.io);
-        boot.presenter.deinit(self.window);
-        if (!self.window.claimForGpu(dev.toSdl())) {
+        boot.presenter.deinit(self.window.toSdl());
+        if (!self.window.toSdl().claimForGpu(dev.toSdl())) {
             std.log.err(
                 "SDL_ClaimWindowForGPUDevice failed: {s}",
                 .{sdl.getError()},
             );
             return error.ClaimWindowFailed;
         }
-        errdefer self.window.releaseFromGpu(dev.toSdl());
+        errdefer self.window.toSdl().releaseFromGpu(dev.toSdl());
 
         const res = try gpu.graphics.initGpuResources(
             self.io,
@@ -384,7 +385,7 @@ const AppGraphicsAndState = struct {
         );
         // Wake the event loop so the first GPU frame renders immediately even
         // when there is no pending image upload (e.g. empty/text-only view).
-        _ = sdl.events.pushUserEvent();
+        window_pkg.pushWakeEvent();
         return true;
     }
 
@@ -607,7 +608,7 @@ const AppGraphicsAndState = struct {
         if (!parsed.headless) {
             self.state.display.backendPtr().* = .{
                 .windowed = .{
-                    .handle = .fromSdl(self.window),
+                    .handle = self.window,
                     .pixel_format = sdl.PixelFormat.rgba32,
                     .is_fullscreen = false,
                     .is_borderless = parsed.windowless,
@@ -624,11 +625,15 @@ const AppGraphicsAndState = struct {
         if (use_async_gpu) {
             self.backend = .{
                 .software_boot = .{
-                    .presenter = sdl.SoftwarePresenter.init(self.window),
+                    .presenter = sdl.SoftwarePresenter.init(
+                        self.window.toSdl(),
+                    ),
                     .async_gpu = .{},
                 },
             };
-            errdefer self.backend.software_boot.presenter.deinit(self.window);
+            errdefer self.backend.software_boot.presenter.deinit(
+                self.window.toSdl(),
+            );
             try self.backend.software_boot.async_gpu.start(
                 proc_init.io,
                 builtin.mode == .debug,
@@ -643,7 +648,7 @@ const AppGraphicsAndState = struct {
         errdefer dev.destroy();
 
         if (!parsed.headless) {
-            if (!self.window.claimForGpu(dev.toSdl())) {
+            if (!self.window.toSdl().claimForGpu(dev.toSdl())) {
                 std.log.err(
                     "SDL_ClaimWindowForGPUDevice failed: {s}",
                     .{sdl.getError()},
@@ -651,7 +656,8 @@ const AppGraphicsAndState = struct {
                 return error.ClaimWindowFailed;
             }
         }
-        errdefer if (!parsed.headless) self.window.releaseFromGpu(dev.toSdl());
+        errdefer if (!parsed.headless)
+            self.window.toSdl().releaseFromGpu(dev.toSdl());
 
         const res = try gpu.graphics.initGpuResources(
             proc_init.io,
@@ -683,11 +689,12 @@ const AppGraphicsAndState = struct {
 /// hot-reload fallback loop.
 fn handleFallbackHotReloadEvent(
     state: *app.state.AppState,
-    event: sdl.Event,
+    event: window_pkg.FallbackEvent,
 ) void {
     switch (event) {
+        .none => {},
         .quit => state.viewer.running = false,
-        .window_close_requested => {
+        .window_close => {
             if (state.server.isResident()) {
                 state.hideWindow();
             } else {
@@ -695,34 +702,13 @@ fn handleFallbackHotReloadEvent(
             }
         },
         .window_minimized => state.display.setMinimized(true),
-        .window_restored,
-        .window_maximized,
-        .window_enter_fullscreen,
-        => state.display.setMinimized(false),
+        .window_restored => state.display.setMinimized(false),
         .window_shown => {
             state.display.setMinimized(false);
             state.display.setOccluded(false);
         },
         .window_occluded => state.display.setOccluded(true),
         .window_exposed => state.display.setOccluded(false),
-        .window_resized,
-        .window_pixel_size_changed,
-        .window_display_scale_changed,
-        .mouse_enter,
-        .mouse_leave,
-        .window_leave_fullscreen,
-        .key_down,
-        .text_input,
-        .drop_file,
-        .mouse_wheel,
-        .mouse_button_down,
-        .finger_down,
-        .finger_up,
-        .finger_motion,
-        .pinch_begin,
-        .pinch_update,
-        .ignored,
-        => {},
     }
 }
 
@@ -786,17 +772,19 @@ fn runMainLoop(ctx: *AppGraphicsAndState) !void {
                 };
                 lib.update(&host_ctx);
             } else {
-                if (sdl.events.consumeTerminateSignal()) {
+                if (window_pkg.consumeTerminateSignal()) {
                     ctx.state.viewer.running = false;
                 } else {
-                    var event: sdl.Event = undefined;
-                    if (sdl.events.waitEventTimeout(&event, 100)) {
-                        handleFallbackHotReloadEvent(&ctx.state, event);
-                        while (sdl.events.pollEvent(&event)) {
-                            handleFallbackHotReloadEvent(&ctx.state, event);
+                    const first = window_pkg.waitFallbackEvent(100);
+                    if (first != .none) {
+                        handleFallbackHotReloadEvent(&ctx.state, first);
+                        while (true) {
+                            const next = window_pkg.pollFallbackEvent();
+                            if (next == .none) break;
+                            handleFallbackHotReloadEvent(&ctx.state, next);
                         }
                     }
-                    if (sdl.events.consumeTerminateSignal()) {
+                    if (window_pkg.consumeTerminateSignal()) {
                         ctx.state.viewer.running = false;
                     }
                 }

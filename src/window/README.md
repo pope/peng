@@ -18,15 +18,16 @@ Boundary invariants:
 
 ## Main public API
 
-| Export                                    | Location                   | Role and lifetime                                                                                                    |
-| :---------------------------------------- | :------------------------- | :------------------------------------------------------------------------------------------------------------------- |
-| `Window`                                  | `root.zig`                 | Opaque wrapper around `sdl.Window` with lifecycle, sizing, fullscreen, borderless, title, and text-input methods.    |
-| `CursorKind`                              | `root.zig`                 | Logical cursor shape enum (`.default`, `.pointer`).                                                                  |
-| `DisplayState`, `DisplayBackend`          | `display.zig` (root alias) | Tracks `.visible`/`.hidden` and `.headless`/`.windowed` state, suspension, and pixel format.                         |
-| `ActiveWindow`, `CursorState`             | `display.zig` (root alias) | Holds the claimed `Window`, cached title, flags, screensaver inhibition state, and lazily created OS cursor handles. |
-| `startTextInput`, `stopTextInput`         | `display.zig` (root alias) | Toggles OS text input when a visible window is active.                                                               |
-| `enableScreenSaver`                       | `root.zig`                 | Re-enables the OS screensaver / idle power manager.                                                                  |
-| `pushWakeEvent`, `consumeTerminateSignal` | `root.zig`                 | Signals a blocked SDL event loop to wake and reads caught `SIGINT`/`SIGTERM` flags.                                  |
+| Export                                                    | Location                   | Role and lifetime                                                                                                    |
+| :-------------------------------------------------------- | :------------------------- | :------------------------------------------------------------------------------------------------------------------- |
+| `Window`                                                  | `root.zig`                 | Opaque wrapper around `sdl.Window` with lifecycle, sizing, fullscreen, borderless, title, and text-input methods.    |
+| `CursorKind`                                              | `root.zig`                 | Logical cursor shape enum (`.default`, `.pointer`).                                                                  |
+| `DisplayState`, `DisplayBackend`                          | `display.zig` (root alias) | Tracks `.visible`/`.hidden` and `.headless`/`.windowed` state, suspension, and pixel format.                         |
+| `ActiveWindow`, `CursorState`                             | `display.zig` (root alias) | Holds the claimed `Window`, cached title, flags, screensaver inhibition state, and lazily created OS cursor handles. |
+| `startTextInput`, `stopTextInput`                         | `display.zig` (root alias) | Toggles OS text input when a visible window is active.                                                               |
+| `enableScreenSaver`                                       | `root.zig`                 | Re-enables the OS screensaver / idle power manager.                                                                  |
+| `pushWakeEvent`, `consumeTerminateSignal`                 | `root.zig`                 | Signals a blocked SDL event loop to wake and reads caught `SIGINT`/`SIGTERM` flags.                                  |
+| `FallbackEvent`, `waitFallbackEvent`, `pollFallbackEvent` | `root.zig`                 | Reduced event pump for the host hot-reload fallback loop without exposing `sdl.Event`.                               |
 
 ## Testing
 

@@ -137,6 +137,65 @@ pub fn consumeTerminateSignal() bool {
     return sdl.events.consumeTerminateSignal();
 }
 
+/// Reduced event tag used by the host hot-reload fallback event pump.
+pub const FallbackEvent = enum {
+    none,
+    quit,
+    window_close,
+    window_minimized,
+    window_restored,
+    window_shown,
+    window_occluded,
+    window_exposed,
+};
+
+fn classifyFallbackEvent(event: sdl.Event) FallbackEvent {
+    return switch (event) {
+        .quit => .quit,
+        .window_close_requested => .window_close,
+        .window_minimized => .window_minimized,
+        .window_restored,
+        .window_maximized,
+        .window_enter_fullscreen,
+        => .window_restored,
+        .window_shown => .window_shown,
+        .window_occluded => .window_occluded,
+        .window_exposed => .window_exposed,
+        .window_resized,
+        .window_pixel_size_changed,
+        .window_display_scale_changed,
+        .mouse_enter,
+        .mouse_leave,
+        .window_leave_fullscreen,
+        .key_down,
+        .text_input,
+        .drop_file,
+        .mouse_wheel,
+        .mouse_button_down,
+        .finger_down,
+        .finger_up,
+        .finger_motion,
+        .pinch_begin,
+        .pinch_update,
+        .ignored,
+        => .none,
+    };
+}
+
+/// Waits up to `timeout_ms` for the next fallback host event.
+pub fn waitFallbackEvent(timeout_ms: i32) FallbackEvent {
+    var event: sdl.Event = undefined;
+    if (!sdl.events.waitEventTimeout(&event, timeout_ms)) return .none;
+    return classifyFallbackEvent(event);
+}
+
+/// Polls the next queued fallback host event without blocking.
+pub fn pollFallbackEvent() FallbackEvent {
+    var event: sdl.Event = undefined;
+    if (!sdl.events.pollEvent(&event)) return .none;
+    return classifyFallbackEvent(event);
+}
+
 test {
     _ = display;
 }
