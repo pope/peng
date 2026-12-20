@@ -382,10 +382,24 @@ fn computeShoulderKnee(
     return 1.0 + (0.75 - 1.0) * t;
 }
 
+/// Maps `TextureScaleMode` to the `ImageUniforms.scale_mode` constant in
+/// `image.frag.glsl`.
+fn scaleModeUniform(mode: anytype) i32 {
+    return switch (mode) {
+        .nearest => 0,
+        .linear => 1,
+        .pixel_art => 2,
+        .mitchell => 3,
+        .lanczos3 => 4,
+        .fsr => 5,
+        .tiny_cnn => 6,
+    };
+}
+
 fn buildImageUniforms(view_params: ViewportParams) ImageUniforms {
     const show_original = view_params.compare_original;
     const apply_adj = !show_original and view_params.edits.hasEdits();
-    const scale_mode = view_params.getShaderScaleModeInt();
+    const scale_mode = scaleModeUniform(view_params.scale_filter);
     const edits = view_params.edits;
     const brightness = if (apply_adj) edits.get(.brightness) else 0.0;
     const contrast = if (apply_adj) edits.get(.contrast) else 1.0;

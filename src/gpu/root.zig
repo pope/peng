@@ -53,12 +53,6 @@ pub const uploadSurfaceToGpu = upload.uploadSurfaceToGpu;
 /// Ownership contract for the source `sdl.Surface` during async staging.
 pub const SurfaceOwnership = upload.SurfaceOwnership;
 
-/// Pixel staging operation performed on the background copy worker.
-pub const StagingCopyMode = upload.StagingCopyMode;
-
-/// GPU-side submission path paired with `PreparedGpuUpload`.
-pub const AsyncUploadPath = upload.AsyncUploadPath;
-
 /// Pure-CPU staging copy job executed on a background worker thread.
 pub const StagedTransferJob = upload.StagedTransferJob;
 

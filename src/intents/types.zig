@@ -62,7 +62,6 @@ pub const ZoomPreset = enum {
 };
 
 /// High-quality GPU texture resampling and reconstruction filter algorithms.
-/// Backing `i32` values match `ImageUniforms.scale_mode` in `image.frag.glsl`.
 pub const TextureScaleMode = enum(i32) {
     nearest = 0,
     linear = 1,
@@ -71,11 +70,6 @@ pub const TextureScaleMode = enum(i32) {
     lanczos3 = 4,
     fsr = 5,
     tiny_cnn = 6,
-
-    /// Returns the integer uniform constant for `ImageUniforms.scale_mode`.
-    pub inline fn shaderInt(self: TextureScaleMode) i32 {
-        return @backingInt(self);
-    }
 
     /// Returns the canonical human-readable display label for HUDs and
     /// snackbars.
@@ -860,20 +854,6 @@ test "formatEditParamValue guards non-finite, huge values, and tiny buffers" {
     try std.testing.expectEqualStrings(
         "0",
         formatEditParamValue(&tiny, temp, 0.35),
-    );
-
-    // TextureScaleMode shaderInt values match image.frag.glsl 0..6.
-    try std.testing.expectEqual(
-        @as(i32, 0),
-        TextureScaleMode.nearest.shaderInt(),
-    );
-    try std.testing.expectEqual(
-        @as(i32, 1),
-        TextureScaleMode.linear.shaderInt(),
-    );
-    try std.testing.expectEqual(
-        @as(i32, 6),
-        TextureScaleMode.tiny_cnn.shaderInt(),
     );
 }
 

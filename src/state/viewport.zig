@@ -284,12 +284,6 @@ pub const ViewportParams = struct {
         self.pan_y = rel_y - (rel_y - self.pan_y) * ratio;
     }
 
-    /// Returns the integer uniform constant representing the active resampler
-    /// filter for shader pipelines.
-    pub fn getShaderScaleModeInt(self: ViewportParams) i32 {
-        return self.scale_filter.shaderInt();
-    }
-
     /// Returns true if viewport is zoomed or panned away from default
     /// fit-to-window view.
     pub inline fn isZoomed(self: ViewportParams) bool {

@@ -52,7 +52,7 @@ pub fn computeDrawListHash(
         @intCast(@backingInt(view_params.fit_mode)),
         @intFromBool(view_params.compare_original),
     });
-    const scale_mode = view_params.getShaderScaleModeInt();
+    const scale_mode: i32 = @backingInt(view_params.scale_filter);
     hasher.update(std.mem.asBytes(&scale_mode));
     for (view_params.edits.values) |v| hashF32(&hasher, v);
 
