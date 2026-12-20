@@ -491,18 +491,41 @@ pub fn formatEditParamValue(
     };
 }
 
-/// Formats an edit parameter value into a display string. Returns static
-/// string literals zero-alloc for neutral defaults and non-finite inputs, and
-/// allocates active values via `allocator`.
+/// Result of `formatEditParamValueAlloc`, distinguishing static neutral
+/// literals from heap-allocated active value strings.
+pub const FormattedEditValue = union(enum) {
+    static: []const u8,
+    owned: []u8,
+
+    /// Borrows the formatted text slice regardless of backing storage.
+    pub inline fn slice(self: FormattedEditValue) []const u8 {
+        return switch (self) {
+            .static => |s| s,
+            .owned => |o| o,
+        };
+    }
+
+    /// Releases the underlying heap buffer if this value is `.owned`.
+    pub fn deinit(self: FormattedEditValue, allocator: std.mem.Allocator) void {
+        switch (self) {
+            .static => {},
+            .owned => |o| allocator.free(o),
+        }
+    }
+};
+
+/// Formats an edit parameter value with explicit ownership: returns `.static`
+/// literals zero-alloc for neutral defaults and non-finite inputs, and `.owned`
+/// heap slices allocated via `allocator` for active values.
 pub fn formatEditParamValueAlloc(
     allocator: std.mem.Allocator,
     spec: ParamSpec,
     val: f32,
-) ![]const u8 {
+) !FormattedEditValue {
     var stack_buf: [max_edit_value_len]u8 = undefined;
     const formatted = formatEditParamValue(&stack_buf, spec, val);
-    if (formatted.ptr != &stack_buf) return formatted;
-    return allocator.dupe(u8, formatted);
+    if (formatted.ptr != &stack_buf) return .{ .static = formatted };
+    return .{ .owned = try allocator.dupe(u8, formatted) };
 }
 
 /// Direction increment for stepped parameter adjustments.
@@ -861,75 +884,80 @@ test "formatEditParamValueAlloc zero-alloc defaults and active allocations" {
     const alloc = std.testing.allocator;
 
     const b0 = try formatEditParamValueAlloc(alloc, getSpec(.brightness), 0.0);
-    try std.testing.expectEqualStrings("0%", b0);
+    defer b0.deinit(alloc);
+    try std.testing.expectEqualStrings("0%", b0.slice());
+    try std.testing.expect(b0 == .static);
     const bp = try formatEditParamValueAlloc(alloc, getSpec(.brightness), 0.25);
-    defer alloc.free(bp);
-    try std.testing.expectEqualStrings("+25%", bp);
+    defer bp.deinit(alloc);
+    try std.testing.expectEqualStrings("+25%", bp.slice());
+    try std.testing.expect(bp == .owned);
     const bn = try formatEditParamValueAlloc(
         alloc,
         getSpec(.brightness),
         -0.40,
     );
-    defer alloc.free(bn);
-    try std.testing.expectEqualStrings("-40%", bn);
+    defer bn.deinit(alloc);
+    try std.testing.expectEqualStrings("-40%", bn.slice());
     const b_nan = try formatEditParamValueAlloc(
         alloc,
         getSpec(.brightness),
         std.math.nan(f32),
     );
-    try std.testing.expectEqualStrings("0%", b_nan);
+    defer b_nan.deinit(alloc);
+    try std.testing.expectEqualStrings("0%", b_nan.slice());
 
     const c1 = try formatEditParamValueAlloc(alloc, getSpec(.contrast), 1.0);
-    try std.testing.expectEqualStrings("1.00x", c1);
+    defer c1.deinit(alloc);
+    try std.testing.expectEqualStrings("1.00x", c1.slice());
     const c2 = try formatEditParamValueAlloc(alloc, getSpec(.contrast), 1.5);
-    defer alloc.free(c2);
-    try std.testing.expectEqualStrings("1.50x", c2);
+    defer c2.deinit(alloc);
+    try std.testing.expectEqualStrings("1.50x", c2.slice());
     const c_inf = try formatEditParamValueAlloc(
         alloc,
         getSpec(.contrast),
         std.math.inf(f32),
     );
-    try std.testing.expectEqualStrings("1.00x", c_inf);
+    defer c_inf.deinit(alloc);
+    try std.testing.expectEqualStrings("1.00x", c_inf.slice());
 
     const t0 = try formatEditParamValueAlloc(
         alloc,
         getSpec(.temperature),
         0.0,
     );
-    try std.testing.expectEqualStrings("0", t0);
+    defer t0.deinit(alloc);
+    try std.testing.expectEqualStrings("0", t0.slice());
     const tw = try formatEditParamValueAlloc(
         alloc,
         getSpec(.temperature),
         0.35,
     );
-    defer alloc.free(tw);
-    try std.testing.expectEqualStrings("+35 (Warm)", tw);
+    defer tw.deinit(alloc);
+    try std.testing.expectEqualStrings("+35 (Warm)", tw.slice());
 
     const m0 = try formatEditParamValueAlloc(alloc, getSpec(.tint), 0.0);
-    try std.testing.expectEqualStrings("0", m0);
+    defer m0.deinit(alloc);
+    try std.testing.expectEqualStrings("0", m0.slice());
     const mg = try formatEditParamValueAlloc(alloc, getSpec(.tint), -0.20);
-    defer alloc.free(mg);
-    try std.testing.expectEqualStrings("-20 (Green)", mg);
+    defer mg.deinit(alloc);
+    try std.testing.expectEqualStrings("-20 (Green)", mg.slice());
     const mm = try formatEditParamValueAlloc(alloc, getSpec(.tint), 0.25);
-    defer alloc.free(mm);
-    try std.testing.expectEqualStrings("+25 (Magenta)", mm);
+    defer mm.deinit(alloc);
+    try std.testing.expectEqualStrings("+25 (Magenta)", mm.slice());
 
     const cb = getSpec(.contrast_blend);
-    try std.testing.expectEqualStrings(
-        "100%",
-        try formatEditParamValueAlloc(alloc, cb, 1.0),
-    );
-    try std.testing.expectEqualStrings(
-        "50%",
-        try formatEditParamValueAlloc(alloc, cb, 0.5),
-    );
-    try std.testing.expectEqualStrings(
-        "0%",
-        try formatEditParamValueAlloc(alloc, cb, 0.0),
-    );
+    const cb100 = try formatEditParamValueAlloc(alloc, cb, 1.0);
+    defer cb100.deinit(alloc);
+    try std.testing.expectEqualStrings("100%", cb100.slice());
+    const cb50 = try formatEditParamValueAlloc(alloc, cb, 0.5);
+    defer cb50.deinit(alloc);
+    try std.testing.expectEqualStrings("50%", cb50.slice());
+    const cb0 = try formatEditParamValueAlloc(alloc, cb, 0.0);
+    defer cb0.deinit(alloc);
+    try std.testing.expectEqualStrings("0%", cb0.slice());
     const cb75 = try formatEditParamValueAlloc(alloc, cb, 0.75);
-    defer alloc.free(cb75);
-    try std.testing.expectEqualStrings("75%", cb75);
+    defer cb75.deinit(alloc);
+    try std.testing.expectEqualStrings("75%", cb75.slice());
 }
 
 test "ZoomPreset.parse covers canonical names, aliases, labels, and invalid" {

@@ -455,7 +455,7 @@ fn renderInfoOverlay(
                 spec,
                 ui_model.viewport.edits.get(p),
             );
-            try hud.addRow(spec.label, val_str);
+            try hud.addRow(spec.label, val_str.slice());
         }
     }
     if (ui_model.viewport.compare_original) {

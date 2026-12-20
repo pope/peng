@@ -18,6 +18,7 @@ pub const EditParam = types.EditParam;
 pub const filter_modes_string = types.filter_modes_string;
 pub const formatEditParamValue = types.formatEditParamValue;
 pub const formatEditParamValueAlloc = types.formatEditParamValueAlloc;
+pub const FormattedEditValue = types.FormattedEditValue;
 pub const fromSlug = types.fromSlug;
 pub const getSpec = types.getSpec;
 pub const InfobarPosition = types.InfobarPosition;

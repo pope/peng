@@ -412,11 +412,12 @@ pub fn renderEditPanel(
                 }
                 is_first_slider = false;
                 const val = vp.edits.get(spec.param);
-                const str = try intents.formatEditParamValueAlloc(
+                const val_fmt = try intents.formatEditParamValueAlloc(
                     frame_allocator,
                     spec,
                     val,
                 );
+                const str = val_fmt.slice();
                 const is_active = !is_comparing and active_sl == spec.param;
                 try renderSlider(
                     interaction,

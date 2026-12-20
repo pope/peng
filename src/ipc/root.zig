@@ -754,7 +754,9 @@ pub const IpcCommand = union(enum) {
         } else if (std.mem.eql(u8, cmd, "screenshot")) {
             const filepath = std.mem.trim(u8, it.rest(), " \t\r\n");
             if (filepath.len == 0) return error.MissingArgument;
-            if (filepath.len > 512) return error.PathTooLong;
+            if (filepath.len > std.Io.Dir.max_path_bytes) {
+                return error.PathTooLong;
+            }
             return .{ .screenshot = filepath };
         } else if (std.mem.eql(u8, cmd, "precache")) {
             return .precache;
@@ -1065,19 +1067,43 @@ pub fn respondErrorName(
 }
 
 /// Returns `true` if `response` is not valid JSON or if its top-level `"ok"`
-/// field is `false`.
+/// field is `false`. Uses a streaming scanner so arbitrarily large valid
+/// replies are never rejected by a fixed buffer limit while truncated or
+/// malformed JSON is still rejected.
 pub fn isErrorResponse(response: []const u8) bool {
     const trimmed = std.mem.trim(u8, response, " \t\r\n");
-    var fba_buf: [256]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&fba_buf);
-    const StatusOnly = struct { ok: bool };
-    const parsed = std.json.parseFromSliceLeaky(
-        StatusOnly,
-        fba.allocator(),
+    var scanner = std.json.Scanner.initCompleteInput(
+        std.heap.page_allocator,
         trimmed,
-        .{ .ignore_unknown_fields = true },
-    ) catch return true;
-    return !parsed.ok;
+    );
+    defer scanner.deinit();
+
+    const first = scanner.next() catch return true;
+    if (first != .object_begin) return true;
+
+    var ok_val: ?bool = null;
+    while (true) {
+        const tok = scanner.next() catch return true;
+        switch (tok) {
+            .object_end => break,
+            .string => |key| {
+                if (std.mem.eql(u8, key, "ok")) {
+                    const val = scanner.next() catch return true;
+                    ok_val = switch (val) {
+                        .true => true,
+                        .false => false,
+                        else => return true,
+                    };
+                } else {
+                    scanner.skipValue() catch return true;
+                }
+            },
+            else => return true,
+        }
+    }
+    const end = scanner.next() catch return true;
+    if (end != .end_of_document) return true;
+    return !(ok_val orelse false);
 }
 
 /// Reads bytes from `socket` with a total deadline until '\n' is encountered
