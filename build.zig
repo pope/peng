@@ -605,7 +605,6 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
             .imports = &.{
                 .{ .name = "config", .module = config_module },
-                .{ .name = "sdl", .module = sdl_module },
                 .{ .name = "thumbcache", .module = thumbcache_module },
                 .{ .name = "thumbencode", .module = thumbencode_module },
             },

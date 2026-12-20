@@ -30,6 +30,7 @@ All public symbols live in `src/thumbencode/root.zig`:
 | `encodeBytesToThumbnailPng`                   | Decodes image bytes (using DCT-scaled JPEG decode when possible), scales, orients, and returns an owned PNG slice.         |
 | `scaleAndOrientSurface`, `TransformedSurface` | Applies optional downscaling, orthogonal rotation, and RGBA32 conversion; borrows unchanged surfaces without copying.      |
 | `resolveThumbWriteTier`                       | Picks the thumbnail write tier from an explicit override, headless flag, or primary display DPI scale.                     |
+| `VideoSession`                                | Scoped guard initializing and shutting down SDL video support for standalone DPI queries.                                  |
 
 ## Key internals
 

@@ -28,6 +28,21 @@ pub const CachedThumbResult = struct {
     source_dims: ?PhysicalDims = null,
 };
 
+/// Scoped SDL video session guard for querying display DPI scale outside a
+/// GUI host.
+pub const VideoSession = struct {
+    /// Initializes SDL video support; returns `null` when unavailable.
+    pub fn init() ?VideoSession {
+        if (!sdl.init(sdl.init_flags.video)) return null;
+        return .{};
+    }
+
+    /// Shuts down the SDL video session initialized by `init`.
+    pub fn deinit(_: VideoSession) void {
+        sdl.quit();
+    }
+};
+
 /// Probes cached PNG files across `ThumbTier.read_probe_order` whose bounding
 /// box is at least `min_dim` pixels (`0` matches any tier), validates
 /// `Thumb::MTime == source_mtime_sec`, and decodes the cached PNG into an

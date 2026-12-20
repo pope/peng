@@ -1,5 +1,4 @@
 const app_config = @import("config");
-const sdl = @import("sdl");
 const std = @import("std");
 const thumbcache = @import("thumbcache");
 const thumbencode = @import("thumbencode");
@@ -12,8 +11,8 @@ const ThumbTier = thumbcache.ThumbTier;
 
 fn resolveWriteTier(override_opt: ?ThumbTier) ThumbTier {
     if (override_opt) |tier| return tier;
-    if (!sdl.init(sdl.init_flags.video)) return .normal;
-    defer sdl.quit();
+    const video = thumbencode.VideoSession.init() orelse return .normal;
+    defer video.deinit();
     return thumbencode.resolveThumbWriteTier(null, false);
 }
 
