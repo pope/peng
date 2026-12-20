@@ -11,7 +11,7 @@ const sdl = @import("sdl");
 const std = @import("std");
 const termgfx = @import("termgfx");
 const thumbcache = @import("thumbcache");
-const thumbcache_sdl = @import("thumbcache.zig");
+const thumbencode = @import("thumbencode");
 const vfs = @import("vfs");
 
 const createTempPreviewFile = termgfx.createTempPreviewFile;
@@ -19,7 +19,7 @@ const decompressCbzMediaEntry = vfs.decompressCbzMediaEntry;
 const header_probe_limit = probe.header_probe_limit;
 const KittyTransferKind = termgfx.KittyTransferKind;
 const KittyTransferResult = termgfx.KittyTransferResult;
-const loadCachedThumbnail = thumbcache_sdl.loadCachedThumbnail;
+const loadCachedThumbnail = thumbencode.loadCachedThumbnail;
 const max_cbz_entry_bytes = vfs.max_cbz_entry_bytes;
 const MediaEntry = vfs.MediaEntry;
 const Orientation = probe.Orientation;
@@ -28,7 +28,7 @@ const PreviewRenderResult = termgfx.PreviewRenderResult;
 const readFileBytesWithHeader = probe.readFileBytesWithHeader;
 const readLocationBytes = probe.readLocationBytes;
 const readRangePositional = probe.readRangePositional;
-const scaleAndOrientSurface = thumbcache_sdl.scaleAndOrientSurface;
+const scaleAndOrientSurface = thumbencode.scaleAndOrientSurface;
 const scanCbzImageEntries = vfs.scanCbzImageEntries;
 const ThumbCacheConfig = thumbcache.ThumbCacheConfig;
 const ThumbDigest = thumbcache.ThumbDigest;
@@ -392,7 +392,7 @@ pub fn renderPreviewSurface(
 }
 
 /// Atomically writes `bytes` to `out_path` via temp-file creation and rename.
-pub fn writeOutputFileAtomic(
+fn writeOutputFileAtomic(
     io: std.Io,
     out_path: []const u8,
     bytes: []const u8,

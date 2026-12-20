@@ -116,7 +116,7 @@ ______________________________________________________________________
 
 See [`src/intents/README.md`](../../../../src/intents/README.md) for the
 `actions.zig` 4-way capability projection and
-[`src/core/README.md`](../../../../src/core/README.md) for
+[`src/thumbencode/README.md`](../../../../src/thumbencode/README.md) and [`src/preview/README.md`](../../../../src/preview/README.md) for
 `DisplayState` / `DisplayBackend`.
 
 - In resident `--server` mode, `AppState.hideWindow()` transitions `display` to

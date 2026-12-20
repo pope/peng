@@ -1,11 +1,11 @@
 const app_config = @import("config");
-const core = @import("core");
 const sdl = @import("sdl");
 const std = @import("std");
 const thumbcache = @import("thumbcache");
+const thumbencode = @import("thumbencode");
 
 const collectPrecacheFiles = thumbcache.collectPrecacheFiles;
-const encodeBytesToThumbnailPng = core.thumbcache.encodeBytesToThumbnailPng;
+const encodeBytesToThumbnailPng = thumbencode.encodeBytesToThumbnailPng;
 const precachePathsParallel = thumbcache.precachePathsParallel;
 const ThumbCacheConfig = thumbcache.ThumbCacheConfig;
 const ThumbTier = thumbcache.ThumbTier;
@@ -14,8 +14,7 @@ fn resolveWriteTier(override_opt: ?ThumbTier) ThumbTier {
     if (override_opt) |tier| return tier;
     if (!sdl.init(sdl.init_flags.video)) return .normal;
     defer sdl.quit();
-    const scale = sdl.getPrimaryDisplayContentScale() orelse return .normal;
-    return ThumbTier.fromDpiScale(scale);
+    return thumbencode.resolveThumbWriteTier(null, false);
 }
 
 /// Standalone CLI entry point for parallel Freedesktop thumbnail pre-caching

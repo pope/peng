@@ -4,7 +4,8 @@ For module APIs and state machines, see
 [`src/cache/README.md`](../../../../src/cache/README.md),
 [`src/probe/README.md`](../../../../src/probe/README.md),
 [`src/thumbcache/README.md`](../../../../src/thumbcache/README.md),
-[`src/core/README.md`](../../../../src/core/README.md),
+[`src/thumbencode/README.md`](../../../../src/thumbencode/README.md),
+[`src/preview/README.md`](../../../../src/preview/README.md),
 [`src/state/README.md`](../../../../src/state/README.md), and
 [`src/app/README.md`](../../../../src/app/README.md).
 

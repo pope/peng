@@ -9,15 +9,16 @@ ______________________________________________________________________
 
 - `zig build` — Build `peng`, `peng-tui`, `peng-msg`, `peng-preview`, and
   `peng-precache`.
-- `zig build test-unit` — Fast unit suite across all 22 modules (`flagparse`,
+- `zig build test-unit` — Fast unit suite across all 23 modules (`flagparse`,
   `geom`, `probe`, `vfs`, `triage`, `palette`, `sdl`, `deflate`, `gpu`, `state`,
-  `cache`, `core`, `app`, `ui`, `tui`, `intents`, `config`, `keymap`, `input`,
-  `ipc`, `thumbcache`, `termgfx`). Supports `-Dtest-filter=<substr>`
-  (repeatable).
-- `zig build test-<mod>` — Isolated module tests (all 22 modules: `flagparse`,
+  `cache`, `thumbencode`, `preview`, `app`, `ui`, `tui`, `intents`, `config`,
+  `keymap`, `input`, `ipc`, `thumbcache`, `termgfx`). Supports
+  `-Dtest-filter=<substr>` (repeatable).
+- `zig build test-<mod>` — Isolated module tests (all 23 modules: `flagparse`,
   `geom`, `probe`, `vfs`, `triage`, `palette`, `thumbcache`, `sdl`, `deflate`,
-  `termgfx`, `tui`, `cache`, `core`, `state`, `gpu`, `ui`, `ipc`, `app`,
-  `intents`, `config`, `keymap`, `input`). Supports `-Dtest-filter=<substr>`.
+  `termgfx`, `tui`, `cache`, `thumbencode`, `preview`, `state`, `gpu`, `ui`,
+  `ipc`, `app`, `intents`, `config`, `keymap`, `input`). Supports
+  `-Dtest-filter=<substr>`.
 - `zig build fuzz --fuzz[=10K]` — Run all registered `std.testing.fuzz`
   (`std.testing.Smith`) targets with LLVM coverage enabled automatically
   (supports `-Dtest-filter=<substr>` to subset targets; use a bounded limit
@@ -84,8 +85,8 @@ ______________________________________________________________________
   - Pure packages (`flagparse`, `geom`, `vfs`, `probe`, `triage`, `intents`,
     `thumbcache`, `termgfx`, `palette`, `ipc`, `config`, `state`, `keymap`) MUST
     NOT import `sdl`.
-  - `ui` MUST NOT import `sdl` or `core`; `tui` MUST NOT import `sdl`, `gpu`,
-    or `app`; `app` MUST NOT import `ui`, `tui`, or `config`.
+  - `ui` MUST NOT import `sdl`; `tui` MUST NOT import `sdl`, `gpu`, or `app`;
+    `app` MUST NOT import `ui`, `tui`, or `config`.
   - Pure and engine packages MUST NOT import `app`. Only `src/viewer.zig`
     bridges `app` and `ui`.
   - Keep `sdl_c` private to `src/sdl/` and `deflate_c` private to

@@ -1,6 +1,6 @@
 const cache = @import("cache");
 const context = @import("context.zig");
-const core = @import("core");
+const thumbencode = @import("thumbencode");
 const geom = @import("geom");
 const manager = @import("manager.zig");
 const probe = @import("probe");
@@ -16,7 +16,7 @@ const decompressCbzMediaEntry = vfs.decompressCbzMediaEntry;
 const hasValidTargetTierThumbnail = thumbcache.hasValidTargetTierThumbnail;
 const header_probe_limit = context.header_probe_limit;
 const ImageCacheKey = cache.ImageCacheKey;
-const loadCachedThumbnail = core.thumbcache.loadCachedThumbnail;
+const loadCachedThumbnail = thumbencode.loadCachedThumbnail;
 const MediaEntry = vfs.MediaEntry;
 const PairStreamTarget = vfs.PairStreamTarget;
 const PhysicalDims = geom.PhysicalDims;

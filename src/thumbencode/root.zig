@@ -476,3 +476,15 @@ test "scaleAndOrientSurface - identity, rgba32 conversion, and invalid dims" {
         scaleAndOrientSurface(src, 0, 12, .normal, false),
     );
 }
+
+/// Selects the thumbnail cache write tier from an explicit CLI override,
+/// headless flag, or the primary display's content scale.
+pub fn resolveThumbWriteTier(
+    override_opt: ?thumbcache.ThumbTier,
+    headless: bool,
+) thumbcache.ThumbTier {
+    if (override_opt) |tier| return tier;
+    if (headless) return .normal;
+    const scale = sdl.getPrimaryDisplayContentScale() orelse return .normal;
+    return thumbcache.ThumbTier.fromDpiScale(scale);
+}

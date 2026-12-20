@@ -2,7 +2,7 @@
 //! Provides pure-Zig rendering passes, batched draw call execution, and
 //! swapchain/headless target submission lifecycle.
 //! INVARIANT: Code in `src/gpu/pass.zig` MUST NOT depend on `src/ui/`,
-//! `src/core/`, or `src/app/`.
+//! `src/app/`.
 
 const geom = @import("geom");
 const geometry = @import("geometry.zig");

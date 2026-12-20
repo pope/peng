@@ -4,7 +4,6 @@
 //! concurrency limits, worker cancellation, and event transport.
 
 const context = @import("context.zig");
-const core = @import("core");
 const events = @import("events.zig");
 const geom = @import("geom");
 const mpsc_queue = @import("mpsc_queue.zig");
@@ -13,9 +12,10 @@ const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
 const thumbcache = @import("thumbcache");
+const thumbencode = @import("thumbencode");
 
 const EnabledThumbCacheConfig = thumbcache.EnabledThumbCacheConfig;
-const encodeBytesToThumbnailPng = core.thumbcache.encodeBytesToThumbnailPng;
+const encodeBytesToThumbnailPng = thumbencode.encodeBytesToThumbnailPng;
 const EventWaker = context.EventWaker;
 const hasValidTargetTierThumbnail = thumbcache.hasValidTargetTierThumbnail;
 const MpscQueue = mpsc_queue.MpscQueue;
@@ -24,7 +24,7 @@ const PrecacheCancel = thumbcache.PrecacheCancel;
 const precacheFileThumbnail = thumbcache.precacheFileThumbnail;
 const ThumbCacheConfig = thumbcache.ThumbCacheConfig;
 const ThumbCacheKey = thumbcache.ThumbCacheKey;
-const writeThumbnailPng = core.thumbcache.writeThumbnailPng;
+const writeThumbnailPng = thumbencode.writeThumbnailPng;
 
 /// Background job for downscaling, orienting, and atomically saving a PNG
 /// thumbnail to the Freedesktop Shared Thumbnail Cache

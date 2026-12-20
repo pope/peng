@@ -5,7 +5,7 @@
 //! Sub/Paeth row filtering + RGB24 packing, or `sixel_quant.comp` for Sixel
 //! Bayer dithering + 15-bit RGB555 key packing) before GPU->CPU transfer.
 //! INVARIANT: Code in `src/gpu/readback.zig` MUST NOT depend on `src/ui/`,
-//! `src/core/`, or `src/app/`.
+//! `src/app/`.
 
 const geom = @import("geom");
 const graphics = @import("graphics.zig");

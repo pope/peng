@@ -8,6 +8,7 @@ const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
 const thumbcache = @import("thumbcache");
+const thumbencode = @import("thumbencode");
 const ui = @import("ui");
 // ziglint-ignore: Z028
 const viewer = if (!build_options.hot_reload) @import("viewer") else struct {};
@@ -580,7 +581,10 @@ const AppGraphicsAndState = struct {
         const thumb_tier = if (thumb_mode == .off)
             ThumbTier.normal
         else
-            resolveThumbWriteTier(parsed.thumb_size, parsed.headless);
+            thumbencode.resolveThumbWriteTier(
+                parsed.thumb_size,
+                parsed.headless,
+            );
         self.state.initThumbCache(
             proc_init.environ_map,
             thumb_mode,
@@ -877,16 +881,6 @@ fn runMainLoop(ctx: *AppGraphicsAndState) !void {
             }
         }
     }
-}
-
-fn resolveThumbWriteTier(
-    override_opt: ?ThumbTier,
-    headless: bool,
-) ThumbTier {
-    if (override_opt) |tier| return tier;
-    if (headless) return .normal;
-    const scale = sdl.getPrimaryDisplayContentScale() orelse return .normal;
-    return ThumbTier.fromDpiScale(scale);
 }
 
 /// Writes tab-separated image classifications (PICK / REJECT) to standard

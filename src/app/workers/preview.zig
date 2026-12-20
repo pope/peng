@@ -5,7 +5,7 @@
 //! (`t=t`) previews requested over IPC.
 
 const context = @import("context.zig");
-const core = @import("core");
+const preview = @import("preview");
 const geom = @import("geom");
 const ipc = @import("ipc");
 const manager = @import("manager.zig");
@@ -15,9 +15,9 @@ const std = @import("std");
 const CancellationToken = context.CancellationToken;
 const PositiveDimsU32 = geom.PositiveDimsU32;
 const PreviewDestination = ipc.PreviewDestination;
-const renderPreviewEncodedFile = core.preview.renderPreviewEncodedFile;
-const renderPreviewRgbaFile = core.preview.renderPreviewRgbaFile;
-const renderPreviewToOutputFile = core.preview.renderPreviewToOutputFile;
+const renderPreviewEncodedFile = preview.renderPreviewEncodedFile;
+const renderPreviewRgbaFile = preview.renderPreviewRgbaFile;
+const renderPreviewToOutputFile = preview.renderPreviewToOutputFile;
 const WorkerManager = manager.WorkerManager;
 
 const ExitingOnlyCancel = struct {

@@ -333,17 +333,30 @@ pub fn build(b: *std.Build) void {
             .{ .name = "vfs", .module = vfs_module },
         },
     );
-    const core_module = createInternalModule(
+    const thumbencode_module = createInternalModule(
         b,
         target,
         optimize,
-        "src/core/root.zig",
+        "src/thumbencode/root.zig",
+        &.{
+            .{ .name = "geom", .module = geom_module },
+            .{ .name = "probe", .module = probe_module },
+            .{ .name = "sdl", .module = sdl_module },
+            .{ .name = "thumbcache", .module = thumbcache_module },
+        },
+    );
+    const preview_module = createInternalModule(
+        b,
+        target,
+        optimize,
+        "src/preview/root.zig",
         &.{
             .{ .name = "geom", .module = geom_module },
             .{ .name = "probe", .module = probe_module },
             .{ .name = "sdl", .module = sdl_module },
             .{ .name = "termgfx", .module = termgfx_module },
             .{ .name = "thumbcache", .module = thumbcache_module },
+            .{ .name = "thumbencode", .module = thumbencode_module },
             .{ .name = "vfs", .module = vfs_module },
         },
     );
@@ -401,17 +414,18 @@ pub fn build(b: *std.Build) void {
         "src/app/root.zig",
         &.{
             .{ .name = "cache", .module = cache_module },
-            .{ .name = "core", .module = core_module },
             .{ .name = "geom", .module = geom_module },
             .{ .name = "gpu", .module = gpu_module },
             .{ .name = "input", .module = input_module },
             .{ .name = "intents", .module = intents_module },
             .{ .name = "ipc", .module = ipc_module },
             .{ .name = "keymap", .module = keymap_module },
+            .{ .name = "preview", .module = preview_module },
             .{ .name = "probe", .module = probe_module },
             .{ .name = "sdl", .module = sdl_module },
             .{ .name = "state", .module = state_module },
             .{ .name = "thumbcache", .module = thumbcache_module },
+            .{ .name = "thumbencode", .module = thumbencode_module },
             .{ .name = "triage", .module = triage_module },
             .{ .name = "vfs", .module = vfs_module },
         },
@@ -457,6 +471,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "sdl", .module = sdl_module },
                 .{ .name = "state", .module = state_module },
                 .{ .name = "thumbcache", .module = thumbcache_module },
+                .{ .name = "thumbencode", .module = thumbencode_module },
                 .{ .name = "ui", .module = ui_module },
             },
         }),
@@ -522,8 +537,8 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
             .imports = &.{
                 .{ .name = "config", .module = config_module },
-                .{ .name = "core", .module = core_module },
                 .{ .name = "deflate", .module = deflate_module },
+                .{ .name = "preview", .module = preview_module },
                 .{ .name = "termgfx", .module = termgfx_module },
                 .{ .name = "thumbcache", .module = thumbcache_module },
             },
@@ -580,9 +595,9 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
             .imports = &.{
                 .{ .name = "config", .module = config_module },
-                .{ .name = "core", .module = core_module },
                 .{ .name = "sdl", .module = sdl_module },
                 .{ .name = "thumbcache", .module = thumbcache_module },
+                .{ .name = "thumbencode", .module = thumbencode_module },
             },
         }),
         .use_llvm = use_llvm,
@@ -667,9 +682,15 @@ pub fn build(b: *std.Build) void {
             .needs_cwd = true,
         },
         .{
-            .module = core_module,
-            .step_name = "test-core",
-            .step_desc = "Run core tests",
+            .module = thumbencode_module,
+            .step_name = "test-thumbencode",
+            .step_desc = "Run thumbencode tests",
+            .needs_cwd = true,
+        },
+        .{
+            .module = preview_module,
+            .step_name = "test-preview",
+            .step_desc = "Run preview tests",
             .needs_cwd = true,
         },
         .{

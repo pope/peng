@@ -10,7 +10,7 @@ unidirectional frame pipeline.
 `app` coordinates domain state, asynchronous I/O, image decoding, cache
 management, IPC command execution, and GPU texture uploads. It bridges pure
 data models (`state`, `intents`, `vfs`, `ipc`) with engine and hardware
-wrappers (`cache`, `gpu`, `sdl`, `core`, `input`).
+wrappers (`cache`, `gpu`, `sdl`, `thumbencode`, `preview`, `input`).
 
 `app` intentionally excludes frontend presentation and CLI parsing:
 
@@ -21,12 +21,12 @@ wrappers (`cache`, `gpu`, `sdl`, `core`, `input`).
 
 ## Dependencies and boundaries
 
-`build.zig` wires 13 internal modules into `app`:
+`build.zig` wires 15 internal modules into `app`:
 
-| Layer               | Modules                                                                   |
-| :------------------ | :------------------------------------------------------------------------ |
-| Pure domain         | `geom`, `intents`, `ipc`, `probe`, `state`, `thumbcache`, `triage`, `vfs` |
-| Engine and hardware | `cache`, `core`, `gpu`, `input`, `sdl`                                    |
+| Layer               | Modules                                                                             |
+| :------------------ | :---------------------------------------------------------------------------------- |
+| Pure domain         | `geom`, `intents`, `ipc`, `keymap`, `probe`, `state`, `thumbcache`, `triage`, `vfs` |
+| Engine and hardware | `cache`, `gpu`, `input`, `preview`, `sdl`, `thumbencode`                            |
 
 `app` never imports GUI layout, terminal frontend, or CLI configuration
 packages. Any host loop drives `app` by initializing `AppState`, draining

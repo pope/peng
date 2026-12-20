@@ -1,16 +1,16 @@
 const app_config = @import("config");
-const core = @import("core");
+const preview_mod = @import("preview");
 const deflate = @import("deflate");
 const std = @import("std");
 const termgfx = @import("termgfx");
 const thumbcache = @import("thumbcache");
 
-const NoCancel = core.preview.NoCancel;
-const PreviewSurface = core.preview.PreviewSurface;
-const renderPreviewSurface = core.preview.renderPreviewSurface;
-const renderPreviewToOutputFile = core.preview.renderPreviewToOutputFile;
+const NoCancel = preview_mod.NoCancel;
+const PreviewSurface = preview_mod.PreviewSurface;
+const renderPreviewSurface = preview_mod.renderPreviewSurface;
+const renderPreviewToOutputFile = preview_mod.renderPreviewToOutputFile;
 const ThumbCacheConfig = thumbcache.ThumbCacheConfig;
-const writeSurfaceKitty = core.preview.writeSurfaceKitty;
+const writeSurfaceKitty = preview_mod.writeSurfaceKitty;
 
 fn renderSurfaceOrExit(
     gpa: std.mem.Allocator,

@@ -2,7 +2,7 @@
 //! Manages lazy creation of the unified R8 UI/glyph atlas texture, per-size
 //! font metric pages, and tight-cropped glyph rasterization into the atlas.
 //! INVARIANT: Code in `src/gpu/glyph_upload.zig` MUST NOT depend on `src/ui/`,
-//! `src/core/`, or `src/app/`.
+//! `src/app/`.
 
 const pass = @import("pass.zig");
 const sdl = @import("sdl");
