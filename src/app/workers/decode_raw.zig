@@ -1,7 +1,7 @@
 const context = @import("context.zig");
+const decode = @import("decode");
 const decode_payload = @import("decode_payload.zig");
 const probe = @import("probe");
-const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
 
@@ -306,7 +306,7 @@ fn loadRawPlaceholder(
         };
         if (loc_bytes) |*lb| {
             defer lb.deinit(args.allocator);
-            if (sdl.Surface.loadConstMemOpt(lb.slice())) |surf| {
+            if (decode.CpuSurface.loadFromMemory(lb.slice())) |surf| {
                 if (lb.isFromHeader()) {
                     _ = args.workers.thumb_header_hits.fetchAdd(1, .monotonic);
                     return .{

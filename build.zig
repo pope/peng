@@ -334,6 +334,7 @@ pub fn build(b: *std.Build) void {
         optimize,
         "src/cache/root.zig",
         &.{
+            .{ .name = "decode", .module = decode_module },
             .{ .name = "geom", .module = geom_module },
             .{ .name = "probe", .module = probe_module },
             .{ .name = "sdl", .module = sdl_module },
@@ -348,6 +349,7 @@ pub fn build(b: *std.Build) void {
         optimize,
         "src/thumbencode/root.zig",
         &.{
+            .{ .name = "decode", .module = decode_module },
             .{ .name = "geom", .module = geom_module },
             .{ .name = "probe", .module = probe_module },
             .{ .name = "sdl", .module = sdl_module },
@@ -386,6 +388,7 @@ pub fn build(b: *std.Build) void {
         optimize,
         "src/gpu/root.zig",
         &.{
+            .{ .name = "decode", .module = decode_module },
             .{ .name = "geom", .module = geom_module },
             .{ .name = "sdl", .module = sdl_module },
             .{ .name = "state", .module = state_module },

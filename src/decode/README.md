@@ -20,14 +20,14 @@ Boundary invariants:
 
 All public symbols live in `src/decode/root.zig`:
 
-| Export                                                       | Role and lifetime                                                                                                     |
-| :----------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------- |
-| `reclaimProcessHeap`                                         | Returns freed C decode arena pages to the OS on Linux GNU targets.                                                    |
-| `lastError`                                                  | Returns the current thread's last SDL/decode error message.                                                           |
-| `PixelFormat`                                                | Opaque pixel format enum (`unknown`, `rgba32`, `_`) with `raw()` and `fromRaw()`.                                     |
-| `CpuSurface`                                                 | Opaque wrapper around `sdl.Surface` with `loadFromMemory`, `loadFromMemoryCapped`, `loadFile`, and `destroy()`.       |
-| `detectThumbnailDctPadding`                                  | Detects 8 px DCT-snapped letterbox or pillarbox bars on thumbnail surfaces while avoiding dark-scene false positives. |
-| `convertAndScaleSurface`, `ConvertResult`, `max_surface_dim` | Converts exotic formats to RGBA32 (preserving RGB24/BGR24 for GPU unpack) and caps surfaces at `16384` px.            |
+| Export                                                       | Role and lifetime                                                                                                          |
+| :----------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------- |
+| `reclaimProcessHeap`                                         | Returns freed C decode arena pages to the OS on Linux GNU targets.                                                         |
+| `lastError`                                                  | Returns the current thread's last SDL/decode error message.                                                                |
+| `PixelFormat`                                                | Opaque pixel format enum (`unknown`, `rgba32`, `_`) with `raw()` and `fromRaw()`.                                          |
+| `CpuSurface`                                                 | Opaque wrapper around `sdl.Surface` with `loadFromMemory`, `loadFromMemoryCapped`, `loadFile`, and `destroy()`.            |
+| `detectThumbnailDctPadding`                                  | Detects 8 px DCT-snapped letterbox or pillarbox bars on `CpuSurface` thumbnails while avoiding dark-scene false positives. |
+| `convertAndScaleSurface`, `ConvertResult`, `max_surface_dim` | Converts exotic `CpuSurface` formats to RGBA32 (preserving RGB24/BGR24 for GPU unpack) and caps surfaces at `16384` px.    |
 
 ## Testing
 

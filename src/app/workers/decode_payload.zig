@@ -5,7 +5,6 @@ const thumbencode = @import("thumbencode");
 const geom = @import("geom");
 const manager = @import("manager.zig");
 const probe = @import("probe");
-const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
 const thumbcache = @import("thumbcache");
@@ -93,7 +92,7 @@ pub const CacheProbeOutcome = enum {
 
 /// Decoded Stage-1 thumbnail surface paired with its source and cache state.
 pub const LoadedThumbnail = struct {
-    surface: sdl.Surface,
+    surface: decode.CpuSurface,
     source: ThumbnailSource,
     probe_outcome: CacheProbeOutcome = .not_probed,
     source_dims: ?PhysicalDims = null,
@@ -195,7 +194,7 @@ fn pushThumbDecoded(
     io: std.Io,
     key: ImageCacheKey,
     job_epoch: u32,
-    surface: sdl.Surface,
+    surface: decode.CpuSurface,
     source_dims: ?PhysicalDims,
     orientation: probe.Orientation,
     thumb_only: bool,
@@ -212,8 +211,8 @@ fn pushThumbDecoded(
     workers.event_queue.push(alloc, io, .{
         .thumb_decoded = .init(key, job_epoch, .{
             .surface = surface,
-            .w = @floatFromInt(surface.w()),
-            .h = @floatFromInt(surface.h()),
+            .w = @floatFromInt(surface.width()),
+            .h = @floatFromInt(surface.height()),
             .source_dims = source_dims,
             .orientation = orientation,
             .thumb_only = thumb_only,
@@ -483,12 +482,12 @@ pub fn decodeAndPublishSurface(
     const cancel = args.cancelToken();
 
     const start_dec = std.Io.Clock.awake.now(io);
-    // Decode up to `cache.max_surface_dim` (16384px) so 45-100 MP previews use
+    // Decode up to `decode.max_surface_dim` (16384px) so 45-100 MP previews use
     // full-res SIMD 8/8 IDCT without downscaling.
     // NOTE: If VRAM usage on >8K cameras becomes excessive, consider switching
     // to progressive loading (initial <= 8K SIMD 4/8 cap, promoting to full
     // 16384px 8/8 once the user zooms in).
-    const dec_opt = sdl.Surface.loadConstMemCappedWithDimsOpt(
+    const dec_opt = decode.CpuSurface.loadFromMemoryCapped(
         spec.bytes_to_decode,
         decode.max_surface_dim,
     );
@@ -505,7 +504,7 @@ pub fn decodeAndPublishSurface(
             key,
             args.job_epoch,
             "decodeWorker: failed to load {s} '{s}': {s}",
-            .{ spec.load_error_label, spec.path, sdl.getError() },
+            .{ spec.load_error_label, spec.path, decode.lastError() },
         );
         return .handled;
     };
@@ -532,8 +531,8 @@ pub fn decodeAndPublishSurface(
     }
 
     if (final_surface) |f_surf| {
-        const orig_w: f32 = @floatFromInt(f_surf.w());
-        const orig_h: f32 = @floatFromInt(f_surf.h());
+        const orig_w: f32 = @floatFromInt(f_surf.width());
+        const orig_h: f32 = @floatFromInt(f_surf.height());
         const source_dims = spec.probed_dims orelse
             PhysicalDims.initPositive(unscaled_w, unscaled_h);
         const raw_metadata = resolveRawMetadata(
@@ -892,7 +891,7 @@ pub const DecodePayload = struct {
         if (valid_jpeg_thumb_loc) |loc| {
             if (loc.sliceInBounds(self.bytes[0..self.read_n])) |slice| {
                 if (cancel.isCanceled()) return error.Canceled;
-                if (sdl.Surface.loadConstMemOpt(slice)) |surf| {
+                if (decode.CpuSurface.loadFromMemory(slice)) |surf| {
                     _ = args.workers.thumb_header_hits.fetchAdd(
                         1,
                         .monotonic,
@@ -924,7 +923,7 @@ pub const DecodePayload = struct {
                 if (loc_bytes) |*lb| {
                     defer lb.deinit(args.allocator);
                     if (cancel.isCanceled()) return error.Canceled;
-                    if (sdl.Surface.loadConstMemOpt(lb.slice())) |surf| {
+                    if (decode.CpuSurface.loadFromMemory(lb.slice())) |surf| {
                         _ = args.workers.thumb_positional_hits
                             .fetchAdd(1, .monotonic);
                         return .{

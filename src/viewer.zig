@@ -333,12 +333,12 @@ fn blitSoftwareScene(
             },
         };
         const src_choice: SrcChoice = switch (entry.resident.asset) {
-            .loaded_cpu => |cpu| .{ .full = cpu.cpu.surface },
-            .promoting_gpu => |p| .{ .full = p.staged.cpu.surface },
+            .loaded_cpu => |cpu| .{ .full = cpu.cpu.surface.toSdl() },
+            .promoting_gpu => |p| .{ .full = p.staged.cpu.surface.toSdl() },
             .none, .loaded_gpu, .failed => switch (entry.resident.thumbnail) {
                 .staged_cpu => |t| .{
                     .thumb = .{
-                        .surface = t.surface,
+                        .surface = t.surface.toSdl(),
                         .info = t.toUnloadedInfo(),
                     },
                 },
@@ -518,10 +518,10 @@ fn computeSoftwareFrameKey(
     const pix_sz = window.getSizeInPixels();
     const src_ptr: usize = if (app_state.getCurrentEntry()) |entry| blk: {
         const surf_opt: ?sdl.Surface = switch (entry.resident.asset) {
-            .loaded_cpu => |cpu| cpu.cpu.surface,
-            .promoting_gpu => |p| p.staged.cpu.surface,
+            .loaded_cpu => |cpu| cpu.cpu.surface.toSdl(),
+            .promoting_gpu => |p| p.staged.cpu.surface.toSdl(),
             .none, .loaded_gpu, .failed => switch (entry.resident.thumbnail) {
-                .staged_cpu => |t| t.surface,
+                .staged_cpu => |t| t.surface.toSdl(),
                 .none, .pending, .loaded, .not_available, .unloaded => null,
             },
         };

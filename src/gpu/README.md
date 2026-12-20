@@ -10,15 +10,15 @@ This module excludes UI layout trees and draw-list construction. It also exclude
 
 ## Dependencies and boundaries
 
-Internal dependencies in `build.zig`: `geom`, `sdl`, and `state`.
+Internal dependencies in `build.zig`: `decode`, `geom`, `sdl`, and `state`.
 
 Embedded compile-time assets: `src/gpu/resources/Roboto-Regular.ttf`, `src/gpu/resources/unifont_jp.otf`, and compiled `.spv` and `.msl` shader binaries in `src/gpu/shaders/`.
 
 Boundary and threading invariants:
 
-- `src/gpu/` imports only `geom`, `sdl`, and `state`, with no layout, decoding, caching, or application-layer dependencies.
+- `src/gpu/` imports only `decode`, `geom`, `sdl`, and `state`, with no layout, decoding, caching, or application-layer dependencies.
 - Every SDL3 GPU device, command buffer, and pipeline call runs on the main thread.
-- In 2-phase async uploads, `StagedTransferJob` holds only CPU `sdl.Surface` handles and a mapped `[]u8` slice. It carries zero GPU handles so worker threads can copy pixels safely off the main thread.
+- In 2-phase async uploads, `StagedTransferJob` holds only CPU `decode.CpuSurface` handles and a mapped `[]u8` slice. It carries zero GPU handles so worker threads can copy pixels safely off the main thread.
 
 ## Main public API
 

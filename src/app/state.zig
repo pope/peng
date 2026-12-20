@@ -55,7 +55,7 @@ const view_transform = state_pkg.view_transform;
 const ZoomFactor = state_pkg.ZoomFactor;
 
 /// Pure value metadata carried across an async GPU upload without retaining
-/// a potentially-destroyed `sdl.Surface` handle.
+/// a potentially-destroyed `decode.CpuSurface` handle.
 pub const PendingUploadMetadata = struct {
     w: f32,
     h: f32,
@@ -67,7 +67,7 @@ pub const PendingUploadMetadata = struct {
 /// Retained CPU surface and source mtime awaiting Freedesktop thumbnail cache
 /// enqueue after an async GPU upload completes.
 pub const PendingThumbWrite = struct {
-    surface: sdl.Surface,
+    surface: decode.CpuSurface,
     source_mtime_sec: i64,
 };
 
@@ -1287,7 +1287,7 @@ pub const AppState = struct {
                         if (!win.handle.show()) {
                             std.log.err(
                                 "SDL_ShowWindow failed: {s}",
-                                .{sdl.getError()},
+                                .{decode.lastError()},
                             );
                         }
                     }
@@ -1297,14 +1297,14 @@ pub const AppState = struct {
                         if (!win.handle.restore()) {
                             std.log.warn(
                                 "SDL_RestoreWindow failed: {s}",
-                                .{sdl.getError()},
+                                .{decode.lastError()},
                             );
                         }
                     }
                     if (!win.handle.raise()) {
                         std.log.warn(
                             "SDL_RaiseWindow failed: {s}",
-                            .{sdl.getError()},
+                            .{decode.lastError()},
                         );
                     }
                 },
@@ -1365,7 +1365,7 @@ pub const AppState = struct {
                     if (!win.handle.setBordered(!win.is_borderless)) {
                         std.log.err(
                             "SDL_SetWindowBordered failed: {s}",
-                            .{sdl.getError()},
+                            .{decode.lastError()},
                         );
                     }
                 }
@@ -1376,7 +1376,7 @@ pub const AppState = struct {
                     if (!sdl.enableScreenSaver()) {
                         std.log.warn(
                             "SDL_EnableScreenSaver failed: {s}",
-                            .{sdl.getError()},
+                            .{decode.lastError()},
                         );
                     }
                 }
@@ -1396,7 +1396,7 @@ pub const AppState = struct {
                         if (!win.handle.hide()) {
                             std.log.err(
                                 "SDL_HideWindow failed: {s}",
-                                .{sdl.getError()},
+                                .{decode.lastError()},
                             );
                         }
                     },
@@ -1887,11 +1887,7 @@ test "AppState.getBaseScale based on image dimensions" {
     );
     state.viewer.navigation.current_index = 0;
     const id0 = state.viewer.navigation.getIdAt(0).?;
-    const surf = sdl.Surface.create(
-        4000,
-        3000,
-        sdl.PixelFormat.rgba32,
-    ) orelse unreachable;
+    const surf = try decode.CpuSurface.createRgbaForTest(4000, 3000);
     _ = try state.cache.appendSlot(std.testing.allocator, id0, .{
         .resident = .{
             .asset = .{
@@ -1944,11 +1940,7 @@ test "AppState.getViewportPixelDims and isImageOverflowing" {
     state.viewer.navigation.current_index = 0;
     const id0 = state.viewer.navigation.getIdAt(0).?;
 
-    const surf = sdl.Surface.create(
-        4000,
-        3000,
-        sdl.PixelFormat.rgba32,
-    ) orelse unreachable;
+    const surf = try decode.CpuSurface.createRgbaForTest(4000, 3000);
     _ = try state.cache.appendSlot(std.testing.allocator, id0, .{
         .resident = .{
             .asset = .{
@@ -2259,11 +2251,9 @@ test "AppState - promoting_gpu marks slide loading and hideWindow clears it" {
     const key0 = blk: {
         errdefer test_gpu.dev.releaseTexture(active_gpu.gpu_texture);
         const up_surf =
-            sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-            return error.SurfaceFailed;
+            try decode.CpuSurface.createRgbaForTest(16, 16);
         errdefer up_surf.destroy();
-        const th_surf = sdl.Surface.create(8, 8, sdl.PixelFormat.rgba32) orelse
-            return error.SurfaceFailed;
+        const th_surf = try decode.CpuSurface.createRgbaForTest(8, 8);
         errdefer th_surf.destroy();
 
         break :blk try state.cache.appendSlot(allocator, id0, .{
@@ -2303,8 +2293,7 @@ test "AppState - promoting_gpu marks slide loading and hideWindow clears it" {
     try std.testing.expect(state.isWaitLoadReady());
 
     // Re-stage .promoting_gpu and verify hideWindow frees textures + surfaces
-    const up_surf2 = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const up_surf2 = try decode.CpuSurface.createRgbaForTest(16, 16);
     state.cache.get(key0).?.resident.asset = .{
         .promoting_gpu = .{
             .active = active_gpu,
@@ -2414,8 +2403,7 @@ test "AppState.snapshotStats maps CPU telemetry and frame metrics" {
     const id0 = state.viewer.navigation.getIdAt(0).?;
 
     const key0 = blk: {
-        const surf = sdl.Surface.create(10, 10, sdl.PixelFormat.rgba32) orelse
-            return error.SurfaceFailed;
+        const surf = try decode.CpuSurface.createRgbaForTest(10, 10);
         errdefer surf.destroy();
 
         break :blk try state.cache.appendSlot(allocator, id0, .{
@@ -2584,8 +2572,7 @@ test "AppState.snapshotStats maps GPU and promoting_gpu telemetry" {
 
     // Promoting GPU asset retains active GPU telemetry and thumbnail metadata
     const staged_surf =
-        sdl.Surface.create(4, 4, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+        try decode.CpuSurface.createRgbaForTest(4, 4);
     state.cache.get(key0).?.resident.asset = .{
         .promoting_gpu = .{
             .active = gpu_comp,

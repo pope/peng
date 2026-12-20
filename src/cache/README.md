@@ -12,7 +12,7 @@ What this module owns:
 - Structure-of-Arrays associative storage (`ImageCache`) keyed by `(MediaId, generation)`.
 - Fixed 16-slot atomic job epoch table (`job_epochs`, `job_alloc_mask`, `JobTicket`) for lock-free decode cancellation.
 - Visible-neighbor VRAM budgeting (`enforceVramBudget`) and adaptive prefetch radius capping (`VramPrefetchCap`).
-- Worker-side surface helpers: 8 px DCT padding detection (`detectThumbnailDctPadding`) and pixel-format/size preparation (`convertAndScaleSurface`).
+- Worker-side surface helpers live in `decode`; this module stores the resulting `decode.CpuSurface` handles.
 
 What this module excludes:
 
@@ -23,30 +23,28 @@ What this module excludes:
 
 ## Dependencies and boundaries
 
-`build.zig` declares six internal dependencies (`geom`, `probe`, `sdl`, `state`,
-`triage`, `vfs`) and zero external packages (C libraries enter through `sdl`).
+`build.zig` declares seven internal dependencies (`decode`, `geom`, `probe`, `sdl`, `state`, `triage`, `vfs`) and zero external packages (C libraries enter through `sdl` and `decode`).
 The module stays below the graphics pipeline, presentation, and application
 runtime layers.
 
 Callers must run `ImageCache` mutations on the main thread. Background workers
 only read pinned atomic pointers into `generation` and `job_epochs[job_id]` for
-cancellation checks, and call the pure surface helpers
-(`detectThumbnailDctPadding`, `convertAndScaleSurface`).
+cancellation checks.
 
 ## Main public API
 
-| Symbol                                                                      | Role and ownership                                                                                                                                                                                                      |
-| :-------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ImageCache`                                                                | SoA cache (`MultiArrayList(CacheSlot)`) owning resident `sdl.Surface` and `sdl.gpu.Texture` handles. Caller calls `clear(dev)` or `deinit(allocator, dev)` to release all GPU and CPU resources and cancel active jobs. |
-| `ImageCacheKey`, `CacheSlot`                                                | Lookup key pairing `MediaId` with cache `generation`. `activeKey(id)` builds a key at the current generation.                                                                                                           |
-| `ImageCache.allocJob`, `releaseJob`, `cancelJob`, `validateJobEpoch`        | Manages the 16-slot `JobTicket` table and atomic epoch counters (`u32`) to reject stale worker completions.                                                                                                             |
-| `ImageCache.nextUploadId`                                                   | Main-thread monotonic counter returning non-`.none` `TextureUploadId` stamps to prevent GPU pointer-reuse ABA collisions.                                                                                               |
-| `ImageCache.enforceVramBudget`, `getTotalVramBytes`, `getMaxPrefetchDist`   | Tracks primary GPU texture VRAM bytes (default cap 1 GiB) and evicts distant slots first while protecting the current image and `protected_prev_index`.                                                                 |
-| `ImageCache.hasUnreadyPrefetchSlots`, `hasPendingCpuUploads`                | Reports whether the active visible window still needs decodes or CPU-to-GPU uploads.                                                                                                                                    |
-| `CacheEntry`, `CacheMetadata`, `CacheResident`                              | Combines Tier-0 probed metadata, resident assets, and in-flight state. Provides `updateFullDims`, `applyProbedMetadata`, `getAuthoritativeDims`, `isThumbnailOnlyLoading`, and `computeThumbnailUvRect`.                |
-| `ResidentAsset`, `CpuAsset`, `GpuTextureComponent`, `PromotingGpuComponent` | 5-variant primary asset state machine (`.none`, `.loaded_cpu`, `.loaded_gpu`, `.promoting_gpu`, `.failed`). `displayView()` collapses `.loaded_gpu` and `.promoting_gpu` into `.gpu`.                                   |
-| `ThumbnailState`, `PendingThumbSurface`                                     | 6-variant thumbnail state machine (`.none`, `.pending`, `.staged_cpu`, `.not_available`, `.unloaded`, `.loaded`) with explicit transition mutators that destroy superseded CPU surfaces.                                |
-| `InFlightState`, `QueuedDecode`, `ActiveDecode`, `ActiveUpload`             | Mutually exclusive job lifecycle (`.idle`, `.queued_decode`, `.decoding`, `.uploading`).                                                                                                                                |
+| Symbol                                                                      | Role and ownership                                                                                                                                                                                                            |
+| :-------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ImageCache`                                                                | SoA cache (`MultiArrayList(CacheSlot)`) owning resident `decode.CpuSurface` and `sdl.gpu.Texture` handles. Caller calls `clear(dev)` or `deinit(allocator, dev)` to release all GPU and CPU resources and cancel active jobs. |
+| `ImageCacheKey`, `CacheSlot`                                                | Lookup key pairing `MediaId` with cache `generation`. `activeKey(id)` builds a key at the current generation.                                                                                                                 |
+| `ImageCache.allocJob`, `releaseJob`, `cancelJob`, `validateJobEpoch`        | Manages the 16-slot `JobTicket` table and atomic epoch counters (`u32`) to reject stale worker completions.                                                                                                                   |
+| `ImageCache.nextUploadId`                                                   | Main-thread monotonic counter returning non-`.none` `TextureUploadId` stamps to prevent GPU pointer-reuse ABA collisions.                                                                                                     |
+| `ImageCache.enforceVramBudget`, `getTotalVramBytes`, `getMaxPrefetchDist`   | Tracks primary GPU texture VRAM bytes (default cap 1 GiB) and evicts distant slots first while protecting the current image and `protected_prev_index`.                                                                       |
+| `ImageCache.hasUnreadyPrefetchSlots`, `hasPendingCpuUploads`                | Reports whether the active visible window still needs decodes or CPU-to-GPU uploads.                                                                                                                                          |
+| `CacheEntry`, `CacheMetadata`, `CacheResident`                              | Combines Tier-0 probed metadata, resident assets, and in-flight state. Provides `updateFullDims`, `applyProbedMetadata`, `getAuthoritativeDims`, `isThumbnailOnlyLoading`, and `computeThumbnailUvRect`.                      |
+| `ResidentAsset`, `CpuAsset`, `GpuTextureComponent`, `PromotingGpuComponent` | 5-variant primary asset state machine (`.none`, `.loaded_cpu`, `.loaded_gpu`, `.promoting_gpu`, `.failed`). `displayView()` collapses `.loaded_gpu` and `.promoting_gpu` into `.gpu`.                                         |
+| `ThumbnailState`, `PendingThumbSurface`                                     | 6-variant thumbnail state machine (`.none`, `.pending`, `.staged_cpu`, `.not_available`, `.unloaded`, `.loaded`) with explicit transition mutators that destroy superseded CPU surfaces.                                      |
+| `InFlightState`, `QueuedDecode`, `ActiveDecode`, `ActiveUpload`             | Mutually exclusive job lifecycle (`.idle`, `.queued_decode`, `.decoding`, `.uploading`).                                                                                                                                      |
 
 ## Key internals
 

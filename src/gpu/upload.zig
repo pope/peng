@@ -3,11 +3,13 @@
 //! Provides reusable host staging buffers, format conversion, and GPU texture
 //! uploads with automatic mipmap generation and compute unpack pipelines.
 
+const decode = @import("decode");
 const graphics = @import("graphics.zig");
 const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
 
+const CpuSurface = decode.CpuSurface;
 const IngestTelemetry = state_pkg.IngestTelemetry;
 const MipmapTelemetry = state_pkg.MipmapTelemetry;
 const UploadMode = state_pkg.UploadMode;
@@ -191,15 +193,16 @@ pub const GpuUploadResult = struct {
     ingest: IngestTelemetry = .{},
 };
 
-/// Ownership contract for the source `sdl.Surface` during an async staging
-/// copy: either the worker destroys it immediately after copying, or the main
-/// thread retains ownership to enqueue a Freedesktop thumbnail write.
+/// Ownership contract for the source `decode.CpuSurface` during an async
+/// staging copy: either the worker destroys it immediately after copying, or
+/// the main thread retains ownership to enqueue a Freedesktop thumbnail write.
 pub const SurfaceOwnership = union(enum) {
-    owned_by_worker: sdl.Surface,
-    borrowed_for_thumb_write: sdl.Surface,
+    owned_by_worker: CpuSurface,
+    borrowed_for_thumb_write: CpuSurface,
 
-    /// Returns the underlying `sdl.Surface` handle regardless of ownership.
-    pub inline fn handle(self: SurfaceOwnership) sdl.Surface {
+    /// Returns the underlying `decode.CpuSurface` handle regardless of
+    /// ownership.
+    pub inline fn handle(self: SurfaceOwnership) CpuSurface {
         return switch (self) {
             .owned_by_worker => |s| s,
             .borrowed_for_thumb_write => |s| s,
@@ -238,7 +241,8 @@ pub const StagedTransferJob = struct {
                 .borrowed_for_thumb_write => {},
             }
         }
-        const active_surf = self.scaled_surf orelse self.surface.handle();
+        const active_surf = self.scaled_surf orelse
+            self.surface.handle().toSdl();
         return switch (self.mode) {
             .raw_memcpy => |src_pitch| blk: {
                 const pixels: [*]const u8 = active_surf.pixels();
@@ -701,7 +705,7 @@ fn submitPreparedUpload(
 pub fn uploadSurfaceToGpu(
     io: std.Io,
     dev: sdl.gpu.Device,
-    surf: sdl.Surface,
+    surf: CpuSurface,
     comp_pipeline: ?sdl.gpu.ComputePipeline,
     staging: ?*UploadStagingBuffer,
 ) ?GpuUploadResult {
@@ -709,7 +713,7 @@ pub fn uploadSurfaceToGpu(
     const created = createTextureWithFallback(
         io,
         dev,
-        surf,
+        surf.toSdl(),
         comp_pipeline,
         "uploadSurfaceToGpu",
     ) orelse return null;
@@ -849,7 +853,7 @@ pub fn beginAsyncUpload(
     const created = createTextureWithFallback(
         io,
         dev,
-        surface.handle(),
+        surface.handle().toSdl(),
         comp_pipeline,
         "beginAsyncUpload",
     ) orelse return null;
@@ -1046,7 +1050,13 @@ test "uploadSurfaceToGpu - staging buffer reuse across consecutive uploads" {
     defer surf1.destroy();
 
     const io = std.Io.Threaded.global_single_threaded.io();
-    const res1 = uploadSurfaceToGpu(io, dev, surf1, null, &staging);
+    const res1 = uploadSurfaceToGpu(
+        io,
+        dev,
+        .fromSdl(surf1),
+        null,
+        &staging,
+    );
     try std.testing.expect(res1 != null);
     if (res1) |r| {
         dev.releaseTexture(r.gpu_texture);
@@ -1063,7 +1073,13 @@ test "uploadSurfaceToGpu - staging buffer reuse across consecutive uploads" {
         return error.SurfaceCreateFailed;
     defer surf2.destroy();
 
-    const res2 = uploadSurfaceToGpu(io, dev, surf2, null, &staging);
+    const res2 = uploadSurfaceToGpu(
+        io,
+        dev,
+        .fromSdl(surf2),
+        null,
+        &staging,
+    );
     try std.testing.expect(res2 != null);
     if (res2) |r| {
         dev.releaseTexture(r.gpu_texture);
@@ -1212,7 +1228,7 @@ test "uploadSurfaceToGpu - compute pipeline unpacks RGB24 and BGR24 pixels" {
         const uploaded = uploadSurfaceToGpu(
             io,
             dev,
-            surf,
+            .fromSdl(surf),
             comp_pipeline,
             &staging,
         ) orelse return error.UploadFailed;

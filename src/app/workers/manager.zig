@@ -4,12 +4,11 @@
 //! concurrency limits, worker cancellation, and event transport.
 
 const context = @import("context.zig");
+const decode = @import("decode");
 const events = @import("events.zig");
 const geom = @import("geom");
-const decode = @import("decode");
 const mpsc_queue = @import("mpsc_queue.zig");
 const probe = @import("probe");
-const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
 const thumbcache = @import("thumbcache");
@@ -31,7 +30,7 @@ const writeThumbnailPng = thumbencode.writeThumbnailPng;
 /// thumbnail to the Freedesktop Shared Thumbnail Cache
 /// (`$XDG_CACHE_HOME/thumbnails/`).
 pub const ThumbWriteJob = struct {
-    surface: sdl.Surface,
+    surface: decode.CpuSurface,
     source_path: []u8,
     mime_type: []const u8,
     file_size: u64,

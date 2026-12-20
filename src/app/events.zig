@@ -4,7 +4,6 @@ const decode = @import("decode");
 const geom = @import("geom");
 const ipc = @import("ipc");
 const probe = @import("probe");
-const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
 const test_gpu_mod = @import("test_gpu.zig");
@@ -795,11 +794,7 @@ test "drainWorkerEvents - neighbor image_decoded stays loaded_cpu while current 
         },
     });
 
-    const surf = sdl.Surface.create(
-        10,
-        10,
-        sdl.PixelFormat.rgba32,
-    ) orelse return error.SurfaceFailed;
+    const surf = try decode.CpuSurface.createRgbaForTest(10, 10);
 
     // Neighbor index 1 finishes decoding before index 0
     try state.workers.event_queue.push(allocator, io, .{
@@ -1148,11 +1143,7 @@ test "drainWorkerEvents - pair promotion preserves VRAM and loaded status" {
         .decoding = .{ .ticket = ticket1_promo },
     };
     {
-        const promoted_surf = sdl.Surface.create(
-            32,
-            24,
-            sdl.PixelFormat.rgba32,
-        ) orelse return error.SurfaceFailed;
+        const promoted_surf = try decode.CpuSurface.createRgbaForTest(32, 24);
         errdefer promoted_surf.destroy();
 
         try state.workers.event_queue.push(allocator, io, .{
@@ -1211,11 +1202,7 @@ test "drainWorkerEvents - monotonic full_dims on pair promotion" {
     const entry0 = state.cache.get(key0).?;
 
     // 1. Initial preview decode at 1616x1080 sets full_dims to 1616x1080
-    const preview_surf = sdl.Surface.create(
-        16,
-        10,
-        sdl.PixelFormat.rgba32,
-    ) orelse return error.SurfaceFailed;
+    const preview_surf = try decode.CpuSurface.createRgbaForTest(16, 10);
     try state.workers.event_queue.push(allocator, io, .{
         .image_decoded = .init(key0, ticket0.epoch, .{
             .surface = preview_surf,
@@ -1244,11 +1231,7 @@ test "drainWorkerEvents - monotonic full_dims on pair promotion" {
     entry0.inflight = .{
         .decoding = .{ .ticket = ticket1 },
     };
-    const full_surf = sdl.Surface.create(
-        60,
-        40,
-        sdl.PixelFormat.rgba32,
-    ) orelse return error.SurfaceFailed;
+    const full_surf = try decode.CpuSurface.createRgbaForTest(60, 40);
     try state.workers.event_queue.push(allocator, io, .{
         .image_decoded = .init(key0, ticket1.epoch, .{
             .surface = full_surf,
@@ -1280,11 +1263,7 @@ test "drainWorkerEvents - monotonic full_dims on pair promotion" {
     entry0.inflight = .{
         .decoding = .{ .ticket = ticket2 },
     };
-    const toggle_surf = sdl.Surface.create(
-        16,
-        10,
-        sdl.PixelFormat.rgba32,
-    ) orelse return error.SurfaceFailed;
+    const toggle_surf = try decode.CpuSurface.createRgbaForTest(16, 10);
     try state.workers.event_queue.push(allocator, io, .{
         .image_decoded = .init(key0, ticket2.epoch, .{
             .surface = toggle_surf,
@@ -1329,8 +1308,7 @@ test "drainWorkerEvents - single-file scan remaps or invalidates slot 0" {
     const id_c = state.viewer.navigation.getIdAt(0).?;
     state.viewer.navigation.current_index = 0;
 
-    const surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const surf = try decode.CpuSurface.createRgbaForTest(16, 16);
     _ = try state.cache.appendSlot(allocator, id_c, .{
         .resident = .{
             .asset = .{
@@ -1562,8 +1540,7 @@ test "drainWorkerEvents - ignores thumb_decoded when slot is already loaded" {
     // Enable GPU staging so only `already_loaded` suppresses `.staged_cpu`.
     state.gpu_state = .deferred;
 
-    const main_surf = sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const main_surf = try decode.CpuSurface.createRgbaForTest(32, 32);
     const id0 = MediaId.fromU32(1);
     const ticket0 = state.cache.allocJob().?;
     const key0 = try state.cache.appendSlot(allocator, id0, .{
@@ -1588,8 +1565,7 @@ test "drainWorkerEvents - ignores thumb_decoded when slot is already loaded" {
     });
     const entry = state.cache.get(key0).?;
 
-    const thumb_surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const thumb_surf = try decode.CpuSurface.createRgbaForTest(16, 16);
     try state.workers.event_queue.push(allocator, io, .{
         .thumb_decoded = .init(key0, ticket0.epoch, .{
             .surface = thumb_surf,
@@ -1689,7 +1665,7 @@ test "DirectoryScanResultEvent - Preserves MediaId for initial target file" {
     try std.testing.expect(state.cache.get(key0) != null);
 
     // 4. In-flight job resolution: a SlotBound created with key0 resolves
-    const surf = sdl.Surface.create(10, 10, sdl.PixelFormat.rgba32).?;
+    const surf = try decode.CpuSurface.createRgbaForTest(10, 10);
     try state.workers.event_queue.push(allocator, io, .{
         .image_decoded = .init(key0, ticket0.epoch, .{
             .surface = surf,
@@ -1761,8 +1737,7 @@ test "drainWorkerEvents - skips thumbnail upload when image_decoded is in same b
     // Direct guard check: `skip_staging = true` keeps surface unowned (false)
     // and records `.unloaded` metadata rather than staging `.staged_cpu`.
     const skipped_surf =
-        sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+        try decode.CpuSurface.createRgbaForTest(16, 16);
     defer skipped_surf.destroy();
     const kept = handleExifThumbnailEvent(&state, key0, .{
         .surface = skipped_surf,
@@ -1778,12 +1753,11 @@ test "drainWorkerEvents - skips thumbnail upload when image_decoded is in same b
 
     // Reset thumbnail and verify the full `drainWorkerEvents` same-batch path.
     entry.resident.thumbnail = .none;
-    const thumb_surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const thumb_surf = try decode.CpuSurface.createRgbaForTest(16, 16);
     const full_surf =
-        sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse {
+        decode.CpuSurface.createRgbaForTest(64, 64) catch |err| {
             thumb_surf.destroy();
-            return error.SurfaceFailed;
+            return err;
         };
 
     try state.workers.event_queue.push(allocator, io, .{
@@ -1861,8 +1835,7 @@ test "handleImageDecodedEvent - keeps loaded_gpu and stages promoting_gpu" {
     );
 
     // Promotion finishes decoding on CPU for slide 1
-    const promo_surf = sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const promo_surf = try decode.CpuSurface.createRgbaForTest(32, 32);
     var decoded: events.ImageDecodedPayload = .{
         .surface = promo_surf,
         .w = 32.0,
@@ -1911,8 +1884,7 @@ test "drainWorkerEvents - stages staged_cpu and cancels on image_decoded" {
         },
     });
 
-    const thumb_surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const thumb_surf = try decode.CpuSurface.createRgbaForTest(16, 16);
     try state.workers.event_queue.push(allocator, io, .{
         .thumb_decoded = .init(key0, ticket0.epoch, .{
             .surface = thumb_surf,
@@ -1935,8 +1907,7 @@ test "drainWorkerEvents - stages staged_cpu and cancels on image_decoded" {
     }
 
     // Subsequent image_decoded discards staged_cpu and sets .loaded_cpu
-    const full_surf = sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const full_surf = try decode.CpuSurface.createRgbaForTest(64, 64);
     try state.workers.event_queue.push(allocator, io, .{
         .image_decoded = .init(key0, ticket0.epoch, .{
             .surface = full_surf,
@@ -2013,8 +1984,7 @@ test "drainWorkerEvents - neighbor thumb_decoded then decode_failed" {
 
     {
         const thumb_surf =
-            sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-            return error.SurfaceFailed;
+            try decode.CpuSurface.createRgbaForTest(16, 16);
         errdefer thumb_surf.destroy();
         try state.workers.event_queue.push(allocator, io, .{
             .thumb_decoded = .init(key1, ticket1.epoch, .{
@@ -2081,8 +2051,7 @@ test "drainWorkerEvents - thumb_only thumb_decoded queues decode" {
         },
     });
 
-    const thumb_surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const thumb_surf = try decode.CpuSurface.createRgbaForTest(16, 16);
     try state.workers.event_queue.push(allocator, io, .{
         .thumb_decoded = .init(key0, ticket0.epoch, .{
             .surface = thumb_surf,
@@ -2118,8 +2087,7 @@ test "drainWorkerEvents - thumb_only thumb_decoded queues decode" {
     try std.testing.expect(entry0.resident.thumbnail.isStagedCpu());
 
     // Stale image_decoded carrying the old ticket epoch is rejected
-    const stale_surf = sdl.Surface.create(32, 32, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const stale_surf = try decode.CpuSurface.createRgbaForTest(32, 32);
     try state.workers.event_queue.push(allocator, io, .{
         .image_decoded = .init(key0, ticket0.epoch, .{
             .surface = stale_surf,

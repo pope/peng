@@ -4,12 +4,14 @@
 //! and PNG encoding with the pure `thumbcache` module.
 
 const builtin = @import("builtin");
+const decode = @import("decode");
 const geom = @import("geom");
 const probe = @import("probe");
 const sdl = @import("sdl");
 const std = @import("std");
 const thumbcache = @import("thumbcache");
 
+const CpuSurface = decode.CpuSurface;
 const EnabledThumbCacheConfig = thumbcache.EnabledThumbCacheConfig;
 const Orientation = probe.Orientation;
 const PhysicalDims = geom.PhysicalDims;
@@ -21,9 +23,9 @@ const ThumbDigest = thumbcache.ThumbDigest;
 const ThumbTier = thumbcache.ThumbTier;
 const WriteThumbMetadata = thumbcache.WriteThumbMetadata;
 
-/// Result of loading a valid Freedesktop cached thumbnail into an SDL surface.
+/// Result of loading a valid Freedesktop cached thumbnail into a CPU surface.
 pub const CachedThumbResult = struct {
-    surface: sdl.Surface,
+    surface: CpuSurface,
     tier: ThumbTier,
     source_dims: ?PhysicalDims = null,
 };
@@ -45,8 +47,8 @@ pub const VideoSession = struct {
 
 /// Probes cached PNG files across `ThumbTier.read_probe_order` whose bounding
 /// box is at least `min_dim` pixels (`0` matches any tier), validates
-/// `Thumb::MTime == source_mtime_sec`, and decodes the cached PNG into an
-/// `sdl.Surface`.
+/// `Thumb::MTime == source_mtime_sec`, and decodes the cached PNG into a
+/// `decode.CpuSurface`.
 pub fn loadCachedThumbnail(
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -65,7 +67,7 @@ pub fn loadCachedThumbnail(
     ) orelse return null;
     defer cached.deinit(allocator);
 
-    if (sdl.Surface.loadConstMemOpt(cached.png_bytes)) |surf| {
+    if (CpuSurface.loadFromMemory(cached.png_bytes)) |surf| {
         const source_dims: ?PhysicalDims = if (cached.source_dims) |px|
             PhysicalDims.initPositive(
                 @floatFromInt(px.w),
@@ -182,13 +184,13 @@ pub fn writeThumbnailPng(
     io: std.Io,
     cfg: EnabledThumbCacheConfig,
     digest: ThumbDigest,
-    surface: sdl.Surface,
+    surface: CpuSurface,
     orientation: Orientation,
     meta: WriteThumbMetadata,
 ) !void {
     const raw_png = try encodeSurfaceToPngAlloc(
         allocator,
-        surface,
+        surface.toSdl(),
         cfg.write_tier,
         orientation,
         null,
@@ -305,7 +307,7 @@ test "writeThumbnailPng and loadCachedThumbnail roundtrip with rotation" {
         io,
         enabled_cfg,
         digest,
-        surf,
+        .fromSdl(surf),
         .rotate_90,
         .{
             .uri = key.uri(),
@@ -347,8 +349,8 @@ test "writeThumbnailPng and loadCachedThumbnail roundtrip with rotation" {
 
     try std.testing.expectEqual(ThumbTier.large, loaded.tier);
     // 600x400 scaled to max 256 -> 256x170, then rotated 90° CW -> 170x256
-    try std.testing.expectEqual(@as(i32, 170), loaded.surface.w());
-    try std.testing.expectEqual(@as(i32, 256), loaded.surface.h());
+    try std.testing.expectEqual(@as(i32, 170), loaded.surface.width());
+    try std.testing.expectEqual(@as(i32, 256), loaded.surface.height());
     try std.testing.expectEqual(@as(f32, 600.0), loaded.source_dims.?.w);
     try std.testing.expectEqual(@as(f32, 400.0), loaded.source_dims.?.h);
 
@@ -436,8 +438,8 @@ test "precacheFileThumbnail and precachePathsParallel valid thumbnails" {
         0,
     ) orelse return error.CacheLoadFailed;
     defer loaded.surface.destroy();
-    try std.testing.expectEqual(@as(i32, 256), loaded.surface.w());
-    try std.testing.expectEqual(@as(i32, 170), loaded.surface.h());
+    try std.testing.expectEqual(@as(i32, 256), loaded.surface.width());
+    try std.testing.expectEqual(@as(i32, 170), loaded.surface.height());
     try std.testing.expectEqual(@as(f32, 1024.0), loaded.source_dims.?.w);
     try std.testing.expectEqual(@as(f32, 682.0), loaded.source_dims.?.h);
 

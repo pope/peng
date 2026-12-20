@@ -6,7 +6,6 @@ const decode_raw = @import("decode_raw.zig");
 const geom = @import("geom");
 const manager = @import("manager.zig");
 const probe = @import("probe");
-const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
 const thumbcache = @import("thumbcache");
@@ -215,7 +214,7 @@ test "decodeWorker - speculative_thumb skips full decompression on JPEG" {
         .current_generation = &current_gen,
         .entry = entry,
         .has_gpu_device = false,
-        .pixel_format = sdl.PixelFormat.rgba32,
+        .pixel_format = decode.PixelFormat.rgba32.raw(),
         .mode = .speculative_thumb,
     };
 
@@ -280,7 +279,7 @@ test "decodeWorker - speculative_thumb skips full decompression on PNG" {
         .current_generation = &current_gen,
         .entry = entry,
         .has_gpu_device = true,
-        .pixel_format = sdl.PixelFormat.rgba32,
+        .pixel_format = decode.PixelFormat.rgba32.raw(),
         .mode = .speculative_thumb,
     };
 
@@ -341,7 +340,7 @@ test "decodeWorker - prunes early when current_generation does not match key.gen
         .key = .{ .id = MediaId.fromU32(1), .generation = 1 },
         .entry = entry,
         .has_gpu_device = true,
-        .pixel_format = sdl.PixelFormat.rgba32,
+        .pixel_format = decode.PixelFormat.rgba32.raw(),
         .mode = .full,
         .current_generation = &current_gen,
     };
@@ -426,7 +425,7 @@ test "decodeWorker - Sony ARW range reading and preview extraction" {
             .current_generation = &current_gen,
             .entry = entry,
             .has_gpu_device = true,
-            .pixel_format = sdl.PixelFormat.rgba32,
+            .pixel_format = decode.PixelFormat.rgba32.raw(),
             .mode = .full,
         };
 
@@ -478,7 +477,7 @@ test "decodeWorker - Sony ARW range reading and preview extraction" {
             .current_generation = &current_gen,
             .entry = entry,
             .has_gpu_device = true,
-            .pixel_format = sdl.PixelFormat.rgba32,
+            .pixel_format = decode.PixelFormat.rgba32.raw(),
             .mode = .speculative_thumb,
         };
 
@@ -574,7 +573,7 @@ test "decodeWorker - Fujifilm RAF range reading and preview extraction" {
         .current_generation = &current_gen,
         .entry = entry,
         .has_gpu_device = true,
-        .pixel_format = sdl.PixelFormat.rgba32,
+        .pixel_format = decode.PixelFormat.rgba32.raw(),
         .mode = .full,
     };
 
@@ -689,7 +688,7 @@ test "decodeWorker - progressive 3-tier loading for synthetic ARW" {
             .current_generation = &current_gen,
             .entry = entry,
             .has_gpu_device = true,
-            .pixel_format = sdl.PixelFormat.rgba32,
+            .pixel_format = decode.PixelFormat.rgba32.raw(),
             .mode = .speculative_thumb,
         };
         _ = workers.active_decode_threads.fetchAdd(1, .monotonic);
@@ -732,7 +731,7 @@ test "decodeWorker - progressive 3-tier loading for synthetic ARW" {
             .current_generation = &current_gen,
             .entry = entry,
             .has_gpu_device = true,
-            .pixel_format = sdl.PixelFormat.rgba32,
+            .pixel_format = decode.PixelFormat.rgba32.raw(),
             .mode = .full,
         };
         _ = workers.active_decode_threads.fetchAdd(1, .monotonic);
@@ -834,7 +833,7 @@ test "decodeWorker - progressive pair loading with PairStreamTarget" {
             .current_generation = &current_gen,
             .entry = entry,
             .has_gpu_device = true,
-            .pixel_format = sdl.PixelFormat.rgba32,
+            .pixel_format = decode.PixelFormat.rgba32.raw(),
             .mode = .active_fast_scroll,
             .pair_target = .adaptive,
         };
@@ -872,7 +871,7 @@ test "decodeWorker - progressive pair loading with PairStreamTarget" {
             .current_generation = &current_gen,
             .entry = entry,
             .has_gpu_device = true,
-            .pixel_format = sdl.PixelFormat.rgba32,
+            .pixel_format = decode.PixelFormat.rgba32.raw(),
             .mode = .full,
             .pair_target = .standalone_jpeg,
         };
@@ -911,7 +910,7 @@ test "decodeWorker - progressive pair loading with PairStreamTarget" {
             .current_generation = &current_gen,
             .entry = entry,
             .has_gpu_device = true,
-            .pixel_format = sdl.PixelFormat.rgba32,
+            .pixel_format = decode.PixelFormat.rgba32.raw(),
             .mode = .full,
             .pair_target = .adaptive,
         };
@@ -959,7 +958,7 @@ test "decodeWorker - canceled RAW pair exits without fallback" {
         .current_generation = &current_gen,
         .entry = .{ .pair = pair },
         .has_gpu_device = false,
-        .pixel_format = sdl.PixelFormat.rgba32,
+        .pixel_format = decode.PixelFormat.rgba32.raw(),
         .mode = .full,
     };
 
@@ -1107,7 +1106,7 @@ test "decodeWorker - two-stage JPEG read emits header and positional thumbnails 
                 .filesystem = .{ .path = try allocator.dupe(u8, mock_path) },
             },
             .has_gpu_device = true,
-            .pixel_format = sdl.PixelFormat.rgba32,
+            .pixel_format = decode.PixelFormat.rgba32.raw(),
             .mode = .speculative_thumb,
             .pair_target = .adaptive,
         };
@@ -1175,7 +1174,7 @@ test "decodeWorker - two-stage JPEG read emits header and positional thumbnails 
                 .filesystem = .{ .path = try allocator.dupe(u8, mock_path) },
             },
             .has_gpu_device = true,
-            .pixel_format = sdl.PixelFormat.rgba32,
+            .pixel_format = decode.PixelFormat.rgba32.raw(),
             .mode = .full,
             .pair_target = .adaptive,
         };
@@ -1242,7 +1241,7 @@ test "decodeWorker - two-stage JPEG read emits header and positional thumbnails 
             .current_generation = &current_gen,
             .entry = .{ .filesystem = .{ .path = try allocator.dupe(u8, hdr_path) } },
             .has_gpu_device = true,
-            .pixel_format = sdl.PixelFormat.rgba32,
+            .pixel_format = decode.PixelFormat.rgba32.raw(),
             .mode = .full,
             .pair_target = .adaptive,
         };
@@ -1316,7 +1315,7 @@ test "decodeWorker and background writer Freedesktop thumbnail roundtrip" {
                 .filesystem = .{ .path = try allocator.dupe(u8, png_path) },
             },
             .has_gpu_device = true,
-            .pixel_format = sdl.PixelFormat.rgba32,
+            .pixel_format = decode.PixelFormat.rgba32.raw(),
             .mode = .full,
             .pair_target = .adaptive,
         };
@@ -1377,7 +1376,7 @@ test "decodeWorker and background writer Freedesktop thumbnail roundtrip" {
                 .filesystem = .{ .path = try allocator.dupe(u8, png_path) },
             },
             .has_gpu_device = true,
-            .pixel_format = sdl.PixelFormat.rgba32,
+            .pixel_format = decode.PixelFormat.rgba32.raw(),
             .mode = .full,
             .pair_target = .adaptive,
         };
@@ -1528,7 +1527,7 @@ test "decodeWorker - active_fast_scroll thumb hit returns early" {
             .filesystem = .{ .path = try allocator.dupe(u8, mock_path) },
         },
         .has_gpu_device = true,
-        .pixel_format = sdl.PixelFormat.rgba32,
+        .pixel_format = decode.PixelFormat.rgba32.raw(),
         .mode = .active_fast_scroll,
         .pair_target = .adaptive,
     };
@@ -1591,7 +1590,7 @@ test "decodeWorker - active_fast_scroll miss falls through to full decode" {
             .current_generation = &current_gen,
             .entry = .{ .filesystem = .{ .path = path } },
             .has_gpu_device = true,
-            .pixel_format = sdl.PixelFormat.rgba32,
+            .pixel_format = decode.PixelFormat.rgba32.raw(),
             .mode = .active_fast_scroll,
             .pair_target = .adaptive,
         };
@@ -1682,7 +1681,7 @@ test "decodeWorker - active_fast_scroll miss falls through to full decode" {
                 .filesystem = .{ .path = try allocator.dupe(u8, mock_path) },
             },
             .has_gpu_device = true,
-            .pixel_format = sdl.PixelFormat.rgba32,
+            .pixel_format = decode.PixelFormat.rgba32.raw(),
             .mode = .active_fast_scroll,
             .pair_target = .adaptive,
         };
@@ -1759,7 +1758,7 @@ test "DecodePayload.openStagedFile - active_fast_scroll defers full alloc" {
         .current_generation = &current_gen,
         .entry = .{ .filesystem = .{ .path = mock_path } },
         .has_gpu_device = true,
-        .pixel_format = sdl.PixelFormat.rgba32,
+        .pixel_format = decode.PixelFormat.rgba32.raw(),
         .mode = .active_fast_scroll,
         .pair_target = .adaptive,
     };

@@ -1,9 +1,9 @@
 const app_state = @import("../state.zig");
 const cache = @import("cache");
 const context = @import("context.zig");
+const decode = @import("decode");
 const events = @import("../events.zig");
 const probe = @import("probe");
-const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
 const test_gpu_mod = @import("../test_gpu.zig");
@@ -399,8 +399,7 @@ test "sysUpdateCache - populates prefetch window and evicts unwanted entries" {
     try std.testing.expect(state.cache.get(state.cache.activeKey(id1)) == null);
 
     // Simulate index 0 finishing decode
-    const surf = sdl.Surface.create(10, 10, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const surf = try decode.CpuSurface.createRgbaForTest(10, 10);
     state.cache.setResidentAsset(state.cache.activeKey(id0), .{
         .loaded_cpu = .{
             .cpu = .{
@@ -696,8 +695,7 @@ test "sysUpdateCache - zoom promotion on downscaled RAW preview" {
     state.viewer.navigation.current_index = 0;
     const id0 = state.viewer.navigation.getIdAt(0).?;
 
-    const surf = sdl.Surface.create(1616, 1080, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const surf = try decode.CpuSurface.createRgbaForTest(1616, 1080);
     // Slot 0 is loaded with a downscaled preview (1616x1080) on a 6000x4000 sensor
     const key = try state.cache.appendSlot(allocator, id0, .{
         .resident = .{
@@ -988,8 +986,7 @@ test "checkPairPromotion - does not spawn while slot is promoting_gpu" {
         );
         errdefer test_gpu.dev.releaseTexture(active_gpu.gpu_texture);
         const staged_surf =
-            sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
-            return error.SurfaceFailed;
+            try decode.CpuSurface.createRgbaForTest(64, 64);
         errdefer staged_surf.destroy();
         break :blk try state.cache.appendSlot(allocator, id0, .{
             .metadata = .{
@@ -1190,8 +1187,7 @@ test "checkPairPromotion - Fit mode waits until cadence settles past 250ms" {
 
     const key0 = blk: {
         const surf0 =
-            sdl.Surface.create(400, 267, sdl.PixelFormat.rgba32) orelse
-            return error.SurfaceFailed;
+            try decode.CpuSurface.createRgbaForTest(400, 267);
         errdefer surf0.destroy();
         break :blk try state.cache.appendSlot(allocator, id0, .{
             .resident = .{
@@ -1329,8 +1325,7 @@ test "sysUpdateCache - brisk scroll keeps staged thumb until settled" {
     const id3 = state.viewer.navigation.getIdAt(3).?;
 
     // Active slide 2 has a CPU-staged thumbnail awaiting GPU upload
-    const th_surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const th_surf = try decode.CpuSurface.createRgbaForTest(16, 16);
     _ = try state.cache.appendSlot(allocator, id2, .{
         .resident = .{
             .thumbnail = .{ .staged_cpu = .{ .surface = th_surf } },

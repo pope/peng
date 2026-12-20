@@ -84,21 +84,28 @@ pub const CpuSurface = struct {
         return .{ .raw = surf };
     }
 
-    /// Decodes an image from memory capped to `max_dim`, recording original
-    /// dimensions into `out_w` and `out_h`.
+    /// Result of decoding an image capped to a maximum single-axis dimension.
+    pub const CappedResult = struct {
+        surface: CpuSurface,
+        source_w: u32,
+        source_h: u32,
+    };
+
+    /// Decodes an image from memory capped to `max_dim`, returning original
+    /// source dimensions alongside the decoded surface.
     pub fn loadFromMemoryCapped(
         bytes: []const u8,
         max_dim: u32,
-        out_w: *i32,
-        out_h: *i32,
-    ) ?CpuSurface {
-        const surf = sdl.Surface.loadConstMemCappedWithDimsOpt(
+    ) ?CappedResult {
+        const dec = sdl.Surface.loadConstMemCappedWithDimsOpt(
             bytes,
             max_dim,
-            out_w,
-            out_h,
         ) orelse return null;
-        return .{ .raw = surf };
+        return .{
+            .surface = .{ .raw = dec.surface },
+            .source_w = dec.source_w,
+            .source_h = dec.source_h,
+        };
     }
 
     /// Loads an image file from disk into a CPU surface.
@@ -132,12 +139,13 @@ fn durationToMs(dur: std.Io.Duration) f64 {
 /// JPEGs) OR if the scene itself is an extended solid black background (e.g.
 /// astrophotography), returns false to use theoretical aspect-ratio padding.
 pub fn detectThumbnailDctPadding(
-    surf: sdl.Surface,
+    surf: CpuSurface,
     full_w: f32,
     full_h: f32,
 ) bool {
-    const sw = surf.w();
-    const sh = surf.h();
+    const raw_surf = surf.raw;
+    const sw = raw_surf.w();
+    const sh = raw_surf.h();
     if (!std.math.isFinite(full_w) or
         !std.math.isFinite(full_h) or
         full_w <= 0.0 or
@@ -169,14 +177,14 @@ pub fn detectThumbnailDctPadding(
             const block_px_i32: i32 = @intFromFloat(nearest_block_px);
             const test_row_bot: i32 = sh - block_px_i32;
 
-            if (surf.isRowBlack(test_row_top, threshold) and
-                surf.isRowBlack(test_row_bot, threshold))
+            if (raw_surf.isRowBlack(test_row_top, threshold) and
+                raw_surf.isRowBlack(test_row_bot, threshold))
             {
                 const first_image_row_top: i32 = block_px_i32;
                 const last_image_row_bot: i32 = sh - block_px_i32 - 1;
 
-                if (!surf.isRowBlack(first_image_row_top, threshold) or
-                    !surf.isRowBlack(last_image_row_bot, threshold))
+                if (!raw_surf.isRowBlack(first_image_row_top, threshold) or
+                    !raw_surf.isRowBlack(last_image_row_bot, threshold))
                 {
                     return true;
                 }
@@ -194,14 +202,14 @@ pub fn detectThumbnailDctPadding(
             const block_px_i32: i32 = @intFromFloat(nearest_block_px);
             const test_col_right: i32 = sw - block_px_i32;
 
-            if (surf.isColBlack(test_col_left, threshold) and
-                surf.isColBlack(test_col_right, threshold))
+            if (raw_surf.isColBlack(test_col_left, threshold) and
+                raw_surf.isColBlack(test_col_right, threshold))
             {
                 const first_image_col_left: i32 = block_px_i32;
                 const last_image_col_right: i32 = sw - block_px_i32 - 1;
 
-                if (!surf.isColBlack(first_image_col_left, threshold) or
-                    !surf.isColBlack(last_image_col_right, threshold))
+                if (!raw_surf.isColBlack(first_image_col_left, threshold) or
+                    !raw_surf.isColBlack(last_image_col_right, threshold))
                 {
                     return true;
                 }
@@ -220,7 +228,7 @@ pub const max_surface_dim: u32 = 16384;
 
 /// Return payload containing converted/scaled surface and elapsed time in ms.
 pub const ConvertResult = struct {
-    surface: ?sdl.Surface,
+    surface: ?CpuSurface,
     conversion_time_ms: f64 = 0.0,
 };
 
@@ -228,13 +236,14 @@ pub const ConvertResult = struct {
 /// GPU upload or CPU display.
 pub fn convertAndScaleSurface(
     io: std.Io,
-    surface: ?sdl.Surface,
+    surface: ?CpuSurface,
     pix_fmt: u32,
     has_gpu_device: bool,
 ) ConvertResult {
-    var final_surface = surface;
+    var final_surface: ?sdl.Surface = if (surface) |s| s.raw else null;
     var conversion_time_ms: f64 = 0.0;
-    if (surface) |surf| {
+    if (surface) |wrapped| {
+        const surf = wrapped.raw;
         if (!has_gpu_device and
             pix_fmt != sdl.PixelFormat.unknown and
             surf.format() != pix_fmt)
@@ -319,7 +328,7 @@ pub fn convertAndScaleSurface(
         }
     }
     return .{
-        .surface = final_surface,
+        .surface = if (final_surface) |s| .{ .raw = s } else null,
         .conversion_time_ms = conversion_time_ms,
     };
 }
@@ -328,15 +337,21 @@ test "detectThumbnailDctPadding - matching aspect ratio returns false" {
     const surf = sdl.Surface.create(160, 120, sdl.PixelFormat.rgb24) orelse
         return error.SurfaceFailed;
     defer surf.destroy();
-    try std.testing.expect(!detectThumbnailDctPadding(surf, 1600.0, 1200.0));
+    try std.testing.expect(
+        !detectThumbnailDctPadding(.fromSdl(surf), 1600.0, 1200.0),
+    );
 }
 
 test "detectThumbnailDctPadding - invalid dimensions return false" {
     const surf = sdl.Surface.create(160, 120, sdl.PixelFormat.rgb24) orelse
         return error.SurfaceFailed;
     defer surf.destroy();
-    try std.testing.expect(!detectThumbnailDctPadding(surf, 0.0, 1200.0));
-    try std.testing.expect(!detectThumbnailDctPadding(surf, 1600.0, 0.0));
+    try std.testing.expect(
+        !detectThumbnailDctPadding(.fromSdl(surf), 0.0, 1200.0),
+    );
+    try std.testing.expect(
+        !detectThumbnailDctPadding(.fromSdl(surf), 1600.0, 0.0),
+    );
 }
 
 test "detectThumbnailDctPadding - detects 8px DCT block snapping" {
@@ -352,7 +367,9 @@ test "detectThumbnailDctPadding - detects 8px DCT block snapping" {
         const row = px + y * pitch;
         @memset(row[0 .. 160 * 3], val);
     }
-    try std.testing.expect(detectThumbnailDctPadding(surf, 6000.0, 4000.0));
+    try std.testing.expect(
+        detectThumbnailDctPadding(.fromSdl(surf), 6000.0, 4000.0),
+    );
 }
 
 test "detectThumbnailDctPadding - false when row 7 has active image pixels" {
@@ -368,7 +385,9 @@ test "detectThumbnailDctPadding - false when row 7 has active image pixels" {
         const row = px + y * pitch;
         @memset(row[0 .. 160 * 3], val);
     }
-    try std.testing.expect(!detectThumbnailDctPadding(surf, 6000.0, 4000.0));
+    try std.testing.expect(
+        !detectThumbnailDctPadding(.fromSdl(surf), 6000.0, 4000.0),
+    );
 }
 
 test "detectThumbnailDctPadding - solid black background returns false" {
@@ -383,7 +402,9 @@ test "detectThumbnailDctPadding - solid black background returns false" {
         const row = px + y * pitch;
         @memset(row[0 .. 160 * 3], 0);
     }
-    try std.testing.expect(!detectThumbnailDctPadding(surf, 6000.0, 4000.0));
+    try std.testing.expect(
+        !detectThumbnailDctPadding(.fromSdl(surf), 6000.0, 4000.0),
+    );
 }
 
 test "detectThumbnailDctPadding handles pillarbox bars and dark images" {
@@ -394,7 +415,9 @@ test "detectThumbnailDctPadding handles pillarbox bars and dark images" {
     const px = surf.pixels();
 
     @memset(px[0 .. pitch * 120], 0);
-    try std.testing.expect(!detectThumbnailDctPadding(surf, 4000.0, 6000.0));
+    try std.testing.expect(
+        !detectThumbnailDctPadding(.fromSdl(surf), 4000.0, 6000.0),
+    );
 
     for (0..120) |y| {
         for (40..120) |x| {
@@ -404,10 +427,14 @@ test "detectThumbnailDctPadding handles pillarbox bars and dark images" {
             px[off + 2] = 160;
         }
     }
-    try std.testing.expect(detectThumbnailDctPadding(surf, 4000.0, 6000.0));
+    try std.testing.expect(
+        detectThumbnailDctPadding(.fromSdl(surf), 4000.0, 6000.0),
+    );
 
     px[60 * pitch + 39 * 3] = 100;
-    try std.testing.expect(!detectThumbnailDctPadding(surf, 4000.0, 6000.0));
+    try std.testing.expect(
+        !detectThumbnailDctPadding(.fromSdl(surf), 4000.0, 6000.0),
+    );
 }
 
 test "convertAndScaleSurface converts formats and caps dims at 16384px" {
@@ -430,67 +457,70 @@ test "convertAndScaleSurface converts formats and caps dims at 16384px" {
     cpu_px[2] = 30;
     const conv_cpu = convertAndScaleSurface(
         io,
-        rgb_cpu,
+        .fromSdl(rgb_cpu),
         sdl.PixelFormat.rgba32,
         false,
     );
     const out_cpu = conv_cpu.surface orelse return error.SurfaceFailed;
     defer out_cpu.destroy();
-    try std.testing.expectEqual(sdl.PixelFormat.rgba32, out_cpu.format());
+    try std.testing.expectEqual(PixelFormat.rgba32, out_cpu.pixelFormat());
     try std.testing.expectEqualSlices(
         u8,
         &[_]u8{ 10, 20, 30, 255 },
-        out_cpu.pixels()[0..4],
+        out_cpu.raw.pixels()[0..4],
     );
 
     const rgb_gpu = sdl.Surface.create(4, 2, sdl.PixelFormat.rgb24) orelse
         return error.SurfaceFailed;
     const conv_gpu = convertAndScaleSurface(
         io,
-        rgb_gpu,
+        .fromSdl(rgb_gpu),
         sdl.PixelFormat.rgba32,
         true,
     );
     const out_gpu = conv_gpu.surface orelse return error.SurfaceFailed;
     defer out_gpu.destroy();
-    try std.testing.expectEqual(sdl.PixelFormat.rgb24, out_gpu.format());
+    try std.testing.expectEqual(
+        PixelFormat.fromRaw(sdl.PixelFormat.rgb24),
+        out_gpu.pixelFormat(),
+    );
 
     const raw60mp = sdl.Surface.create(9504, 1, sdl.PixelFormat.rgb24) orelse
         return error.SurfaceFailed;
     const raw60mp_res = convertAndScaleSurface(
         io,
-        raw60mp,
+        .fromSdl(raw60mp),
         sdl.PixelFormat.rgba32,
         true,
     );
     const out_60mp = raw60mp_res.surface orelse return error.SurfaceFailed;
     defer out_60mp.destroy();
-    try std.testing.expectEqual(@as(i32, 9504), out_60mp.w());
-    try std.testing.expectEqual(@as(i32, 1), out_60mp.h());
+    try std.testing.expectEqual(@as(i32, 9504), out_60mp.width());
+    try std.testing.expectEqual(@as(i32, 1), out_60mp.height());
 
     const wide = sdl.Surface.create(17000, 1, sdl.PixelFormat.rgba32) orelse
         return error.SurfaceFailed;
     const wide_res = convertAndScaleSurface(
         io,
-        wide,
+        .fromSdl(wide),
         sdl.PixelFormat.rgba32,
         true,
     );
     const out_wide = wide_res.surface orelse return error.SurfaceFailed;
     defer out_wide.destroy();
-    try std.testing.expectEqual(@as(i32, 16384), out_wide.w());
-    try std.testing.expectEqual(@as(i32, 1), out_wide.h());
+    try std.testing.expectEqual(@as(i32, 16384), out_wide.width());
+    try std.testing.expectEqual(@as(i32, 1), out_wide.height());
 
     const tall = sdl.Surface.create(1, 17000, sdl.PixelFormat.rgba32) orelse
         return error.SurfaceFailed;
     const tall_res = convertAndScaleSurface(
         io,
-        tall,
+        .fromSdl(tall),
         sdl.PixelFormat.rgba32,
         true,
     );
     const out_tall = tall_res.surface orelse return error.SurfaceFailed;
     defer out_tall.destroy();
-    try std.testing.expectEqual(@as(i32, 1), out_tall.w());
-    try std.testing.expectEqual(@as(i32, 16384), out_tall.h());
+    try std.testing.expectEqual(@as(i32, 1), out_tall.width());
+    try std.testing.expectEqual(@as(i32, 16384), out_tall.height());
 }

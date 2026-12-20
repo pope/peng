@@ -10,8 +10,9 @@ This module bridges pure cache protocols in `thumbcache` with `sdl.Surface` deco
 
 ## Dependencies and boundaries
 
-`build.zig` wires four internal modules into `thumbencode`:
+`build.zig` wires five internal modules into `thumbencode`:
 
+- `decode` (`CpuSurface`)
 - `geom` (`PositiveDimsU32`)
 - `probe` (`Orientation`)
 - `sdl` (`PixelFormat`, `Surface`, `getPrimaryDisplayContentScale`)
@@ -23,14 +24,14 @@ Decode, scale, rotate, and PNG encoding helpers run safely on background worker 
 
 All public symbols live in `src/thumbencode/root.zig`:
 
-| Symbol                                        | Role and ownership                                                                                                         |
-| :-------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------- |
-| `loadCachedThumbnail`, `CachedThumbResult`    | Reads and validates a cached PNG via `thumbcache`, returning an owned `sdl.Surface`, `ThumbTier`, and optional dimensions. |
-| `writeThumbnailPng`                           | Scales, applies EXIF orientation, and atomically writes a PNG thumbnail.                                                   |
-| `encodeBytesToThumbnailPng`                   | Decodes image bytes (using DCT-scaled JPEG decode when possible), scales, orients, and returns an owned PNG slice.         |
-| `scaleAndOrientSurface`, `TransformedSurface` | Applies optional downscaling, orthogonal rotation, and RGBA32 conversion; borrows unchanged surfaces without copying.      |
-| `resolveThumbWriteTier`                       | Picks the thumbnail write tier from an explicit override, headless flag, or primary display DPI scale.                     |
-| `VideoSession`                                | Scoped guard initializing and shutting down SDL video support for standalone DPI queries.                                  |
+| Symbol                                        | Role and ownership                                                                                                               |
+| :-------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------- |
+| `loadCachedThumbnail`, `CachedThumbResult`    | Reads and validates a cached PNG via `thumbcache`, returning an owned `decode.CpuSurface`, `ThumbTier`, and optional dimensions. |
+| `writeThumbnailPng`                           | Scales a `decode.CpuSurface`, applies EXIF orientation, and atomically writes a PNG thumbnail.                                   |
+| `encodeBytesToThumbnailPng`                   | Decodes image bytes (using DCT-scaled JPEG decode when possible), scales, orients, and returns an owned PNG slice.               |
+| `scaleAndOrientSurface`, `TransformedSurface` | Applies optional downscaling, orthogonal rotation, and RGBA32 conversion; borrows unchanged surfaces without copying.            |
+| `resolveThumbWriteTier`                       | Picks the thumbnail write tier from an explicit override, headless flag, or primary display DPI scale.                           |
+| `VideoSession`                                | Scoped guard initializing and shutting down SDL video support for standalone DPI queries.                                        |
 
 ## Key internals
 

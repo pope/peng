@@ -1,11 +1,11 @@
 const animation = @import("animation.zig");
 const app_state = @import("../state.zig");
 const cache = @import("cache");
+const decode = @import("decode");
 const context = @import("context.zig");
 const events = @import("../events.zig");
 const intents = @import("intents");
 const probe = @import("probe");
-const sdl = @import("sdl");
 const state = @import("state");
 const std = @import("std");
 const test_gpu_mod = @import("../test_gpu.zig");
@@ -775,7 +775,7 @@ fn applyWindowless(self: *AppState, target: ?bool) void {
             if (!win.handle.setBordered(!next)) {
                 std.log.err(
                     "SDL_SetWindowBordered failed: {s}",
-                    .{sdl.getError()},
+                    .{decode.lastError()},
                 );
             }
         },
@@ -1328,8 +1328,7 @@ test "sysExecuteIntents - manual navigation crossfade and rapid navigation cut" 
     const id1 = app_st.viewer.navigation.getIdAt(1).?;
     {
         const surf0 =
-            sdl.Surface.create(100, 100, sdl.PixelFormat.rgba32) orelse
-            return error.SurfaceFailed;
+            try decode.CpuSurface.createRgbaForTest(100, 100);
         errdefer surf0.destroy();
         _ = try app_st.cache.appendSlot(allocator, id0, .{
             .resident = .{
@@ -1588,8 +1587,7 @@ test "sysExecuteIntents - raw jpeg stacking and stream toggle" {
     app_st.viewer.navigation.current_index = 0;
     const id0 = app_st.viewer.navigation.getIdAt(0).?;
 
-    const surf = sdl.Surface.create(10, 10, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const surf = try decode.CpuSurface.createRgbaForTest(10, 10);
     const key = try app_st.cache.appendSlot(allocator, id0, .{
         .resident = .{
             .asset = .{
@@ -1750,8 +1748,7 @@ test "togglePairStream - requires loaded status before requesting target" {
     }
 
     // 2. Once loaded, toggle_pair_stream sets inflight target.
-    const surf0 = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const surf0 = try decode.CpuSurface.createRgbaForTest(16, 16);
     app_st.cache.setInFlight(key0, .idle);
     entry0.resident.asset = .{
         .loaded_cpu = .{
@@ -2346,7 +2343,7 @@ test "togglePairStream - Cancels existing job epoch on stream switch" {
     const id0 = app_st.viewer.navigation.getIdAt(0).?;
 
     const ticket = app_st.cache.allocJob().?;
-    const surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32).?;
+    const surf = try decode.CpuSurface.createRgbaForTest(16, 16);
     const key = try app_st.cache.appendSlot(allocator, id0, .{
         .resident = .{
             .asset = .{
@@ -2424,11 +2421,7 @@ test "togglePairStream - clears staged promoting_gpu without blanking" {
     const id0 = app_st.viewer.navigation.getIdAt(0).?;
 
     const key = blk: {
-        const pending_surf = sdl.Surface.create(
-            32,
-            32,
-            sdl.PixelFormat.rgba32,
-        ) orelse return error.SurfaceFailed;
+        const pending_surf = try decode.CpuSurface.createRgbaForTest(32, 32);
         errdefer pending_surf.destroy();
         const active_gpu = try test_gpu.createGpuComponent(
             .{ .w = 16.0, .h = 16.0 },

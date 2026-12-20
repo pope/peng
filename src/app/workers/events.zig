@@ -1,9 +1,9 @@
 const builtin = @import("builtin");
 const cache_pkg = @import("cache");
+const decode = @import("decode");
 const geom = @import("geom");
 const ipc = @import("ipc");
 const probe = @import("probe");
-const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
 const vfs = @import("vfs");
@@ -148,7 +148,7 @@ pub const DimensionsProbedPayload = struct {
 /// Payload carrying a decoded embedded thumbnail or fast-scroll preview surface
 /// and dimension metadata.
 pub const ThumbDecodedPayload = struct {
-    surface: sdl.Surface,
+    surface: decode.CpuSurface,
     w: f32,
     h: f32,
     source_dims: ?PhysicalDims = null,
@@ -162,7 +162,7 @@ pub const ThumbDecodedPayload = struct {
 /// Payload carrying a fully decoded main image surface, performance metrics,
 /// and image dimensions.
 pub const ImageDecodedPayload = struct {
-    surface: ?sdl.Surface,
+    surface: ?decode.CpuSurface,
     w: f32,
     h: f32,
     source_dims: ?PhysicalDims = null,

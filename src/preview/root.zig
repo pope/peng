@@ -184,7 +184,7 @@ fn decodePreviewSourceSurface(
                         req_max_dim,
                     )) |cached| {
                         return .{
-                            .surface = cached.surface,
+                            .surface = cached.surface.toSdl(),
                             .orientation = .normal,
                         };
                     }

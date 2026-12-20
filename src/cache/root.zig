@@ -1,4 +1,5 @@
 const builtin = @import("builtin");
+const decode = @import("decode");
 const geom = @import("geom");
 const probe = @import("probe");
 const sdl = @import("sdl");
@@ -7,6 +8,7 @@ const std = @import("std");
 const triage = @import("triage");
 const vfs = @import("vfs");
 
+const CpuSurface = decode.CpuSurface;
 const DecodeTelemetry = state_pkg.DecodeTelemetry;
 const IngestTelemetry = state_pkg.IngestTelemetry;
 const MediaId = vfs.MediaId;
@@ -21,7 +23,7 @@ const VisibleNeighbors = triage.VisibleNeighbors;
 
 /// Decoded CPU software surface stored in host RAM.
 pub const CpuSurfaceComponent = struct {
-    surface: sdl.Surface,
+    surface: CpuSurface,
     w: f32,
     h: f32,
     size_bytes: u64,
@@ -50,7 +52,7 @@ pub const CpuAsset = struct {
 
 /// Decoded thumbnail CPU surface staged on a cache slot until Phase 2 upload.
 pub const PendingThumbSurface = struct {
-    surface: sdl.Surface,
+    surface: CpuSurface,
     dct_snapped: bool = false,
     source: state_pkg.ThumbnailSource = .embedded_header,
 
@@ -58,15 +60,15 @@ pub const PendingThumbSurface = struct {
     /// retention before destroying a superseded CPU surface.
     pub fn toUnloadedInfo(self: PendingThumbSurface) ThumbnailInfo {
         return .{
-            .w = @floatFromInt(@max(0, self.surface.w())),
-            .h = @floatFromInt(@max(0, self.surface.h())),
+            .w = @floatFromInt(@max(0, self.surface.width())),
+            .h = @floatFromInt(@max(0, self.surface.height())),
             .upload_time_ms = 0.0,
             .dct_snapped = self.dct_snapped,
             .source = self.source,
         };
     }
 
-    /// Destroys the staged thumbnail SDL surface.
+    /// Destroys the staged thumbnail CPU surface.
     pub fn deinit(self: *PendingThumbSurface) void {
         self.surface.destroy();
         self.* = undefined;
@@ -429,7 +431,7 @@ pub const CacheEntry = struct {
         return switch (self.resident.asset) {
             .loaded_gpu => |gpu| gpu.w,
             .promoting_gpu => |promo| promo.active.w,
-            .loaded_cpu => |asset| @floatFromInt(asset.cpu.surface.w()),
+            .loaded_cpu => |asset| @floatFromInt(asset.cpu.surface.width()),
             .none, .failed => null,
         };
     }
@@ -440,7 +442,7 @@ pub const CacheEntry = struct {
         return switch (self.resident.asset) {
             .loaded_gpu => |gpu| gpu.h,
             .promoting_gpu => |promo| promo.active.h,
-            .loaded_cpu => |asset| @floatFromInt(asset.cpu.surface.h()),
+            .loaded_cpu => |asset| @floatFromInt(asset.cpu.surface.height()),
             .none, .failed => null,
         };
     }
@@ -1383,8 +1385,7 @@ test "hasUnreadyPrefetchSlots" {
     // One slot is loaded_cpu: unready if has_gpu=true, ready if has_gpu=false
     cache.setInFlight(cache.activeKey(mock_nav.getIdAt(2).?), .idle);
     try std.testing.expectEqual(@as(u16, 0), cache.job_alloc_mask);
-    const surf = sdl.Surface.create(1, 1, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const surf = try CpuSurface.createRgbaForTest(1, 1);
     cache.setResidentAsset(cache.activeKey(mock_nav.getIdAt(2).?), .{
         .loaded_cpu = .{
             .cpu = .{
@@ -1664,8 +1665,7 @@ test "CacheEntry - getAuthoritativeDims priority resolution" {
     );
 
     // 2. Resident asset takes priority over thumbnail
-    const surf = sdl.Surface.create(1, 1, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const surf = try CpuSurface.createRgbaForTest(1, 1);
     defer surf.destroy();
     entry.resident.asset = .{
         .loaded_cpu = .{
@@ -1698,11 +1698,10 @@ test "CacheEntry - getAuthoritativeDims priority resolution" {
 }
 
 test "CacheResident - deinit destroys loaded_cpu and staged_cpu surfaces" {
-    const surf = sdl.Surface.create(1, 1, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
-    const thumb_surf = sdl.Surface.create(1, 1, sdl.PixelFormat.rgba32) orelse {
+    const surf = try CpuSurface.createRgbaForTest(1, 1);
+    const thumb_surf = CpuSurface.createRgbaForTest(1, 1) catch |err| {
         surf.destroy();
-        return error.SurfaceFailed;
+        return err;
     };
     var cpu_resident: CacheResident = .{
         .thumbnail = .{ .staged_cpu = .{ .surface = thumb_surf } },
@@ -1768,8 +1767,7 @@ test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
     try std.testing.expect(!cache.hasUnreadyPrefetchSlots(mock_nav, n1, true));
 
     // Staged .promoting_gpu marks cache as having pending GPU uploads
-    const upload_surf = sdl.Surface.create(8, 8, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const upload_surf = try CpuSurface.createRgbaForTest(8, 8);
     cache.get(key0).?.resident.asset = .{
         .promoting_gpu = .{
             .active = active_gpu,
@@ -1799,8 +1797,7 @@ test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
         .ingest = .{ .memory_size_bytes = 100 * 100 * 4 },
     };
     cache.setResidentAsset(key0, .{ .loaded_gpu = next_gpu }, test_gpu.dev);
-    const thumb_surf = sdl.Surface.create(4, 4, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const thumb_surf = try CpuSurface.createRgbaForTest(4, 4);
     cache.get(key0).?.resident.thumbnail = .{
         .staged_cpu = .{
             .surface = thumb_surf,
@@ -1811,8 +1808,7 @@ test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
     try std.testing.expect(cache.hasUnreadyPrefetchSlots(mock_nav, n1, true));
 
     // Re-staging .promoting_gpu and clearing cache releases texture + surfaces
-    const promo_surf = sdl.Surface.create(16, 16, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const promo_surf = try CpuSurface.createRgbaForTest(16, 16);
     cache.get(key0).?.resident.asset = .{
         .promoting_gpu = .{
             .active = next_gpu,
@@ -1831,9 +1827,7 @@ test "ImageCache - promoting_gpu and staged_cpu readiness and deinit" {
 
     // Failed slot with stranded staged_cpu must not report pending/unready
     {
-        const fail_thumb =
-            sdl.Surface.create(4, 4, sdl.PixelFormat.rgba32) orelse
-            return error.SurfaceFailed;
+        const fail_thumb = try CpuSurface.createRgbaForTest(4, 4);
         errdefer fail_thumb.destroy();
         _ = try cache.appendSlot(allocator, id0, .{
             .resident = .{
@@ -1967,8 +1961,7 @@ test "ResidentAsset accessors for none, failed, and loaded_cpu" {
     try std.testing.expect(failed_asset.diskSizeBytes() == null);
     try std.testing.expect(failed_asset.decodeTelemetry() == null);
 
-    const surf = sdl.Surface.create(2, 2, sdl.PixelFormat.rgba32) orelse
-        return error.OutOfMemory;
+    const surf = try CpuSurface.createRgbaForTest(2, 2);
     defer surf.destroy();
     const cpu_decode: DecodeTelemetry = .{
         .read_time_ms = 1.5,
@@ -2007,8 +2000,7 @@ test "ResidentAsset accessors for loaded_gpu and promoting_gpu" {
     const tex = try test_gpu.createTexture();
     defer test_gpu.dev.releaseTexture(tex);
 
-    const surf = sdl.Surface.create(2, 2, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const surf = try CpuSurface.createRgbaForTest(2, 2);
     defer surf.destroy();
 
     const gpu_decode: DecodeTelemetry = .{
@@ -2067,8 +2059,7 @@ test "ResidentAsset accessors for loaded_gpu and promoting_gpu" {
 }
 
 test "CacheEntry.isThumbnailOnlyLoading distinguishes placeholder vs full" {
-    const surf = sdl.Surface.create(1, 1, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const surf = try CpuSurface.createRgbaForTest(1, 1);
     defer surf.destroy();
 
     const full_entry: CacheEntry = .{
@@ -2156,8 +2147,7 @@ test "ThumbnailState transitions across all mutators cleanly" {
     st_unloaded.markNotAvailableIfUnresolved();
     try std.testing.expectEqual(info, st_unloaded.getInfo().?);
 
-    const s0 = sdl.Surface.create(4, 4, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const s0 = try CpuSurface.createRgbaForTest(4, 4);
     var st_staged0: ThumbnailState = .{ .staged_cpu = .{ .surface = s0 } };
     defer st_staged0.deinit(null);
     st_staged0.markNotAvailableIfUnresolved();
@@ -2168,8 +2158,7 @@ test "ThumbnailState transitions across all mutators cleanly" {
     try std.testing.expectEqual(ThumbnailState.not_available, st_unloaded);
 
     // 3. recordSupersededInfo destroys .staged_cpu and stores .unloaded info.
-    const s1 = sdl.Surface.create(8, 6, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const s1 = try CpuSurface.createRgbaForTest(8, 6);
     var st_staged: ThumbnailState = .{ .staged_cpu = .{ .surface = s1 } };
     defer st_staged.deinit(null);
     try std.testing.expect(st_staged.isStagedCpu());
@@ -2179,8 +2168,7 @@ test "ThumbnailState transitions across all mutators cleanly" {
 
     // 4. unloadSuperseded converts .staged_cpu -> .unloaded preserving dims
     // and respects mark_unresolved_unavailable on .none/.pending.
-    const s2 = sdl.Surface.create(12, 9, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const s2 = try CpuSurface.createRgbaForTest(12, 9);
     var st_staged2: ThumbnailState = .{
         .staged_cpu = .{
             .surface = s2,
@@ -2202,8 +2190,7 @@ test "ThumbnailState transitions across all mutators cleanly" {
     try std.testing.expectEqual(ThumbnailState.not_available, st_p2);
 
     // 5. discardStagedAndMarkUnavailable destroys .staged_cpu -> .not_available
-    const s3 = sdl.Surface.create(4, 4, sdl.PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
+    const s3 = try CpuSurface.createRgbaForTest(4, 4);
     var st_staged3: ThumbnailState = .{ .staged_cpu = .{ .surface = s3 } };
     defer st_staged3.deinit(null);
     st_staged3.discardStagedAndMarkUnavailable();
