@@ -4,7 +4,6 @@ const build_options = @import("build_options");
 const builtin = @import("builtin");
 const gpu = @import("gpu");
 const ipc = @import("ipc");
-const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
 const thumbcache = @import("thumbcache");
@@ -28,7 +27,7 @@ const LibViewer = struct {
         app_state: *app.state.AppState,
         window: *window_pkg.Window,
         resources_opt: ?*gpu.graphics.RenderResources,
-        sw_presenter: ?*sdl.SoftwarePresenter,
+        sw_presenter: ?*window_pkg.SoftwarePresenter,
         parsed_headless: bool,
         parsed_test_mode: bool,
         frame_arena: *std.heap.ArenaAllocator,
@@ -165,7 +164,7 @@ const LibViewer = struct {
 
 /// Asynchronous background GPU device initialization context for
 /// software-first startup. Runs `SDL_CreateGPUDevice` off the main thread
-/// while the main thread presents Frame 0 via `sdl.SoftwarePresenter`.
+/// while the main thread presents Frame 0 via `window.SoftwarePresenter`.
 const AsyncGpuInit = struct {
     ready: std.atomic.Value(bool) = .init(false),
     device: ?gpu.Device = null,
@@ -267,7 +266,7 @@ const StartupProfiler = union(enum) {
 /// initialized `RenderResources`.
 const GraphicsBackend = union(enum) {
     software_boot: struct {
-        presenter: sdl.SoftwarePresenter,
+        presenter: window_pkg.SoftwarePresenter,
         async_gpu: AsyncGpuInit,
     },
     gpu_ready: struct {
@@ -283,7 +282,7 @@ const GraphicsBackend = union(enum) {
         switch (self.*) {
             .software_boot => |*boot| {
                 boot.async_gpu.deinitUnclaimed();
-                boot.presenter.deinit(window.toSdl());
+                boot.presenter.deinit(window);
             },
             .gpu_ready => |*ready| {
                 ready.resources.deinit(gpa);
@@ -350,15 +349,15 @@ const AppGraphicsAndState = struct {
         errdefer dev.destroy();
 
         const handoff_t0 = std.Io.Clock.awake.now(self.io);
-        boot.presenter.deinit(self.window.toSdl());
-        if (!self.window.toSdl().claimForGpu(dev.toSdl())) {
+        boot.presenter.deinit(self.window);
+        if (!gpu.graphics.claimWindow(dev, self.window)) {
             std.log.err(
                 "SDL_ClaimWindowForGPUDevice failed: {s}",
-                .{sdl.getError()},
+                .{window_pkg.lastError()},
             );
             return error.ClaimWindowFailed;
         }
-        errdefer self.window.toSdl().releaseFromGpu(dev.toSdl());
+        errdefer gpu.graphics.releaseWindow(dev, self.window);
 
         const res = try gpu.graphics.initGpuResources(
             self.io,
@@ -609,7 +608,7 @@ const AppGraphicsAndState = struct {
             self.state.display.backendPtr().* = .{
                 .windowed = .{
                     .handle = self.window,
-                    .pixel_format = sdl.PixelFormat.rgba32,
+                    .pixel_format = window_pkg.default_pixel_format,
                     .is_fullscreen = false,
                     .is_borderless = parsed.windowless,
                 },
@@ -625,14 +624,14 @@ const AppGraphicsAndState = struct {
         if (use_async_gpu) {
             self.backend = .{
                 .software_boot = .{
-                    .presenter = sdl.SoftwarePresenter.init(
-                        self.window.toSdl(),
+                    .presenter = window_pkg.SoftwarePresenter.init(
+                        self.window,
                     ),
                     .async_gpu = .{},
                 },
             };
             errdefer self.backend.software_boot.presenter.deinit(
-                self.window.toSdl(),
+                self.window,
             );
             try self.backend.software_boot.async_gpu.start(
                 proc_init.io,
@@ -648,16 +647,16 @@ const AppGraphicsAndState = struct {
         errdefer dev.destroy();
 
         if (!parsed.headless) {
-            if (!self.window.toSdl().claimForGpu(dev.toSdl())) {
+            if (!gpu.graphics.claimWindow(dev, self.window)) {
                 std.log.err(
                     "SDL_ClaimWindowForGPUDevice failed: {s}",
-                    .{sdl.getError()},
+                    .{window_pkg.lastError()},
                 );
                 return error.ClaimWindowFailed;
             }
         }
         errdefer if (!parsed.headless)
-            self.window.toSdl().releaseFromGpu(dev.toSdl());
+            gpu.graphics.releaseWindow(dev, self.window);
 
         const res = try gpu.graphics.initGpuResources(
             proc_init.io,
@@ -756,10 +755,11 @@ fn runMainLoop(ctx: *AppGraphicsAndState) !void {
                         .gpu_ready => |*r| &r.resources,
                         .software_boot => null,
                     };
-                const sw_ptr: ?*sdl.SoftwarePresenter = switch (ctx.backend) {
-                    .software_boot => |*b| &b.presenter,
-                    .gpu_ready => null,
-                };
+                const sw_ptr: ?*window_pkg.SoftwarePresenter =
+                    switch (ctx.backend) {
+                        .software_boot => |*b| &b.presenter,
+                        .gpu_ready => null,
+                    };
                 var host_ctx: LibViewer.HostFrameContext = .{
                     .app_state = &ctx.state,
                     .window = &ctx.window,
@@ -799,7 +799,8 @@ fn runMainLoop(ctx: *AppGraphicsAndState) !void {
                     .gpu_ready => |*r| &r.resources,
                     .software_boot => null,
                 };
-            const sw_ptr: ?*sdl.SoftwarePresenter = switch (ctx.backend) {
+            const sw_ptr: ?*window_pkg.SoftwarePresenter =
+                switch (ctx.backend) {
                 .software_boot => |*b| &b.presenter,
                 .gpu_ready => null,
             };

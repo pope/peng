@@ -76,7 +76,7 @@ Layer 0: Leaf primitives and private C wrappers
 | [preview](preview/README.md)         | `geom`, `probe`, `sdl`, `termgfx`, `thumbcache`, `thumbencode`, `vfs` | One-shot terminal and file preview decoding, scaling, and transfer output          | `zig build test-preview`     |
 | [codecs](codecs/README.md)           | `deflate`, `sdl`, `termgfx`                                           | Optional `libdeflate` PNG backend and SDL-backed RGBA-to-JPEG codec adapter        | `zig build test-codecs`      |
 | [decode](decode/README.md)           | `sdl`                                                                 | `CpuSurface`, format conversion, 16K cap, DCT pad detection, heap arena trim       | `zig build test-decode`      |
-| [window](window/README.md)           | `decode`, `sdl`                                                       | `Window`, `DisplayState`, cursor, screensaver, text input, wake/terminate signals  | `zig build test-window`      |
+| [window](window/README.md)           | `decode`, `geom`, `intents`, `sdl`, `state`                           | `Window`, `DisplayState`, cursor, screensaver, software blitter, wake/signals      | `zig build test-window`      |
 | [gpu](gpu/README.md)                 | `decode`, `geom`, `sdl`, `state`, `window`                            | SDL3 GPU pipelines, GLSL shaders, Dual Kawase blur, glyph atlas, uploads, readback | `zig build test-gpu`         |
 
 ### Layer 3: Presentation and orchestration
@@ -94,8 +94,8 @@ Only `main` (or `viewerUpdate` in `viewer.zig`) is exported from these roots.
 
 | File                       | Artifact           | Direct imports                                                                                    | Role                                                                                                          |
 | :------------------------- | :----------------- | :------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------ |
-| `src/viewer.zig`           | `libviewer`        | `app`, `decode`, `geom`, `gpu`, `input`, `sdl`, `state`, `ui`, `window`                           | GUI frame loop (`updateFrame`, C-ABI `viewerUpdate`); only file joining `app` and `ui` via `buildUiViewModel` |
-| `src/main.zig`             | `peng`             | `app`, `config`, `gpu`, `ipc`, `sdl`, `state`, `thumbcache`, `thumbencode`, `window`, (`viewer`)  | GUI host entrypoint, single-instance IPC socket, async software-to-GPU startup, hot-reload loader             |
+| `src/viewer.zig`           | `libviewer`        | `app`, `decode`, `geom`, `gpu`, `input`, `state`, `ui`, `window`                                  | GUI frame loop (`updateFrame`, C-ABI `viewerUpdate`); only file joining `app` and `ui` via `buildUiViewModel` |
+| `src/main.zig`             | `peng`             | `app`, `config`, `gpu`, `ipc`, `state`, `thumbcache`, `thumbencode`, `window`, (`viewer`)         | GUI host entrypoint, single-instance IPC socket, async software-to-GPU startup, hot-reload loader             |
 | `src/tui_main.zig`         | `peng-tui`         | `app`, `codecs`, `config`, `geom`, `gpu`, `intents`, `state`, `termgfx`, `tui`, `vaxis`, `window` | Terminal viewer entrypoint wiring `libvaxis`, headless SDL3 GPU offscreen readback, and `AppState`            |
 | `src/msg_main.zig`         | `peng-msg`         | `config`, `flagparse`, `geom`, `ipc`, `termgfx`                                                   | Zero-SDL IPC client CLI, `--spawn` server launch, preview flag rewriting, terminal preview output             |
 | `src/preview_main.zig`     | `peng-preview`     | `codecs`, `config`, `preview`, `termgfx`, `thumbcache`                                            | One-shot standalone terminal image preview CLI with no GPU device or IPC server                               |

@@ -311,7 +311,10 @@ pub fn build(b: *std.Build) void {
         "src/window/root.zig",
         &.{
             .{ .name = "decode", .module = decode_module },
+            .{ .name = "geom", .module = geom_module },
+            .{ .name = "intents", .module = intents_module },
             .{ .name = "sdl", .module = sdl_module },
+            .{ .name = "state", .module = state_module },
         },
     );
     const input_module = createInternalModule(
@@ -477,7 +480,6 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "geom", .module = geom_module },
                 .{ .name = "gpu", .module = gpu_module },
                 .{ .name = "input", .module = input_module },
-                .{ .name = "sdl", .module = sdl_module },
                 .{ .name = "state", .module = state_module },
                 .{ .name = "ui", .module = ui_module },
                 .{ .name = "window", .module = window_module },
@@ -504,7 +506,6 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "config", .module = config_module },
                 .{ .name = "gpu", .module = gpu_module },
                 .{ .name = "ipc", .module = ipc_module },
-                .{ .name = "sdl", .module = sdl_module },
                 .{ .name = "state", .module = state_module },
                 .{ .name = "thumbcache", .module = thumbcache_module },
                 .{ .name = "thumbencode", .module = thumbencode_module },

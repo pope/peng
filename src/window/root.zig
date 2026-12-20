@@ -7,6 +7,16 @@
 const sdl = @import("sdl");
 
 pub const display = @import("display.zig");
+pub const software_blit = @import("software_blit.zig");
+
+/// Software-first frame presenter for cold-start rendering.
+pub const SoftwarePresenter = software_blit.SoftwarePresenter;
+
+/// Pure value description of a software-presented frame.
+pub const SoftwareScene = software_blit.SoftwareScene;
+
+/// Source CPU surface variant for `SoftwareScene`.
+pub const SoftwareSource = software_blit.SoftwareSource;
 
 /// OS window display state (`visible` vs `hidden`).
 pub const DisplayState = display.DisplayState;
@@ -122,6 +132,14 @@ pub const Window = struct {
     }
 };
 
+/// Default RGBA32 pixel format constant for software-boot window state.
+pub const default_pixel_format: u32 = sdl.PixelFormat.rgba32;
+
+/// Returns the last SDL error message for the current thread.
+pub fn lastError() [:0]const u8 {
+    return sdl.getError();
+}
+
 /// Re-enables the OS screensaver / idle power manager.
 pub fn enableScreenSaver() bool {
     return sdl.enableScreenSaver();
@@ -198,4 +216,5 @@ pub fn pollFallbackEvent() FallbackEvent {
 
 test {
     _ = display;
+    _ = software_blit;
 }

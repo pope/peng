@@ -3,7 +3,6 @@ const decode = @import("decode");
 const geom = @import("geom");
 const gpu = @import("gpu");
 const input_pkg = @import("input");
-const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
 const ui = @import("ui");
@@ -17,7 +16,7 @@ const MeasureTextUserData = ui.text_utils.MeasureTextUserData;
 const PacketBuildContext = gpu.pass.PacketBuildContext;
 const RenderPacket = gpu.pass.RenderPacket;
 const RenderResources = gpu.graphics.RenderResources;
-const SoftwarePresenter = sdl.SoftwarePresenter;
+const SoftwarePresenter = window_pkg.SoftwarePresenter;
 const UiViewModel = ui.UiViewModel;
 const VisibleState = state_pkg.VisibleState;
 
@@ -120,7 +119,7 @@ pub fn updateFrame(
 
     const post_ingest_start = std.Io.Clock.awake.now(app_state.io);
     // Drain any background worker or IPC events that arrived while waiting in
-    // pollFrameInput (including the event that triggered sdl.pushWakeEvent()).
+    // pollFrameInput (including the event that triggered wake).
     const post_wait_events = app.drainWorkerEvents(app_state, input.now_ms);
     if ((bg_events_processed or post_wait_events) and skip_wait) {
         app_state.viewer.animations.settleAll();
@@ -312,258 +311,6 @@ pub fn updateFrame(
     }
 }
 
-/// Blits the background and current decoded CPU surface (or staged thumbnail)
-/// aspect-fitted into `dst_surf` using the exact same layout math, thumbnail
-/// UV crop, pre-orientation handling, and pixel-center rasterization bounds as
-/// the GPU viewport so handoff to Vulkan has zero pixel shift.
-fn blitSoftwareScene(
-    app_state: *const AppState,
-    window: window_pkg.Window,
-    dst_surf: sdl.Surface,
-) void {
-    const win_w = dst_surf.w();
-    const win_h = dst_surf.h();
-    if (win_w <= 0 or win_h <= 0) return;
-
-    // Fill with Catppuccin Mocha mantle (#181825) to match GPU clear color.
-    _ = dst_surf.fillRgb(0x18, 0x18, 0x25);
-
-    if (app_state.getCurrentEntry()) |entry| {
-        const SrcChoice = union(enum) {
-            full: sdl.Surface,
-            thumb: struct {
-                surface: sdl.Surface,
-                info: state_pkg.ThumbnailInfo,
-            },
-        };
-        const src_choice: SrcChoice = switch (entry.resident.asset) {
-            .loaded_cpu => |cpu| .{ .full = cpu.cpu.surface.toSdl() },
-            .promoting_gpu => |p| .{ .full = p.staged.cpu.surface.toSdl() },
-            .none, .loaded_gpu, .failed => switch (entry.resident.thumbnail) {
-                .staged_cpu => |t| .{
-                    .thumb = .{
-                        .surface = t.surface.toSdl(),
-                        .info = t.toUnloadedInfo(),
-                    },
-                },
-                .none,
-                .pending,
-                .loaded,
-                .not_available,
-                .unloaded,
-                => return,
-            },
-        };
-
-        const raw_surf: sdl.Surface = switch (src_choice) {
-            .full => |s| s,
-            .thumb => |t| t.surface,
-        };
-        const raw_w = raw_surf.w();
-        const raw_h = raw_surf.h();
-        if (raw_w <= 0 or raw_h <= 0) return;
-
-        const view_angle = app_state.viewer.viewport.rotation_angle;
-        const log_sz = window.getSize();
-        const pix_sz = window.getSizeInPixels();
-        const log_w: f32 = @floatFromInt(@max(1, log_sz.w));
-        const log_h: f32 = @floatFromInt(@max(1, log_sz.h));
-        const dpi_x: f32 = @as(f32, @floatFromInt(@max(1, pix_sz.w))) / log_w;
-        const dpi_y: f32 = @as(f32, @floatFromInt(@max(1, pix_sz.h))) / log_h;
-        const buf_scale_x: f32 = @as(f32, @floatFromInt(win_w)) / log_w;
-        const buf_scale_y: f32 = @as(f32, @floatFromInt(win_h)) / log_h;
-
-        const draw_logical = state_pkg.view_transform.computeDrawDims(
-            entry.getAuthoritativeDims(),
-            entry.isThumbnailOnlyLoading(),
-            .{ .w = log_w, .h = log_h },
-            .{ .x = dpi_x, .y = dpi_y },
-            view_angle,
-            app_state.viewer.viewport.fit_mode,
-        );
-        if (draw_logical.w <= 0.0 or draw_logical.h <= 0.0) return;
-        const draw_w_px = draw_logical.w * buf_scale_x;
-        const draw_h_px = draw_logical.h * buf_scale_y;
-        const win_w_f: f32 = @floatFromInt(win_w);
-        const win_h_f: f32 = @floatFromInt(win_h);
-
-        // Match Vulkan top-left pixel-center rasterization bounds
-        // (pixel center `p + 0.5` covered iff `x1 <= p + 0.5 < x2`).
-        const x1 = (win_w_f - draw_w_px) * 0.5;
-        const x2 = (win_w_f + draw_w_px) * 0.5;
-        const y1 = (win_h_f - draw_h_px) * 0.5;
-        const y2 = (win_h_f + draw_h_px) * 0.5;
-        const dst_x: i32 = @intFromFloat(@ceil(x1 - 0.5));
-        const dst_x2: i32 = @intFromFloat(@ceil(x2 - 0.5));
-        const dst_y: i32 = @intFromFloat(@ceil(y1 - 0.5));
-        const dst_y2: i32 = @intFromFloat(@ceil(y2 - 0.5));
-        const dst_w: i32 = dst_x2 - dst_x;
-        const dst_h: i32 = dst_y2 - dst_y;
-        if (dst_w <= 0 or dst_h <= 0) return;
-
-        // Avoid huge temporary allocations when fill/1:1 zoom exceeds window.
-        const fits_in_window = dst_w <= win_w and dst_h <= win_h;
-
-        switch (src_choice) {
-            .thumb => |t| {
-                const uv = entry.computeThumbnailUvRect(
-                    t.info,
-                    entry.getAuthoritativeDims(),
-                    view_angle,
-                );
-                const eff_angle = uv.rotation_angle orelse view_angle;
-                const angle_i: i32 = @intFromFloat(@round(eff_angle));
-                const turns: u2 = @intCast(
-                    @mod(@divFloor(angle_i + 45, 90), 4),
-                );
-                const odd_turns = (turns & 1) != 0;
-                const pre_w = if (odd_turns) dst_h else dst_w;
-                const pre_h = if (odd_turns) dst_w else dst_h;
-                const cropped_opt = if (fits_in_window)
-                    t.surface.scaleUvRectRgba32(
-                        uv.u_min,
-                        uv.v_min,
-                        uv.u_max,
-                        uv.v_max,
-                        pre_w,
-                        pre_h,
-                    )
-                else
-                    null;
-                if (cropped_opt) |cropped| {
-                    defer cropped.destroy();
-                    const rot_opt = if (turns != 0)
-                        cropped.rotateOrthogonal(turns)
-                    else
-                        null;
-                    defer if (rot_opt) |r| r.destroy();
-                    const blit_src = rot_opt orelse cropped;
-                    const blit_mode: sdl.surface.ScaleMode =
-                        if (blit_src.w() == dst_w and blit_src.h() == dst_h)
-                            .nearest
-                        else
-                            .linear;
-                    _ = blit_src.blitScaledTo(
-                        dst_surf,
-                        dst_x,
-                        dst_y,
-                        dst_w,
-                        dst_h,
-                        blit_mode,
-                    );
-                } else {
-                    const rot_opt = if (turns != 0)
-                        t.surface.rotateOrthogonal(turns)
-                    else
-                        null;
-                    defer if (rot_opt) |r| r.destroy();
-                    const blit_src = rot_opt orelse t.surface;
-                    _ = blit_src.blitScaledTo(
-                        dst_surf,
-                        dst_x,
-                        dst_y,
-                        dst_w,
-                        dst_h,
-                        .linear,
-                    );
-                }
-            },
-            .full => |surf| {
-                const angle_i: i32 = @intFromFloat(@round(view_angle));
-                const turns: u2 = @intCast(
-                    @mod(@divFloor(angle_i + 45, 90), 4),
-                );
-                const odd_turns = (turns & 1) != 0;
-                const pre_w = if (odd_turns) dst_h else dst_w;
-                const pre_h = if (odd_turns) dst_w else dst_h;
-
-                // Downscale before rotating so orthogonal rotation operates on
-                // window-sized pixels rather than full-resolution buffers.
-                const is_downscale = fits_in_window and
-                    (raw_w > pre_w or raw_h > pre_h);
-                const smooth_opt = if (is_downscale)
-                    surf.scaleRgba32Smooth(pre_w, pre_h)
-                else
-                    null;
-                defer if (smooth_opt) |s| s.destroy();
-
-                const rot_src = smooth_opt orelse surf;
-                const rot_opt = if (turns != 0)
-                    rot_src.rotateOrthogonal(turns)
-                else
-                    null;
-                defer if (rot_opt) |r| r.destroy();
-                const blit_src = rot_opt orelse rot_src;
-                const blit_mode: sdl.surface.ScaleMode =
-                    if (smooth_opt != null and
-                    blit_src.w() == dst_w and
-                    blit_src.h() == dst_h)
-                        .nearest
-                    else
-                        .linear;
-                _ = blit_src.blitScaledTo(
-                    dst_surf,
-                    dst_x,
-                    dst_y,
-                    dst_w,
-                    dst_h,
-                    blit_mode,
-                );
-            },
-        }
-    }
-}
-
-fn computeSoftwareFrameKey(
-    app_state: *const AppState,
-    window: window_pkg.Window,
-) u64 {
-    const log_sz = window.getSize();
-    const pix_sz = window.getSizeInPixels();
-    const src_ptr: usize = if (app_state.getCurrentEntry()) |entry| blk: {
-        const surf_opt: ?sdl.Surface = switch (entry.resident.asset) {
-            .loaded_cpu => |cpu| cpu.cpu.surface.toSdl(),
-            .promoting_gpu => |p| p.staged.cpu.surface.toSdl(),
-            .none, .loaded_gpu, .failed => switch (entry.resident.thumbnail) {
-                .staged_cpu => |t| t.surface.toSdl(),
-                .none, .pending, .loaded, .not_available, .unloaded => null,
-            },
-        };
-        break :blk if (surf_opt) |s| s.id() else 0;
-    } else 0;
-    var auth_w: f32 = 0.0;
-    var auth_h: f32 = 0.0;
-    var orient_u64: u64 = 0;
-    if (app_state.getCurrentEntry()) |entry| {
-        const auth = entry.getAuthoritativeDims();
-        auth_w = auth.w;
-        auth_h = auth.h;
-        orient_u64 = @backingInt(entry.metadata.orientation);
-    }
-    const media_id: u64 =
-        if (app_state.viewer.navigation.getCurrentMediaId()) |id|
-            @backingInt(id)
-        else
-            0;
-    const angle_i: i32 = @intFromFloat(
-        @round(app_state.viewer.viewport.rotation_angle),
-    );
-    const key_data = [_]u64{
-        src_ptr,
-        media_id,
-        orient_u64,
-        @bitCast(@as(i64, log_sz.w)),
-        @bitCast(@as(i64, log_sz.h)),
-        @bitCast(@as(i64, pix_sz.w)),
-        @bitCast(@as(i64, pix_sz.h)),
-        @as(u32, @bitCast(auth_w)),
-        @as(u32, @bitCast(auth_h)),
-        @bitCast(@as(i64, angle_i)),
-        @backingInt(app_state.viewer.viewport.fit_mode),
-    };
-    return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&key_data));
-}
-
 /// Software-first presentation fallback used during cold-start while
 /// `SDL_CreateGPUDevice` initializes asynchronously on a background thread.
 fn renderSoftwareFrame(
@@ -572,11 +319,45 @@ fn renderSoftwareFrame(
     sw_presenter: ?*SoftwarePresenter,
 ) void {
     const presenter = sw_presenter orelse return;
-    const frame_key = computeSoftwareFrameKey(app_state, window);
-    if (presenter.isFrameCurrent(frame_key)) return;
-    const frame = presenter.acquireFrame(window.toSdl()) orelse return;
-    blitSoftwareScene(app_state, window, frame.surface);
-    presenter.presentFrame(window.toSdl(), frame, frame_key);
+    const view_angle = app_state.viewer.viewport.rotation_angle;
+    var scene: window_pkg.SoftwareScene = .{
+        .auth_dims = .{ .w = 0.0, .h = 0.0 },
+        .rotation_angle = view_angle,
+        .fit_mode = app_state.viewer.viewport.fit_mode,
+        .media_id = if (app_state.viewer.navigation.getCurrentMediaId()) |id|
+            @backingInt(id)
+        else
+            0,
+    };
+    if (app_state.getCurrentEntry()) |entry| {
+        const auth = entry.getAuthoritativeDims();
+        scene.auth_dims = auth;
+        scene.is_thumb_only = entry.isThumbnailOnlyLoading();
+        scene.orientation_id = @backingInt(entry.metadata.orientation);
+        scene.source = switch (entry.resident.asset) {
+            .loaded_cpu => |cpu| .{ .full = cpu.cpu.surface },
+            .promoting_gpu => |p| .{ .full = p.staged.cpu.surface },
+            .none, .loaded_gpu, .failed => switch (entry.resident.thumbnail) {
+                .staged_cpu => |t| .{
+                    .thumb = .{
+                        .surface = t.surface,
+                        .uv = entry.computeThumbnailUvRect(
+                            t.toUnloadedInfo(),
+                            auth,
+                            view_angle,
+                        ),
+                    },
+                },
+                .none,
+                .pending,
+                .loaded,
+                .not_available,
+                .unloaded,
+                => .empty,
+            },
+        };
+    }
+    presenter.render(window, scene);
 }
 
 /// Projects a cache entry into a read-only UI image snapshot with no owning

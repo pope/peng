@@ -1434,6 +1434,16 @@ pub fn createWindowOnly(
     };
 }
 
+/// Claims `win` for rendering by `dev`.
+pub fn claimWindow(dev: Device, win: window.Window) bool {
+    return win.raw.claimForGpu(dev.raw);
+}
+
+/// Releases `win` from `dev`.
+pub fn releaseWindow(dev: Device, win: window.Window) void {
+    win.raw.releaseFromGpu(dev.raw);
+}
+
 /// Creates an SDL3 GPU device (SPIR-V/MSL) with explicit options without
 /// requiring a window. Assumes `initSdlCore` has been called.
 pub fn createGpuDeviceWithOptions(opts: DeviceOptions) !Device {

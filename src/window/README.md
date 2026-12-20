@@ -8,7 +8,7 @@
 
 ## Dependencies and boundaries
 
-Internal dependencies in `build.zig`: `decode`, `sdl`.
+Internal dependencies in `build.zig`: `decode`, `geom`, `intents`, `sdl`, `state`.
 
 Boundary invariants:
 
@@ -28,6 +28,7 @@ Boundary invariants:
 | `enableScreenSaver`                                       | `root.zig`                 | Re-enables the OS screensaver / idle power manager.                                                                  |
 | `pushWakeEvent`, `consumeTerminateSignal`                 | `root.zig`                 | Signals a blocked SDL event loop to wake and reads caught `SIGINT`/`SIGTERM` flags.                                  |
 | `FallbackEvent`, `waitFallbackEvent`, `pollFallbackEvent` | `root.zig`                 | Reduced event pump for the host hot-reload fallback loop without exposing `sdl.Event`.                               |
+| `SoftwarePresenter`, `SoftwareScene`, `SoftwareSource`    | `software_blit.zig`        | Cold-start software-first frame presenter and scene blitter matching Vulkan pixel-center bounds.                     |
 
 ## Testing
 
