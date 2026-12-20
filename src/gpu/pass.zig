@@ -1543,7 +1543,8 @@ test "findBlurSplit pairs initialized resources with blurred_surface index" {
     graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer graphics.quitSdlCore();
 
-    const dev = graphics.createGpuDevice(false) catch return error.SkipZigTest;
+    const dev = (graphics.createGpuDevice(false) catch
+        return error.SkipZigTest).toSdl();
     defer dev.destroy();
 
     const tex = dev.createTexture(&.{ .width = 1, .height = 1 }) orelse
@@ -1632,7 +1633,8 @@ test "findBlurSplit includes leading overlay_shadow in Pass 4b" {
     graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer graphics.quitSdlCore();
 
-    const dev = graphics.createGpuDevice(false) catch return error.SkipZigTest;
+    const dev = (graphics.createGpuDevice(false) catch
+        return error.SkipZigTest).toSdl();
     defer dev.destroy();
 
     const tex = dev.createTexture(&.{ .width = 1, .height = 1 }) orelse

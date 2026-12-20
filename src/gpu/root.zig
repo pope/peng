@@ -33,6 +33,18 @@ pub const ui_packet = @import("ui_packet.zig");
 /// Submodule handling texture staging, compute unpack, and GPU uploads.
 pub const upload = @import("upload.zig");
 
+/// Opaque GPU device handle.
+pub const Device = graphics.Device;
+
+/// Opaque GPU texture handle.
+pub const Texture = graphics.Texture;
+
+/// Opaque GPU compute pipeline handle.
+pub const ComputePipeline = graphics.ComputePipeline;
+
+/// Options for creating a GPU device.
+pub const DeviceOptions = graphics.DeviceOptions;
+
 /// Result payload containing the created GPU texture, dimensions, and
 /// ingestion telemetry.
 pub const GpuUploadResult = upload.GpuUploadResult;
@@ -50,7 +62,7 @@ pub const UploadStagingBuffer = upload.UploadStagingBuffer;
 /// and optional staging buffer reuse.
 pub const uploadSurfaceToGpu = upload.uploadSurfaceToGpu;
 
-/// Ownership contract for the source `sdl.Surface` during async staging.
+/// Ownership contract for the source `decode.CpuSurface` during async staging.
 pub const SurfaceOwnership = upload.SurfaceOwnership;
 
 /// Pure-CPU staging copy job executed on a background worker thread.

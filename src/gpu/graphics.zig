@@ -12,6 +12,84 @@ const TextCache = text_cache.TextCache;
 const UiRenderMetrics = state.UiRenderMetrics;
 const UiRenderMetricsSnapshot = state.UiRenderMetricsSnapshot;
 
+/// Opaque GPU device handle insulating callers from `sdl.gpu.Device`.
+pub const Device = struct {
+    raw: sdl.gpu.Device,
+
+    /// Wraps an `sdl.gpu.Device` handle for Layer 2 callers.
+    pub inline fn fromSdl(dev: sdl.gpu.Device) Device {
+        return .{ .raw = dev };
+    }
+
+    /// Unwraps the underlying `sdl.gpu.Device` handle for Layer 2 callers.
+    pub inline fn toSdl(self: Device) sdl.gpu.Device {
+        return self.raw;
+    }
+
+    /// Destroys the GPU device and releases backend resources.
+    pub inline fn destroy(self: Device) void {
+        self.raw.destroy();
+    }
+
+    /// Releases a GPU texture allocated on this device.
+    pub inline fn releaseTexture(self: Device, tex: Texture) void {
+        self.raw.releaseTexture(tex.raw);
+    }
+
+    /// Blocks until all submitted GPU work on this device completes.
+    pub inline fn waitForIdle(self: Device) bool {
+        return self.raw.waitForIdle();
+    }
+};
+
+/// Opaque GPU texture handle insulating callers from `sdl.gpu.Texture`.
+pub const Texture = struct {
+    raw: sdl.gpu.Texture,
+
+    /// Wraps an `sdl.gpu.Texture` handle for Layer 2 callers.
+    pub inline fn fromSdl(tex: sdl.gpu.Texture) Texture {
+        return .{ .raw = tex };
+    }
+
+    /// Unwraps the underlying `sdl.gpu.Texture` handle for Layer 2 callers.
+    pub inline fn toSdl(self: Texture) sdl.gpu.Texture {
+        return self.raw;
+    }
+
+    /// Returns the opaque numeric handle identity of this texture.
+    pub inline fn id(self: Texture) usize {
+        return self.raw.id();
+    }
+
+    /// Returns whether two texture handles reference the same object.
+    pub inline fn eql(self: Texture, other: Texture) bool {
+        return self.raw.id() == other.raw.id();
+    }
+};
+
+/// Opaque GPU compute pipeline handle insulating callers from
+/// `sdl.gpu.ComputePipeline`.
+pub const ComputePipeline = struct {
+    raw: sdl.gpu.ComputePipeline,
+
+    /// Wraps an `sdl.gpu.ComputePipeline` handle for Layer 2 callers.
+    pub inline fn fromSdl(pipeline: sdl.gpu.ComputePipeline) ComputePipeline {
+        return .{ .raw = pipeline };
+    }
+
+    /// Unwraps the underlying `sdl.gpu.ComputePipeline` handle for Layer 2
+    /// callers.
+    pub inline fn toSdl(self: ComputePipeline) sdl.gpu.ComputePipeline {
+        return self.raw;
+    }
+};
+
+/// Options for creating a GPU device.
+pub const DeviceOptions = struct {
+    debug: bool = false,
+    low_power: bool = false,
+};
+
 /// Initialized window handle and initial DPI scale factor (before GPU device
 /// creation or claim).
 pub const WindowSetup = struct {
@@ -1350,17 +1428,36 @@ pub fn createWindowOnly(
     };
 }
 
-/// Creates an SDL3 GPU device (SPIR-V/MSL) without requiring a window.
-/// Assumes `initSdlCore` has been called.
-pub fn createGpuDevice(debug_mode: bool) !sdl.gpu.Device {
+/// Creates an SDL3 GPU device (SPIR-V/MSL) with explicit options without
+/// requiring a window. Assumes `initSdlCore` has been called.
+pub fn createGpuDeviceWithOptions(opts: DeviceOptions) !Device {
     std.debug.assert(
         (sdl.wasInit(sdl.init_flags.video) & sdl.init_flags.video) != 0,
     );
     const shader_flags = sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl;
-    return sdl.gpu.Device.create(shader_flags, debug_mode) orelse {
+    const raw = sdl.gpu.Device.createWithOptions(
+        shader_flags,
+        opts.debug,
+        opts.low_power,
+    ) orelse {
         logInitErr("SDL_CreateGPUDevice Error: {s}", .{sdl.getError()});
         return error.DeviceCreationFailed;
     };
+    return .fromSdl(raw);
+}
+
+/// Creates an SDL3 GPU device (SPIR-V/MSL) without requiring a window.
+/// Assumes `initSdlCore` has been called.
+pub fn createGpuDevice(debug_mode: bool) !Device {
+    std.debug.assert(
+        (sdl.wasInit(sdl.init_flags.video) & sdl.init_flags.video) != 0,
+    );
+    const shader_flags = sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl;
+    const raw = sdl.gpu.Device.create(shader_flags, debug_mode) orelse {
+        logInitErr("SDL_CreateGPUDevice Error: {s}", .{sdl.getError()});
+        return error.DeviceCreationFailed;
+    };
+    return .fromSdl(raw);
 }
 
 fn createShaderFromFormat(
@@ -1491,10 +1588,11 @@ fn makeQuadPipelineInfo(
 /// initialized lazily on first demand to minimize cold-start latency.
 pub fn initGpuResources(
     io: std.Io,
-    dev: sdl.gpu.Device,
+    dev_handle: Device,
     target: ResourceTarget,
     initial_dpi_scale: f32,
 ) !RenderResources {
+    const dev = dev_handle.raw;
     const target_format = switch (target) {
         .window => |win| win.getSwapchainTextureFormat(dev),
         .headless => sdl.gpu.TextureFormat.rgba8_unorm,
@@ -1752,7 +1850,7 @@ test "BlurResources tagged union lifecycle and failure latching" {
     initSdlCore(true) catch return error.SkipZigTest;
     defer quitSdlCore();
 
-    const dev = createGpuDevice(false) catch return error.SkipZigTest;
+    const dev = (createGpuDevice(false) catch return error.SkipZigTest).toSdl();
     defer dev.destroy();
 
     var blur: BlurResources = .uninitialized;
@@ -1919,12 +2017,12 @@ test "RenderResources.snapshotMetrics combines pass and atlas telemetry" {
     initSdlCore(true) catch return error.SkipZigTest;
     defer quitSdlCore();
 
-    const dev = createGpuDevice(false) catch return error.SkipZigTest;
+    const dev = (createGpuDevice(false) catch return error.SkipZigTest).toSdl();
     defer dev.destroy();
 
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
-    var gpu_res = try initGpuResources(io, dev, .headless, 1.0);
+    var gpu_res = try initGpuResources(io, .fromSdl(dev), .headless, 1.0);
     defer gpu_res.deinit(allocator);
 
     gpu_res.metrics.last_ui_vertex_count = 360;
@@ -2037,7 +2135,7 @@ test "TextCache.acquireGlyphUpload sub-allocates, cycles per frame, and grows" {
     initSdlCore(true) catch return error.SkipZigTest;
     defer quitSdlCore();
 
-    const dev = createGpuDevice(true) catch return error.SkipZigTest;
+    const dev = (createGpuDevice(true) catch return error.SkipZigTest).toSdl();
     defer dev.destroy();
 
     const alloc = std.testing.allocator;

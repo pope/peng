@@ -29,7 +29,7 @@ pub const TestGpu = struct {
 
         const dev = gpu.graphics.createGpuDevice(false) catch
             return error.SkipZigTest;
-        return .{ .dev = dev };
+        return .{ .dev = dev.toSdl() };
     }
 
     /// Destroys the GPU device and shuts down headless SDL core.

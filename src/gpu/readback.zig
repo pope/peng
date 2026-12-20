@@ -825,7 +825,8 @@ test "OffscreenTarget reuses handle and downloadTexture reads clear color" {
     graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer graphics.quitSdlCore();
 
-    const dev = graphics.createGpuDevice(false) catch return error.SkipZigTest;
+    const dev = (graphics.createGpuDevice(false) catch
+        return error.SkipZigTest).toSdl();
     defer dev.destroy();
 
     var target: graphics.OffscreenTarget = .unallocated;

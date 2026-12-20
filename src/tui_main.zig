@@ -385,7 +385,7 @@ fn buildSingleImagePacket(
 }
 
 const GpuOffscreenRenderer = struct {
-    device: sdl.gpu.Device,
+    device: gpu.Device,
     resources: RenderResources,
 
     fn init(io: std.Io) !GpuOffscreenRenderer {
@@ -1120,7 +1120,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs.Run) !SessionExit {
             .stack_raw_jpeg = cli.stack_raw_jpeg,
         },
         .visibility = .visible,
-        .gpu = .{ .ready = renderer.device },
+        .gpu = .{ .ready = renderer.device.toSdl() },
         .waker = .{
             .callback = .{
                 .ctx = &loop,

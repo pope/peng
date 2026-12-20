@@ -2783,7 +2783,7 @@ test "AppState.computeFrameWaitStrategy polls visible GPU window on motion" {
         return error.SkipZigTest;
     defer gpu_device.destroy();
 
-    state.gpu_state.attachDevice(gpu_device);
+    state.gpu_state.attachDevice(gpu_device.toSdl());
     state.display = .{
         .visible = .{
             .windowed = .{
