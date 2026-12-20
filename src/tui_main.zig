@@ -5,7 +5,6 @@
 
 const app = @import("app");
 const app_config = @import("config");
-const cache = @import("cache");
 const codecs = @import("codecs");
 const geom = @import("geom");
 const gpu = @import("gpu");
@@ -22,7 +21,6 @@ const AppState = app.state.AppState;
 const CompressionMode = termgfx.CompressionMode;
 const FRect = geom.FRect;
 const FrameEncoder = tui.encoder.FrameEncoder;
-const ImageCacheKey = cache.ImageCacheKey;
 const ImageCellCrop = tui.canvas.ImageCellCrop;
 const InfobarPosition = intents.InfobarPosition;
 const InputAccumulator = tui.input.InputAccumulator;
@@ -440,7 +438,8 @@ const TextureLayer = enum {
 
 const TextureIdentity = struct {
     upload_id: TextureUploadId,
-    cache_key: ImageCacheKey,
+    cache_generation: usize,
+    media_id_raw: u32,
     tex_ptr: usize,
     layer: TextureLayer,
 };
@@ -539,13 +538,9 @@ fn resolveActiveImageQuad(
     app_state: *const AppState,
     layout: ViewportLayout,
 ) ?ActiveImageQuad {
-    const cur_id = app_state.viewer.navigation.getCurrentMediaId() orelse
-        return null;
-    const cache_key = app_state.cache.activeKey(cur_id);
-    const entry = app_state.cache.getEntry(cache_key) orelse return null;
+    const snap = app_state.snapshotActiveGpuQuad() orelse return null;
     const vp = app_state.viewer.viewport;
-    const auth = entry.getAuthoritativeDims();
-    if (auth.w <= 0.0 or auth.h <= 0.0) return null;
+    const auth = snap.auth_dims;
 
     const view_logical: LogicalDims = .{
         .w = @floatFromInt(layout.image_px.w),
@@ -553,7 +548,7 @@ fn resolveActiveImageQuad(
     };
     const draw_dims = state_pkg.view_transform.computeDrawDims(
         auth,
-        entry.isThumbnailOnlyLoading(),
+        snap.is_thumb_only_loading,
         view_logical,
         .{},
         vp.rotation_angle,
@@ -614,65 +609,31 @@ fn resolveActiveImageQuad(
         .h = full_rect.h,
     };
 
-    const prefer_thumb = app_state.viewer.ui.overlays.debug_show_thumb and
-        switch (entry.resident.thumbnail) {
-            .loaded => true,
-            .none, .pending, .staged_cpu, .not_available, .unloaded => false,
+    const uv: geom.UvRect = if (snap.thumb_uv) |tuv|
+        tuv
+    else
+        .{
+            .rotation_angle = vp.rotation_angle,
+            .source_dims = auth,
         };
-
-    if (!prefer_thumb) if (entry.resident.asset.activeGpu()) |g| {
-        return .{
-            .tex_id = .{
-                .upload_id = g.upload_id,
-                .cache_key = cache_key,
-                .tex_ptr = g.gpu_texture.id(),
-                .layer = .primary,
-            },
-            .render_crop = render_crop,
-            .present_crop = present_crop,
-            .visible_rect = visible_rect,
-            .quad = .{
-                .rect = canvas_rect,
-                .texture = TextureRef.uploaded(g.gpu_texture, g.upload_id),
-                .view_params = vp,
-                .uv = .{
-                    .rotation_angle = vp.rotation_angle,
-                    .source_dims = auth,
-                },
-            },
-        };
-    };
-
-    switch (entry.resident.thumbnail) {
-        .loaded => |thumb| {
-            const uv = entry.computeThumbnailUvRect(
-                thumb.info,
-                auth,
-                vp.rotation_angle,
-            );
-            return .{
-                .tex_id = .{
-                    .upload_id = thumb.upload_id,
-                    .cache_key = cache_key,
-                    .tex_ptr = thumb.texture.id(),
-                    .layer = .thumbnail,
-                },
-                .render_crop = render_crop,
-                .present_crop = present_crop,
-                .visible_rect = visible_rect,
-                .quad = .{
-                    .rect = canvas_rect,
-                    .texture = TextureRef.uploaded(
-                        thumb.texture,
-                        thumb.upload_id,
-                    ),
-                    .view_params = vp,
-                    .uv = uv,
-                },
-            };
+    return .{
+        .tex_id = .{
+            .upload_id = snap.upload_id,
+            .cache_generation = snap.cache_generation,
+            .media_id_raw = snap.media_id_raw,
+            .tex_ptr = snap.texture.rawHandle(),
+            .layer = if (snap.is_thumb) .thumbnail else .primary,
         },
-        .none, .pending, .staged_cpu, .not_available, .unloaded => return null,
-    }
+        .render_crop = render_crop,
+        .present_crop = present_crop,
+        .visible_rect = visible_rect,
+        .quad = .{
+            .rect = canvas_rect,
+            .texture = snap.texture,
+            .view_params = vp,
+            .uv = uv,
+        },
+    };
 }
 
 fn renderActiveOverlay(
@@ -981,7 +942,7 @@ fn buildStatsModel(
         .decode_ms = decode_ms,
         .upload_ms = upload_ms,
         .vram_bytes = vram_bytes,
-        .cached_entries = app_state.cache.slots.len,
+        .cached_entries = app_state.cachedSlotCount(),
         .total_images = app_state.viewer.navigation.items.len,
         .debug_show_thumb = app_state.viewer.ui.overlays.debug_show_thumb,
         .quality_stats = quality_stats,

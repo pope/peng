@@ -571,7 +571,6 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
             .imports = &.{
                 .{ .name = "app", .module = app_module },
-                .{ .name = "cache", .module = cache_module },
                 .{ .name = "codecs", .module = codecs_module },
                 .{ .name = "config", .module = config_module },
                 .{ .name = "geom", .module = geom_module },

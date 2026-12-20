@@ -38,6 +38,7 @@ const PreparedGpuUpload = gpu.PreparedGpuUpload;
 const ScrollCadence = state_pkg.ScrollCadence;
 const startTextInput = display_mod.startTextInput;
 const stopTextInput = display_mod.stopTextInput;
+const TextureUploadId = state_pkg.TextureUploadId;
 const TestGpu = test_gpu_mod.TestGpu;
 const ThumbCacheConfig = thumbcache.ThumbCacheConfig;
 const ThumbCacheMode = thumbcache.ThumbCacheMode;
@@ -140,6 +141,19 @@ pub const ActiveScreenshot = struct {
         ipc.respondErrorName(io, self.stream, err_name);
         gpa.free(self.path);
     }
+};
+
+/// Read-only snapshot of the currently active GPU texture and layout
+/// metadata projected for terminal rendering without exposing `cache`.
+pub const ActiveGpuQuadSnapshot = struct {
+    texture: gpu.TextureRef,
+    upload_id: TextureUploadId,
+    auth_dims: PhysicalDims,
+    is_thumb_only_loading: bool,
+    is_thumb: bool,
+    thumb_uv: ?geom.UvRect = null,
+    cache_generation: usize,
+    media_id_raw: u32,
 };
 
 /// IPC screenshot capture lifecycle state owned by `AppState`.
@@ -1075,6 +1089,69 @@ pub const AppState = struct {
         const cur_id = self.viewer.navigation.getCurrentMediaId() orelse
             return null;
         return self.cache.getEntry(self.cache.activeKey(cur_id));
+    }
+
+    /// Returns the number of slots currently allocated in the image cache.
+    pub fn cachedSlotCount(self: *const AppState) usize {
+        return self.cache.slots.len;
+    }
+
+    /// Projects the currently active GPU texture (primary or thumbnail) into a
+    /// read-only snapshot without exposing `cache` slot internals.
+    pub fn snapshotActiveGpuQuad(
+        self: *const AppState,
+    ) ?ActiveGpuQuadSnapshot {
+        const cur_id = self.viewer.navigation.getCurrentMediaId() orelse
+            return null;
+        const cache_key = self.cache.activeKey(cur_id);
+        const entry = self.cache.getEntry(cache_key) orelse return null;
+        const auth = entry.getAuthoritativeDims();
+        if (auth.w <= 0.0 or auth.h <= 0.0) return null;
+
+        const vp = self.viewer.viewport;
+        const prefer_thumb = self.viewer.ui.overlays.debug_show_thumb and
+            switch (entry.resident.thumbnail) {
+                .loaded => true,
+                .none,
+                .pending,
+                .staged_cpu,
+                .not_available,
+                .unloaded,
+                => false,
+            };
+
+        if (!prefer_thumb) if (entry.resident.asset.activeGpu()) |g| {
+            return .{
+                .texture = gpu.TextureRef.uploaded(g.gpu_texture, g.upload_id),
+                .upload_id = g.upload_id,
+                .auth_dims = auth,
+                .is_thumb_only_loading = entry.isThumbnailOnlyLoading(),
+                .is_thumb = false,
+                .cache_generation = cache_key.generation,
+                .media_id_raw = @backingInt(cache_key.id),
+            };
+        };
+
+        return switch (entry.resident.thumbnail) {
+            .loaded => |thumb| .{
+                .texture = gpu.TextureRef.uploaded(
+                    thumb.texture,
+                    thumb.upload_id,
+                ),
+                .upload_id = thumb.upload_id,
+                .auth_dims = auth,
+                .is_thumb_only_loading = entry.isThumbnailOnlyLoading(),
+                .is_thumb = true,
+                .thumb_uv = entry.computeThumbnailUvRect(
+                    thumb.info,
+                    auth,
+                    vp.rotation_angle,
+                ),
+                .cache_generation = cache_key.generation,
+                .media_id_raw = @backingInt(cache_key.id),
+            },
+            .none, .pending, .staged_cpu, .not_available, .unloaded => null,
+        };
     }
 
     /// Snapshots live worker atomics, cache status, and active image
