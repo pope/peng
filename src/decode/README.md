@@ -24,6 +24,8 @@ All public symbols live in `src/decode/root.zig`:
 | :----------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------- |
 | `reclaimProcessHeap`                                         | Returns freed C decode arena pages to the OS on Linux GNU targets.                                                         |
 | `lastError`                                                  | Returns the current thread's last SDL/decode error message.                                                                |
+| `Session`                                                    | Scoped minimal SDL/decode session guard (`init`, `deinit`) for standalone tools.                                           |
+| `RgbaImage`, `loadRgbaFileAlloc`, `saveRgbaPng`              | Loads an image file into an owned tightly packed RGBA32 buffer and saves an RGBA32 buffer as a PNG.                        |
 | `PixelFormat`                                                | Opaque pixel format enum (`unknown`, `rgba32`, `_`) with `raw()` and `fromRaw()`.                                          |
 | `CpuSurface`                                                 | Opaque wrapper around `sdl.Surface` with `loadFromMemory`, `loadFromMemoryCapped`, `loadFile`, and `destroy()`.            |
 | `detectThumbnailDctPadding`                                  | Detects 8 px DCT-snapped letterbox or pillarbox bars on `CpuSurface` thumbnails while avoiding dark-scene false positives. |

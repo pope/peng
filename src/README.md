@@ -100,7 +100,7 @@ Only `main` (or `viewerUpdate` in `viewer.zig`) is exported from these roots.
 | `src/msg_main.zig`         | `peng-msg`         | `config`, `flagparse`, `geom`, `ipc`, `termgfx`                                                   | Zero-SDL IPC client CLI, `--spawn` server launch, preview flag rewriting, terminal preview output             |
 | `src/preview_main.zig`     | `peng-preview`     | `codecs`, `config`, `preview`, `termgfx`, `thumbcache`                                            | One-shot standalone terminal image preview CLI with no GPU device or IPC server                               |
 | `src/precache_main.zig`    | `peng-precache`    | `config`, `thumbcache`, `thumbencode`                                                             | Parallel Freedesktop thumbnail cache pre-warmer with display DPI tier selection                               |
-| `src/test_runner_main.zig` | `peng-test-runner` | `flagparse`, `ipc`, `sdl`                                                                         | Headless integration harness for IPC scenarios, golden screenshot diffs, CLI tools, and PTY TUI tests         |
+| `src/test_runner_main.zig` | `peng-test-runner` | `decode`, `flagparse`, `ipc`                                                                      | Headless integration harness for IPC scenarios, golden screenshot diffs, CLI tools, and PTY TUI tests         |
 
 ## Frame pipeline
 

@@ -1,7 +1,7 @@
 const builtin = @import("builtin");
+const decode = @import("decode");
 const flagparse = @import("flagparse");
 const ipc = @import("ipc");
-const sdl = @import("sdl");
 const std = @import("std");
 
 const FlagToken = flagparse.FlagToken;
@@ -12,12 +12,13 @@ const CompareResult = struct {
 };
 
 fn compareScreenshots(
+    gpa: std.mem.Allocator,
     base_path: [:0]const u8,
     run_path: [:0]const u8,
     diff_path: [:0]const u8,
     max_tolerance_pct: f64,
 ) !CompareResult {
-    const raw_base_surf = sdl.Surface.loadFile(base_path) catch {
+    var base_img = decode.loadRgbaFileAlloc(gpa, base_path) catch {
         std.log.err(
             "Failed to load baseline screenshot: {s}. " ++
                 "Run with --update-baselines to create it.",
@@ -25,54 +26,41 @@ fn compareScreenshots(
         );
         return error.BaselineMissing;
     };
-    defer raw_base_surf.destroy();
+    defer base_img.deinit(gpa);
 
-    const raw_run_surf = sdl.Surface.loadFile(run_path) catch {
+    var run_img = decode.loadRgbaFileAlloc(gpa, run_path) catch {
         std.log.err("Failed to load run screenshot: {s}", .{run_path});
         return error.RunScreenshotMissing;
     };
-    defer raw_run_surf.destroy();
+    defer run_img.deinit(gpa);
 
-    if (raw_base_surf.w() != raw_run_surf.w() or raw_base_surf.h() != raw_run_surf.h()) {
+    if (base_img.w != run_img.w or base_img.h != run_img.h) {
         std.log.err(
             "Dimension mismatch: baseline is {d}x{d}, run is {d}x{d}",
-            .{ raw_base_surf.w(), raw_base_surf.h(), raw_run_surf.w(), raw_run_surf.h() },
+            .{ base_img.w, base_img.h, run_img.w, run_img.h },
         );
         return error.DimensionMismatch;
     }
 
-    const width = @as(u32, @intCast(raw_base_surf.w()));
-    const height = @as(u32, @intCast(raw_base_surf.h()));
+    const width = base_img.w;
+    const height = base_img.h;
 
-    const base_surf = raw_base_surf.convert(sdl.PixelFormat.rgba32) orelse {
-        std.log.err("Failed to convert baseline to RGBA32", .{});
-        return error.SurfaceConversionFailed;
-    };
-    defer base_surf.destroy();
+    const diff_pixels = try gpa.alloc(
+        u8,
+        @as(usize, width) * @as(usize, height) * 4,
+    );
+    defer gpa.free(diff_pixels);
 
-    const run_surf = raw_run_surf.convert(sdl.PixelFormat.rgba32) orelse {
-        std.log.err("Failed to convert run to RGBA32", .{});
-        return error.SurfaceConversionFailed;
-    };
-    defer run_surf.destroy();
+    const pixels_base = @as(
+        [*]align(1) const u32,
+        @ptrCast(base_img.pixels.ptr),
+    );
+    const pixels_run = @as([*]align(1) const u32, @ptrCast(run_img.pixels.ptr));
+    const pixels_diff = @as([*]align(1) u32, @ptrCast(diff_pixels.ptr));
 
-    const diff_surf = sdl.Surface.create(
-        @intCast(width),
-        @intCast(height),
-        sdl.PixelFormat.rgba32,
-    ) orelse {
-        std.log.err("Failed to create diff surface", .{});
-        return error.DiffSurfaceCreationFailed;
-    };
-    defer diff_surf.destroy();
-
-    const pixels_base = @as([*]align(1) const u32, @ptrCast(base_surf.pixels()));
-    const pixels_run = @as([*]align(1) const u32, @ptrCast(run_surf.pixels()));
-    const pixels_diff = @as([*]align(1) u32, @ptrCast(diff_surf.pixels()));
-
-    const pitch_words_base = @as(usize, @intCast(base_surf.pitch())) / 4;
-    const pitch_words_run = @as(usize, @intCast(run_surf.pitch())) / 4;
-    const pitch_words_diff = @as(usize, @intCast(diff_surf.pitch())) / 4;
+    const pitch_words_base: usize = width;
+    const pitch_words_run: usize = width;
+    const pitch_words_diff: usize = width;
 
     const Vec8u32 = @Vector(8, u32);
     var mismatched_pixels: u32 = 0;
@@ -129,11 +117,10 @@ fn compareScreenshots(
         const pct = (@as(f64, @floatFromInt(mismatched_pixels)) /
             @as(f64, @floatFromInt(total_pixels))) * 100.0;
 
-        if (!diff_surf.savePng(diff_path)) {
+        decode.saveRgbaPng(diff_path, width, height, diff_pixels) catch {
             std.log.err("Failed to save diff image", .{});
-        } else {
-            std.log.info("Diff image saved to: {s}", .{diff_path});
-        }
+        };
+        std.log.info("Diff image saved to: {s}", .{diff_path});
 
         if (pct > max_tolerance_pct) {
             std.log.err(
@@ -244,7 +231,7 @@ const Harness = struct {
         const path_b_z = try self.allocator.dupeSentinel(u8, path_b, 0);
         defer self.allocator.free(path_b_z);
 
-        const pct = try computeDiffPct(path_a_z, path_b_z);
+        const pct = try computeDiffPct(self.allocator, path_a_z, path_b_z);
         if (pct < min_diff_pct) {
             std.log.err(
                 "Expected '{s}' and '{s}' to differ by >= {d:.2}%, got " ++
@@ -256,50 +243,38 @@ const Harness = struct {
     }
 };
 
-fn computeDiffPct(path_a: [:0]const u8, path_b: [:0]const u8) !f64 {
-    const raw_a = sdl.Surface.loadFile(path_a) catch {
+fn computeDiffPct(
+    gpa: std.mem.Allocator,
+    path_a: [:0]const u8,
+    path_b: [:0]const u8,
+) !f64 {
+    var img_a = decode.loadRgbaFileAlloc(gpa, path_a) catch {
         std.log.err(
             "Failed to load screenshot '{s}': {s}",
-            .{ path_a, sdl.getError() },
+            .{ path_a, decode.lastError() },
         );
         return error.ScreenshotLoadFailed;
     };
-    defer raw_a.destroy();
-    const raw_b = sdl.Surface.loadFile(path_b) catch {
+    defer img_a.deinit(gpa);
+    var img_b = decode.loadRgbaFileAlloc(gpa, path_b) catch {
         std.log.err(
             "Failed to load screenshot '{s}': {s}",
-            .{ path_b, sdl.getError() },
+            .{ path_b, decode.lastError() },
         );
         return error.ScreenshotLoadFailed;
     };
-    defer raw_b.destroy();
+    defer img_b.deinit(gpa);
 
-    if (raw_a.w() != raw_b.w() or raw_a.h() != raw_b.h()) {
+    if (img_a.w != img_b.w or img_a.h != img_b.h) {
         return 100.0;
     }
-    const surf_a = raw_a.convert(sdl.PixelFormat.rgba32) orelse {
-        std.log.err(
-            "Failed to convert '{s}' to RGBA32: {s}",
-            .{ path_a, sdl.getError() },
-        );
-        return error.SurfaceConversionFailed;
-    };
-    defer surf_a.destroy();
-    const surf_b = raw_b.convert(sdl.PixelFormat.rgba32) orelse {
-        std.log.err(
-            "Failed to convert '{s}' to RGBA32: {s}",
-            .{ path_b, sdl.getError() },
-        );
-        return error.SurfaceConversionFailed;
-    };
-    defer surf_b.destroy();
 
-    const width: usize = @intCast(surf_a.w());
-    const height: usize = @intCast(surf_a.h());
-    const pa = @as([*]align(1) const u32, @ptrCast(surf_a.pixels()));
-    const pb = @as([*]align(1) const u32, @ptrCast(surf_b.pixels()));
-    const stride_a = @as(usize, @intCast(surf_a.pitch())) / 4;
-    const stride_b = @as(usize, @intCast(surf_b.pitch())) / 4;
+    const width: usize = img_a.w;
+    const height: usize = img_a.h;
+    const pa = @as([*]align(1) const u32, @ptrCast(img_a.pixels.ptr));
+    const pb = @as([*]align(1) const u32, @ptrCast(img_b.pixels.ptr));
+    const stride_a: usize = width;
+    const stride_b: usize = width;
 
     var diff_px: usize = 0;
     for (0..height) |y| {
@@ -486,7 +461,13 @@ fn captureAndVerify(
     const diff_path_z = try gpa.dupeSentinel(u8, diff_path, 0);
     defer gpa.free(diff_path_z);
 
-    const res = try compareScreenshots(base_path_z, run_path_z, diff_path_z, max_tolerance_pct);
+    const res = try compareScreenshots(
+        gpa,
+        base_path_z,
+        run_path_z,
+        diff_path_z,
+        max_tolerance_pct,
+    );
     return res.pct > max_tolerance_pct;
 }
 
@@ -952,12 +933,12 @@ fn verifyPengPreviewCli(
 
         const out_file_z = try gpa.dupeSentinel(u8, out_file, 0);
         defer gpa.free(out_file_z);
-        const surf = try sdl.Surface.loadFile(out_file_z);
+        const surf = try decode.CpuSurface.loadFile(out_file_z);
         defer surf.destroy();
-        if (surf.w() != 160 or surf.h() != 107) {
+        if (surf.width() != 160 or surf.height() != 107) {
             std.log.err(
                 "Expected peng-preview -o 160x107, got {d}x{d}",
-                .{ surf.w(), surf.h() },
+                .{ surf.width(), surf.height() },
             );
             return error.PreviewOutputDimsMismatch;
         }
@@ -1727,13 +1708,13 @@ pub fn main(init: std.process.Init) !void {
 
     std.log.info("Test runner connected to IPC socket: {s}", .{socket_path});
 
-    // Initialize SDL3 for image loading
-    if (!sdl.init(0)) {
+    // Initialize minimal SDL3 session for image loading
+    const decode_session = decode.Session.init() catch {
         std.log.err("SDL_Init failed", .{});
         return error.SDLInitFailed;
-    }
+    };
     var sdl_initialized = true;
-    defer if (sdl_initialized) sdl.quit();
+    defer if (sdl_initialized) decode_session.deinit();
 
     const base_dir = "testfiles/golden-screenshots";
     const run_dir = "testfiles/current-run";
@@ -2218,7 +2199,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Tear down SDL before spawning the POSIX PTY child for `peng-tui` so
     // `fork()` runs cleanly in a single-threaded process.
-    sdl.quit();
+    decode_session.deinit();
     sdl_initialized = false;
     try verifyPengTuiCli(gpa, init.io, init.environ_map);
 

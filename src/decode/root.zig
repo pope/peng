@@ -22,6 +22,101 @@ pub fn reclaimProcessHeap() void {
     }
 }
 
+/// Scoped minimal decode/SDL session guard for standalone tools.
+pub const Session = struct {
+    /// Initializes minimal SDL support (`flags = 0`).
+    pub fn init() !Session {
+        if (!sdl.init(0)) return error.SDLInitFailed;
+        return .{};
+    }
+
+    /// Shuts down the SDL session initialized by `init`.
+    pub fn deinit(_: Session) void {
+        sdl.quit();
+    }
+};
+
+/// Tightly packed RGBA32 image buffer owned by the caller.
+pub const RgbaImage = struct {
+    w: u32,
+    h: u32,
+    pixels: []u8,
+
+    /// Frees the pixel buffer allocated by `loadRgbaFileAlloc`.
+    pub fn deinit(self: *RgbaImage, gpa: std.mem.Allocator) void {
+        gpa.free(self.pixels);
+        self.* = undefined;
+    }
+};
+
+/// Loads an image file from disk and converts it into a tightly packed RGBA32
+/// buffer allocated with `gpa`.
+pub fn loadRgbaFileAlloc(
+    gpa: std.mem.Allocator,
+    path: [:0]const u8,
+) !RgbaImage {
+    const raw = try sdl.Surface.loadFile(path);
+    defer raw.destroy();
+
+    const conv = if (raw.format() == sdl.PixelFormat.rgba32)
+        raw
+    else
+        raw.convert(sdl.PixelFormat.rgba32) orelse
+            return error.SurfaceConversionFailed;
+    defer if (conv.id() != raw.id()) conv.destroy();
+
+    const w: u32 = @intCast(@max(0, conv.w()));
+    const h: u32 = @intCast(@max(0, conv.h()));
+    const row_bytes: usize = @as(usize, w) * 4;
+    const pixels = try gpa.alloc(u8, row_bytes * @as(usize, h));
+    errdefer gpa.free(pixels);
+
+    const src = conv.pixels();
+    const pitch: usize = @intCast(conv.pitch());
+    var y: usize = 0;
+    while (y < h) : (y += 1) {
+        const dst_off = y * row_bytes;
+        const src_off = y * pitch;
+        @memcpy(
+            pixels[dst_off .. dst_off + row_bytes],
+            src[src_off .. src_off + row_bytes],
+        );
+    }
+    return .{ .w = w, .h = h, .pixels = pixels };
+}
+
+/// Saves a tightly packed RGBA32 pixel buffer to disk as a PNG file.
+pub fn saveRgbaPng(
+    path: [:0]const u8,
+    w: u32,
+    h: u32,
+    pixels: []const u8,
+) !void {
+    const row_bytes: usize = @as(usize, w) * 4;
+    if (pixels.len < row_bytes * @as(usize, h)) {
+        return error.InvalidPixelBuffer;
+    }
+    const surf = sdl.Surface.create(
+        @intCast(w),
+        @intCast(h),
+        sdl.PixelFormat.rgba32,
+    ) orelse return error.SurfaceCreationFailed;
+    defer surf.destroy();
+
+    const dst = surf.pixels();
+    const pitch: usize = @intCast(surf.pitch());
+    var y: usize = 0;
+    while (y < h) : (y += 1) {
+        const src_off = y * row_bytes;
+        const dst_off = y * pitch;
+        @memcpy(
+            dst[dst_off .. dst_off + row_bytes],
+            pixels[src_off .. src_off + row_bytes],
+        );
+    }
+    if (!surf.savePng(path)) return error.PngSaveFailed;
+}
+
 /// Returns the last SDL/decode error string for the current thread.
 pub fn lastError() [:0]const u8 {
     return sdl.getError();
@@ -109,8 +204,8 @@ pub const CpuSurface = struct {
     }
 
     /// Loads an image file from disk into a CPU surface.
-    pub fn loadFile(path: [:0]const u8) ?CpuSurface {
-        const surf = sdl.Surface.loadFile(path) orelse return null;
+    pub fn loadFile(path: [:0]const u8) !CpuSurface {
+        const surf = try sdl.Surface.loadFile(path);
         return .{ .raw = surf };
     }
 
@@ -523,4 +618,33 @@ test "convertAndScaleSurface converts formats and caps dims at 16384px" {
     defer out_tall.destroy();
     try std.testing.expectEqual(@as(i32, 1), out_tall.width());
     try std.testing.expectEqual(@as(i32, 16384), out_tall.height());
+}
+
+test "saveRgbaPng and loadRgbaFileAlloc roundtrip pixels" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const len = try tmp.dir.realPath(io, &buf);
+    const png_path = try allocator.print(
+        "{s}/roundtrip.png",
+        .{buf[0..len]},
+    );
+    defer allocator.free(png_path);
+    const png_path_z = try allocator.dupeSentinel(u8, png_path, 0);
+    defer allocator.free(png_path_z);
+
+    const src = [_]u8{
+        255, 0, 0,   255, 0,   255, 0,   255,
+        0,   0, 255, 255, 255, 255, 255, 128,
+    };
+    try saveRgbaPng(png_path_z, 2, 2, &src);
+
+    var loaded = try loadRgbaFileAlloc(allocator, png_path_z);
+    defer loaded.deinit(allocator);
+    try std.testing.expectEqual(@as(u32, 2), loaded.w);
+    try std.testing.expectEqual(@as(u32, 2), loaded.h);
+    try std.testing.expectEqualSlices(u8, &src, loaded.pixels);
 }

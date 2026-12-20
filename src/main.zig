@@ -801,9 +801,9 @@ fn runMainLoop(ctx: *AppGraphicsAndState) !void {
                 };
             const sw_ptr: ?*window_pkg.SoftwarePresenter =
                 switch (ctx.backend) {
-                .software_boot => |*b| &b.presenter,
-                .gpu_ready => null,
-            };
+                    .software_boot => |*b| &b.presenter,
+                    .gpu_ready => null,
+                };
             try viewer.updateFrame(
                 &ctx.state,
                 ctx.window,

@@ -657,9 +657,9 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{
+                .{ .name = "decode", .module = decode_module },
                 .{ .name = "flagparse", .module = flagparse_module },
                 .{ .name = "ipc", .module = ipc_module },
-                .{ .name = "sdl", .module = sdl_module },
             },
         }),
         .use_llvm = use_llvm,
