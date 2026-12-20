@@ -16,7 +16,7 @@
 
 ## Dependencies and boundaries
 
-In `build.zig`, `tui` imports ten modules: `flagparse`, `geom`, `intents`, `palette`, `state`, `termgfx`, `thumbcache`, `triage`, `vaxis`, and `vfs`.
+In `build.zig`, `tui` imports eleven modules: `flagparse`, `geom`, `intents`, `keymap`, `palette`, `state`, `termgfx`, `thumbcache`, `triage`, `vaxis`, and `vfs`.
 
 Boundary invariants:
 

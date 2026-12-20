@@ -1,4 +1,5 @@
 const intents = @import("intents");
+const keymap = @import("keymap");
 const sdl = @import("sdl");
 const state = @import("state");
 const std = @import("std");
@@ -6,8 +7,7 @@ const std = @import("std");
 const FrameInput = state.FrameInput;
 const Key = intents.Key;
 const KeyModifiers = intents.KeyModifiers;
-
-pub const mouse_wheel_scroll_multiplier: f32 = 6.0;
+const mouse_wheel_scroll_multiplier = keymap.wheel_scroll_step;
 
 /// Translates an SDL3 keycode into the application's pure `Key` enum variant.
 pub fn mapKeyFromSdl(key: sdl.keys.Keycode) Key {

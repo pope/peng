@@ -5,6 +5,7 @@
 //! Peng's full keybinding, palette, and motion pipeline.
 
 const intents = @import("intents");
+const keymap = @import("keymap");
 const state = @import("state");
 const std = @import("std");
 const vaxis = @import("vaxis");
@@ -14,16 +15,13 @@ const FrameInput = state.FrameInput;
 const Key = intents.Key;
 const KeyModifiers = intents.KeyModifiers;
 const QuitRequest = state.QuitRequest;
+const wheel_scroll_step = keymap.wheel_scroll_step;
 
 comptime {
     std.debug.assert(
         @backingInt(Key.char_z) - @backingInt(Key.char_a) == 25,
     );
 }
-
-/// Scroll wheel step in logical units per terminal wheel tick, matching Peng's
-/// `mouse_wheel_scroll_multiplier` cadence.
-pub const wheel_scroll_step: f32 = 6.0;
 
 /// Mapped Peng key and normalized modifier state for a single `vaxis.Key`.
 pub const MappedKey = struct {

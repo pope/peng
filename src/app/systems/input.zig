@@ -3,6 +3,7 @@ const context = @import("context.zig");
 const input_pkg = @import("input");
 const intents = @import("intents");
 const intents_sys = @import("intents.zig");
+const key_mapping = @import("keymap");
 const palette_input = @import("palette_input.zig");
 const state_pkg = @import("state");
 const std = @import("std");
@@ -14,7 +15,6 @@ const FrameContext = context.FrameContext;
 const FrameInput = state_pkg.FrameInput;
 const Key = intents.Key;
 const KeyModifiers = intents.KeyModifiers;
-const key_mapping = input_pkg.key_mapping;
 
 inline fn isViewportZoomed(self: *AppState) bool {
     return if (self.getCurrentEntry() != null)

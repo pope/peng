@@ -83,10 +83,10 @@ ______________________________________________________________________
 
 ## 5. Smooth Motion Controllers (`PanController`, `ZoomController`)
 
-Ticked via `src/input/key_mapping.zig` for OS-repeat-independent motion:
+Ticked via `src/keymap/root.zig` for OS-repeat-independent motion:
 
 - **Packed Bitfields**: `DirectionFlags` (`packed struct(u4)`) indexes the
-  16-entry compile-time `direction_unit_lut` (`src/input/key_mapping.zig`) via
+  16-entry compile-time `direction_unit_lut` (`src/keymap/root.zig`) via
   `@backingInt` ($\\frac{1}{\\sqrt{2}}$ diagonals + opposite-key cancellation);
   `ZoomFlags` (`packed struct(u2)`) cancels simultaneous `in` + `out`.
 - **`PanController`**: Defaults `glide_speed = 800.0` px/s,

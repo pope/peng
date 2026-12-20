@@ -1,3 +1,8 @@
+//! Pure, Zero-SDL Key Mapping and Smooth Motion Kinematics
+//!
+//! Translates normalized keys and modifiers into `AppIntent` values and steps
+//! frame-rate-independent pan and zoom controllers without depending on SDL.
+
 const intents = @import("intents");
 const state = @import("state");
 const std = @import("std");
@@ -9,11 +14,17 @@ const KeyModifiers = intents.KeyModifiers;
 const PanController = state.PanController;
 const ZoomController = state.ZoomController;
 
+/// Shared scroll wheel step in logical units per tick across GUI and terminal
+/// input adapters.
+pub const wheel_scroll_step: f32 = 6.0;
+
+/// Viewport context controlling whether directional keys pan or navigate.
 pub const KeyContext = enum {
     viewer_normal,
     viewer_zoomed,
 };
 
+/// Per-frame smooth pan offset in physical framebuffer pixels.
 pub const PanDelta = struct {
     dx: f32,
     dy: f32,
@@ -24,17 +35,17 @@ pub const ZoomDelta = struct {
     ratio: f32,
 };
 
-pub const UnitVec2 = struct {
+const UnitVec2 = struct {
     x: f32,
     y: f32,
 };
 
-pub const DirectionMapping = struct {
+const DirectionMapping = struct {
     key: Key,
     direction: state.DirectionFlags,
 };
 
-pub const direction_key_map = [_]DirectionMapping{
+const direction_key_map = [_]DirectionMapping{
     .{ .key = .up, .direction = .{ .up = true } },
     .{ .key = .char_k, .direction = .{ .up = true } },
     .{ .key = .down, .direction = .{ .down = true } },
@@ -48,7 +59,7 @@ pub const direction_key_map = [_]DirectionMapping{
 /// 16-entry precomputed lookup table of normalized unit direction vectors.
 /// Diagonals are pre-normalized by 1 / sqrt(2) to guarantee uniform
 /// linear travel speed.
-pub const direction_unit_lut: [16]UnitVec2 = blk: {
+const direction_unit_lut: [16]UnitVec2 = blk: {
     var lut: [16]UnitVec2 = undefined;
     const inv_sqrt2: f32 = 0.70710678;
     for (0..16) |i| {
@@ -95,13 +106,14 @@ comptime {
     std.debug.assert(direction_unit_lut[down_right].y == -inv_sqrt2);
 }
 
-pub inline fn getDirectionForMappedKey(key: Key) ?state.DirectionFlags {
+inline fn getDirectionForMappedKey(key: Key) ?state.DirectionFlags {
     inline for (direction_key_map) |entry| {
         if (entry.key == key) return entry.direction;
     }
     return null;
 }
 
+/// Returns `true` if `key` is bound to continuous directional panning.
 pub inline fn isDirectionalKey(key: Key) bool {
     return getDirectionForMappedKey(key) != null;
 }
@@ -229,6 +241,7 @@ pub fn updateDirectionalPan(
     return .{ .dx = dx, .dy = dy };
 }
 
+/// Returns `true` if `key` is bound to continuous viewport zooming.
 pub inline fn isZoomKey(key: Key) bool {
     return switch (key) {
         .char_i, .char_o, .equals, .minus => true,
@@ -236,7 +249,7 @@ pub inline fn isZoomKey(key: Key) bool {
     };
 }
 
-pub inline fn getZoomDirectionForMappedKey(key: Key) ?state.ZoomDirection {
+inline fn getZoomDirectionForMappedKey(key: Key) ?state.ZoomDirection {
     return switch (key) {
         .char_i, .equals => .in,
         .char_o, .minus => .out,
@@ -396,16 +409,7 @@ pub fn mapKeyToAction(
         }
     }
 
-    // 2. Fine Zooming (Keyboard-specific step adjustments)
-    if (!mod.ctrl and !mod.shift and !mod.alt and !mod.gui) {
-        switch (key) {
-            .equals, .char_i => return .zoom_in,
-            .minus, .char_o => return .zoom_out,
-            else => {},
-        }
-    }
-
-    // 3. Command Palette Single Source of Truth Lookup (flat_shortcuts)
+    // 2. Command Palette Single Source of Truth Lookup (flat_shortcuts)
     for (flat_shortcuts) |shortcut| {
         if (key == shortcut.key and
             mod.ctrl == shortcut.mod.ctrl and

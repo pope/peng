@@ -285,6 +285,16 @@ pub fn build(b: *std.Build) void {
             .{ .name = "vfs", .module = vfs_module },
         },
     );
+    const keymap_module = createInternalModule(
+        b,
+        target,
+        optimize,
+        "src/keymap/root.zig",
+        &.{
+            .{ .name = "intents", .module = intents_module },
+            .{ .name = "state", .module = state_module },
+        },
+    );
     const input_module = createInternalModule(
         b,
         target,
@@ -292,6 +302,7 @@ pub fn build(b: *std.Build) void {
         "src/input/root.zig",
         &.{
             .{ .name = "intents", .module = intents_module },
+            .{ .name = "keymap", .module = keymap_module },
             .{ .name = "sdl", .module = sdl_module },
             .{ .name = "state", .module = state_module },
         },
@@ -373,6 +384,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "flagparse", .module = flagparse_module },
             .{ .name = "geom", .module = geom_module },
             .{ .name = "intents", .module = intents_module },
+            .{ .name = "keymap", .module = keymap_module },
             .{ .name = "palette", .module = palette_module },
             .{ .name = "state", .module = state_module },
             .{ .name = "termgfx", .module = termgfx_module },
@@ -395,6 +407,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "input", .module = input_module },
             .{ .name = "intents", .module = intents_module },
             .{ .name = "ipc", .module = ipc_module },
+            .{ .name = "keymap", .module = keymap_module },
             .{ .name = "probe", .module = probe_module },
             .{ .name = "sdl", .module = sdl_module },
             .{ .name = "state", .module = state_module },
@@ -722,6 +735,11 @@ pub fn build(b: *std.Build) void {
             .module = config_module,
             .step_name = "test-config",
             .step_desc = "Run config tests",
+        },
+        .{
+            .module = keymap_module,
+            .step_name = "test-keymap",
+            .step_desc = "Run keymap tests",
         },
         .{
             .module = input_module,

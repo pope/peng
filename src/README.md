@@ -63,23 +63,24 @@ Layer 0: Leaf primitives and private C wrappers
 | [ipc](ipc/README.md)               | `flagparse`, `geom`, `intents`, `triage`                | UNIX socket lifecycle, text command parser, JSON response codec                         | `zig build test-ipc`        |
 | [config](config/README.md)         | `flagparse`, `geom`, `intents`, `termgfx`, `thumbcache` | CLI parsers and help generators for `peng`, `peng-msg`, `peng-preview`, `peng-precache` | `zig build test-config`     |
 | [state](state/README.md)           | `geom`, `intents`, `palette`, `triage`, `vfs`           | Clock-free `ViewerState`, `UiState`, animations, viewport, metrics                      | `zig build test-state`      |
+| [keymap](keymap/README.md)         | `intents`, `state`                                      | Pure shortcut lookup, shared scroll cadence, smooth pan and zoom motion                 | `zig build test-keymap`     |
 
 ### Layer 2: Engine and hardware adapters
 
 | Module                   | Direct dependencies                                    | Role                                                                               | Test command           |
 | :----------------------- | :----------------------------------------------------- | :--------------------------------------------------------------------------------- | :--------------------- |
-| [input](input/README.md) | `intents`, `sdl`, `state`                              | SDL3 event polling, shortcut lookup, smooth pan and zoom motion                    | `zig build test-input` |
+| [input](input/README.md) | `intents`, `keymap`, `sdl`, `state`                    | SDL3 event polling, scancode sampling, and wait strategies                         | `zig build test-input` |
 | [cache](cache/README.md) | `geom`, `probe`, `sdl`, `state`, `triage`, `vfs`       | Generational SoA `ImageCache`, residency state machines, VRAM eviction             | `zig build test-cache` |
 | [core](core/README.md)   | `geom`, `probe`, `sdl`, `termgfx`, `thumbcache`, `vfs` | Shared SDL display state, MPSC queue, standalone preview and thumbnail pipelines   | `zig build test-core`  |
 | [gpu](gpu/README.md)     | `geom`, `sdl`, `state`                                 | SDL3 GPU pipelines, GLSL shaders, Dual Kawase blur, glyph atlas, uploads, readback | `zig build test-gpu`   |
 
 ### Layer 3: Presentation and orchestration
 
-| Module               | Direct dependencies                                                                                               | Role                                                                                  | Test command         |
-| :------------------- | :---------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------ | :------------------- |
-| [ui](ui/README.md)   | `cache`, `geom`, `gpu`, `intents`, `palette`, `probe`, `state`, `triage`, `vfs`                                   | Immediate-mode `RectCut` layouts, `UiViewModel`, `UiDrawList`, `RenderPacket` builder | `zig build test-ui`  |
-| [tui](tui/README.md) | `flagparse`, `geom`, `intents`, `palette`, `state`, `termgfx`, `thumbcache`, `triage`, `vaxis`, `vfs`             | `libvaxis` input adapter, cell layout, infobar, overlays, async frame encoder, CLI    | `zig build test-tui` |
-| [app](app/README.md) | `cache`, `core`, `geom`, `gpu`, `input`, `intents`, `ipc`, `probe`, `sdl`, `state`, `thumbcache`, `triage`, `vfs` | `AppState`, 3-phase frame update systems, `std.Io.Group` decode and scan workers      | `zig build test-app` |
+| Module               | Direct dependencies                                                                                                         | Role                                                                                  | Test command         |
+| :------------------- | :-------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------ | :------------------- |
+| [ui](ui/README.md)   | `cache`, `geom`, `gpu`, `intents`, `palette`, `probe`, `state`, `triage`, `vfs`                                             | Immediate-mode `RectCut` layouts, `UiViewModel`, `UiDrawList`, `RenderPacket` builder | `zig build test-ui`  |
+| [tui](tui/README.md) | `flagparse`, `geom`, `intents`, `keymap`, `palette`, `state`, `termgfx`, `thumbcache`, `triage`, `vaxis`, `vfs`             | `libvaxis` input adapter, cell layout, infobar, overlays, async frame encoder, CLI    | `zig build test-tui` |
+| [app](app/README.md) | `cache`, `core`, `geom`, `gpu`, `input`, `intents`, `ipc`, `keymap`, `probe`, `sdl`, `state`, `thumbcache`, `triage`, `vfs` | `AppState`, 3-phase frame update systems, `std.Io.Group` decode and scan workers      | `zig build test-app` |
 
 ## Composition roots
 
