@@ -305,13 +305,13 @@ pub fn main(init: std.process.Init) !void {
             );
             defer preview.deinit();
             const rgba = surfaceRgbaViewOrExit(preview, target_path);
-            if (!termgfx.writePreviewToStdout(io, .{
-                .sixel = .{
-                    .allocator = gpa,
-                    .io = io,
-                    .source = .{ .rgba = rgba },
-                },
-            }, preview_opts)) {
+            if (!termgfx.writeRgbaProtocolPreviewToStdout(
+                gpa,
+                io,
+                .sixel,
+                rgba,
+                preview_opts,
+            )) {
                 std.process.exit(1);
             }
         },
@@ -356,18 +356,13 @@ pub fn main(init: std.process.Init) !void {
             );
             defer preview.deinit();
             const rgba = surfaceRgbaViewOrExit(preview, target_path);
-
-            var hb_opts = preview_opts;
-            if (hb_opts.cell_px == null) {
-                hb_opts.cell_px = termgfx.default_cell_px;
-            }
-            if (!termgfx.writePreviewToStdout(io, .{
-                .halfblocks = .{
-                    .rgba_pixels = rgba.pixels,
-                    .pitch = rgba.pitch,
-                    .dims = preview.dims,
-                },
-            }, hb_opts)) {
+            if (!termgfx.writeRgbaProtocolPreviewToStdout(
+                gpa,
+                io,
+                .halfblocks,
+                rgba,
+                preview_opts,
+            )) {
                 std.process.exit(1);
             }
         },

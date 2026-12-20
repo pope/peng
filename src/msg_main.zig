@@ -135,129 +135,39 @@ fn preparePreviewCommandArgs(
     args: []const []const u8,
     command_ptr: *[]u8,
 ) !PreviewClientMode {
-    var clear_first = ipc.isPreviewClearVerb(cmd);
+    var parsed = ipc.preview_client.parsePreviewArgs(
+        gpa,
+        ipc.isPreviewClearVerb(cmd),
+        args,
+    ) catch |err| {
+        switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                std.log.err("Invalid preview arguments: {s}.", .{
+                    @errorName(err),
+                });
+                return error.InvalidPreviewArgs;
+            },
+        }
+    };
+    defer parsed.deinit(gpa);
+
     var size: PreviewSize = .default;
-    var saw_end_of_options = false;
-    var protocol: ProtocolMode = .auto;
-    var output_path: ?[]const u8 = null;
-
-    var positional: std.ArrayList([]const u8) = .empty;
-    defer positional.deinit(gpa);
-
-    var i: usize = 0;
-    while (i < args.len) : (i += 1) {
-        const tok = args[i];
-        if (saw_end_of_options) {
-            try positional.append(gpa, tok);
-            continue;
-        }
-        if (std.mem.eql(u8, tok, "--")) {
-            saw_end_of_options = true;
-            continue;
-        }
-        const flag = FlagToken.split(tok);
-        if (flag.is("--clear") or flag.is("-c")) {
-            flag.expectNoValue() catch {
-                std.log.err("Flag {s} does not take a value.", .{flag.name});
-                return error.InvalidPreviewArgs;
-            };
-            clear_first = true;
-            continue;
-        }
-        if (positional.items.len == 0 and
-            std.mem.eql(u8, tok, "clear") and
-            i + 1 < args.len)
-        {
-            clear_first = true;
-            continue;
-        }
-        if (flag.is("--size")) {
-            const val = flag.nextSliceValue(args, &i) orelse {
-                std.log.err("Missing value for --size.", .{});
-                return error.InvalidPreviewArgs;
-            };
-            const dims = app_config.cli.parsePreviewSize(val) orelse {
-                std.log.err("Invalid --size value: {s}. Expected WxH.", .{val});
-                return error.InvalidPreviewArgs;
-            };
-            size = size.withPixels(dims);
-            continue;
-        }
-        if (flag.is("--cells")) {
-            const val = flag.nextSliceValue(args, &i) orelse {
-                std.log.err("Missing value for --cells.", .{});
-                return error.InvalidPreviewArgs;
-            };
-            const dims = app_config.cli.parsePreviewSize(val) orelse {
-                std.log.err(
-                    "Invalid --cells value: {s}. Expected COLSxROWS.",
-                    .{val},
-                );
-                return error.InvalidPreviewArgs;
-            };
-            size = size.withCells(.{ .cols = dims.w, .rows = dims.h });
-            continue;
-        }
-        if (flag.is("--protocol")) {
-            const val = flag.nextSliceValue(args, &i) orelse {
-                std.log.err("Missing value for --protocol.", .{});
-                return error.InvalidPreviewArgs;
-            };
-            protocol = ProtocolMode.parse(val) orelse {
-                std.log.err(
-                    "Unknown protocol: {s}. Valid: {s}.",
-                    .{ val, termgfx.protocol_modes_string },
-                );
-                return error.InvalidPreviewArgs;
-            };
-            continue;
-        }
-        if (flag.is("--output") or flag.is("-o")) {
-            const val = flag.nextSliceValue(args, &i) orelse {
-                std.log.err("Missing value for --output.", .{});
-                return error.InvalidPreviewArgs;
-            };
-            if (val.len == 0 or
-                std.mem.findAny(u8, val, "\r\n\"") != null)
-            {
-                std.log.err("Invalid value for --output.", .{});
-                return error.InvalidPreviewArgs;
-            }
-            output_path = val;
-            continue;
-        }
-        if (FlagToken.isFlag(tok)) {
-            std.log.err("Unknown preview flag: {s}", .{tok});
+    if (parsed.pixels) |px| size = size.withPixels(px);
+    if (parsed.cells) |c| size = size.withCells(.{ .cols = c.w, .rows = c.h });
+    const protocol: ProtocolMode = if (parsed.protocol_raw) |raw|
+        ProtocolMode.parse(raw) orelse {
+            std.log.err(
+                "Unknown protocol: {s}. Valid: {s}.",
+                .{ raw, termgfx.protocol_modes_string },
+            );
             return error.InvalidPreviewArgs;
         }
-        try positional.append(gpa, tok);
-    }
-
-    if (positional.items.len == 0) {
-        std.log.err("Missing image path for preview command.", .{});
-        return error.InvalidPreviewArgs;
-    }
-
-    var path_start: usize = 0;
-    if (!size.hasExplicitPixels() and
-        !saw_end_of_options and
-        positional.items.len >= 3)
-    {
-        if (std.fmt.parseInt(i64, positional.items[0], 10)) |w_i| {
-            if (std.fmt.parseInt(i64, positional.items[1], 10)) |h_i| {
-                const dims = PositiveDimsU32.initClamped(
-                    w_i,
-                    h_i,
-                    4096,
-                ) orelse return error.InvalidPreviewArgs;
-                size = size.withPixels(dims);
-                path_start = 2;
-            } else |_| {}
-        } else |_| {}
-    }
+    else
+        .auto;
 
     const target = protocol.resolve(environ_map);
-    if (output_path == null) {
+    if (parsed.output_path == null) {
         if (target.unsupportedKittyReason()) |msg| {
             std.log.err("{s}", .{msg});
             return error.InvalidPreviewArgs;
@@ -282,7 +192,7 @@ fn preparePreviewCommandArgs(
             => {},
         }
     }
-    const term_target: ?termgfx.ResolvedTarget = if (output_path == null)
+    const term_target: ?termgfx.ResolvedTarget = if (parsed.output_path == null)
         target
     else
         null;
@@ -292,44 +202,31 @@ fn preparePreviewCommandArgs(
         null;
     const max_dims = size.resolveMaxPixels(cell_px);
 
-    const joined_src = try std.mem.join(
-        gpa,
-        " ",
-        positional.items[path_start..],
-    );
-    defer gpa.free(joined_src);
-    if (joined_src.len == 0) {
-        std.log.err("Missing image path for preview command.", .{});
-        return error.InvalidPreviewArgs;
-    }
-    if (std.mem.findAny(u8, joined_src, "\r\n") != null) {
-        std.log.err("Invalid newline in preview image path.", .{});
-        return error.InvalidPreviewArgs;
-    }
-
     var real_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const abs_src: []const u8 = if (std.Io.Dir.path.isAbsolute(joined_src))
-        joined_src
+    const abs_src: []const u8 = if (std.Io.Dir.path.isAbsolute(parsed.src_path))
+        parsed.src_path
     else if (std.Io.Dir.realPathFile(
         std.Io.Dir.cwd(),
         io,
-        joined_src,
+        parsed.src_path,
         &real_buf,
     )) |n|
         real_buf[0..n]
     else |_|
-        joined_src;
+        parsed.src_path;
 
-    if (output_path) |raw_out| {
+    if (parsed.output_path) |raw_out| {
         const abs_out = try resolveOutputPathAlloc(gpa, io, raw_out);
         defer gpa.free(abs_out);
         if (std.mem.findAny(u8, abs_out, "\r\n\"") != null) {
             std.log.err("Invalid character in --output path.", .{});
             return error.InvalidPreviewArgs;
         }
-        const rewritten = try gpa.print(
-            "preview --output \"{s}\" --size {d}x{d} -- {s}\n",
-            .{ abs_out, max_dims.w, max_dims.h, abs_src },
+        const rewritten = try ipc.preview_client.formatOutputCommandAlloc(
+            gpa,
+            abs_out,
+            max_dims,
+            abs_src,
         );
         gpa.free(command_ptr.*);
         command_ptr.* = rewritten;
@@ -340,9 +237,11 @@ fn preparePreviewCommandArgs(
         .kitty, .sixel, .halfblocks => "rgba",
         .iterm2 => "encoded",
     };
-    const rewritten = try gpa.print(
-        "preview --format {s} --size {d}x{d} -- {s}\n",
-        .{ fmt_str, max_dims.w, max_dims.h, abs_src },
+    const rewritten = try ipc.preview_client.formatTerminalCommandAlloc(
+        gpa,
+        fmt_str,
+        max_dims,
+        abs_src,
     );
     gpa.free(command_ptr.*);
     command_ptr.* = rewritten;
@@ -351,7 +250,7 @@ fn preparePreviewCommandArgs(
             .protocol = protocol,
             .cell_dims = size.cellDims(),
             .cell_px = cell_px,
-            .clear_first = clear_first,
+            .clear_first = parsed.clear_first,
         },
     };
 }
@@ -389,35 +288,13 @@ fn prepareCommand(
                 }
                 var split_args: std.ArrayList([]const u8) = .empty;
                 defer split_args.deinit(gpa);
-                var expect_value = false;
-                var cursor = std.mem.trim(u8, single_rest, " \t");
-                while (cursor.len > 0) {
-                    var probe = cursor;
-                    const tok = ipc.nextPreviewToken(&probe) orelse break;
-                    try split_args.append(gpa, tok);
-                    cursor = std.mem.trim(u8, probe, " \t");
-                    if (expect_value) {
-                        expect_value = false;
-                        continue;
-                    }
-                    if (std.mem.eql(u8, tok, "--")) {
-                        if (cursor.len > 0) {
-                            try split_args.append(gpa, cursor);
-                        }
-                        break;
-                    }
-                    const flag = FlagToken.split(tok);
-                    if (flag.inline_value == null and
-                        (flag.is("--size") or
-                            flag.is("--cells") or
-                            flag.is("--protocol") or
-                            flag.is("--output") or
-                            flag.is("-o")))
-                    {
-                        expect_value = true;
-                    }
-                }
-                try split_args.appendSlice(gpa, raw_args[1..]);
+                try ipc.preview_client.splitCompositeArgs(
+                    gpa,
+                    single_rest,
+                    raw_args[1..],
+                    ipc.nextPreviewToken,
+                    &split_args,
+                );
                 return preparePreviewCommandArgs(
                     gpa,
                     io,
@@ -591,19 +468,17 @@ fn writeTerminalPreview(
                 prev.dims,
             ) orelse return false;
             defer rgba.deinit(gpa);
-            return termgfx.writePreviewToStdout(io, .{
-                .sixel = .{
-                    .allocator = gpa,
-                    .io = io,
-                    .source = .{
-                        .rgba = .{
-                            .pixels = rgba.pixels,
-                            .pitch = rgba.pitch,
-                            .dims = prev.dims,
-                        },
-                    },
+            return termgfx.writeRgbaProtocolPreviewToStdout(
+                gpa,
+                io,
+                .sixel,
+                .{
+                    .pixels = rgba.pixels,
+                    .pitch = rgba.pitch,
+                    .dims = prev.dims,
                 },
-            }, preview_opts);
+                preview_opts,
+            );
         },
         .iterm2 => {
             defer deleteTempFileQuiet(io, prev.path);
@@ -631,17 +506,17 @@ fn writeTerminalPreview(
                 prev.dims,
             ) orelse return false;
             defer rgba.deinit(gpa);
-            var hb_opts = preview_opts;
-            if (hb_opts.cell_px == null) {
-                hb_opts.cell_px = termgfx.default_cell_px;
-            }
-            return termgfx.writePreviewToStdout(io, .{
-                .halfblocks = .{
-                    .rgba_pixels = rgba.pixels,
+            return termgfx.writeRgbaProtocolPreviewToStdout(
+                gpa,
+                io,
+                .halfblocks,
+                .{
+                    .pixels = rgba.pixels,
                     .pitch = rgba.pitch,
                     .dims = prev.dims,
                 },
-            }, hb_opts);
+                preview_opts,
+            );
         },
     }
 }

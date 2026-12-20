@@ -5,6 +5,9 @@ const intents = @import("intents");
 const std = @import("std");
 const triage = @import("triage");
 
+/// Pure preview subcommand flag parsing and canonical command rewriting.
+pub const preview_client = @import("preview_client.zig");
+
 const FlagToken = flagparse.FlagToken;
 const PhysicalPoint = geom.PhysicalPoint;
 const PositiveDimsU32 = geom.PositiveDimsU32;
@@ -2312,4 +2315,8 @@ test "property ipc JSON response round-trip" {
         try std.testing.expect(!err_parsed.value.ok);
         try std.testing.expectEqualStrings(path, err_parsed.value.@"error".?);
     }
+}
+
+test {
+    _ = preview_client;
 }

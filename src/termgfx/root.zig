@@ -141,6 +141,39 @@ pub const PreviewPayload = union(Protocol) {
     halfblocks: HalfblocksPixelsPayload,
 };
 
+/// Writes an in-memory RGBA32 preview to stdout using either Sixel or ANSI
+/// half-blocks, supplying `default_cell_px` when `opts.cell_px` is unset.
+pub fn writeRgbaProtocolPreviewToStdout(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    protocol: enum { sixel, halfblocks },
+    rgba: RgbaView,
+    opts: PreviewOptions,
+) bool {
+    return switch (protocol) {
+        .sixel => writePreviewToStdout(io, .{
+            .sixel = .{
+                .allocator = gpa,
+                .io = io,
+                .source = .{ .rgba = rgba },
+            },
+        }, opts),
+        .halfblocks => blk: {
+            var hb_opts = opts;
+            if (hb_opts.cell_px == null) {
+                hb_opts.cell_px = default_cell_px;
+            }
+            break :blk writePreviewToStdout(io, .{
+                .halfblocks = .{
+                    .rgba_pixels = rgba.pixels,
+                    .pitch = rgba.pitch,
+                    .dims = rgba.dims,
+                },
+            }, hb_opts);
+        },
+    };
+}
+
 /// Zero-allocation `std.Io.Writer` wrapper that escapes `\x1b` as `\x1b\x1b`
 /// for `tmux` DCS passthrough (`\x1bPtmux;...\x1b\\`).
 const TmuxPassthroughWriter = struct {
