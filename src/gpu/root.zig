@@ -26,6 +26,9 @@ pub const render_image = @import("render_image.zig");
 /// Hash-based glyph and text texture caching with LRU eviction.
 pub const text_cache = @import("text_cache.zig");
 
+/// Headless GPU test fixture (gated by `builtin.is_test`).
+pub const testing = @import("test_gpu.zig");
+
 /// Pass 1 translator from pure-Zig `state.draw_list` commands to
 /// `RenderPacket` batches and vertices.
 pub const ui_packet = @import("ui_packet.zig");

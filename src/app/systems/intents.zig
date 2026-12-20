@@ -2,13 +2,13 @@ const animation = @import("animation.zig");
 const app_state = @import("../state.zig");
 const cache = @import("cache");
 const decode = @import("decode");
+const gpu = @import("gpu");
 const context = @import("context.zig");
 const events = @import("../events.zig");
 const intents = @import("intents");
 const probe = @import("probe");
 const state = @import("state");
 const std = @import("std");
-const test_gpu_mod = @import("../test_gpu.zig");
 const thumbcache = @import("thumbcache");
 const triage = @import("triage");
 const vfs = @import("vfs");
@@ -21,7 +21,7 @@ const MediaEntry = vfs.MediaEntry;
 const PairStreamTarget = vfs.PairStreamTarget;
 const RawMetadata = probe.RawMetadata;
 const sysUpdateAnimations = animation.sysUpdateAnimations;
-const TestGpu = test_gpu_mod.TestGpu;
+const TestGpu = gpu.testing.TestGpu;
 const ZoomPreset = intents.ZoomPreset;
 
 fn showCustomSnackbar(self: *AppState, msg: []const u8, now_ms: u64) void {
@@ -2423,7 +2423,8 @@ test "togglePairStream - clears staged promoting_gpu without blanking" {
     const key = blk: {
         const pending_surf = try decode.CpuSurface.createRgbaForTest(32, 32);
         errdefer pending_surf.destroy();
-        const active_gpu = try test_gpu.createGpuComponent(
+        const active_gpu = try cache.testing.createGpuComponent(
+            test_gpu,
             .{ .w = 16.0, .h = 16.0 },
             16 * 16 * 4,
         );

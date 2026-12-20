@@ -1,8 +1,8 @@
 const builtin = @import("builtin");
 const decode = @import("decode");
 const geom = @import("geom");
+const gpu = @import("gpu");
 const probe = @import("probe");
-const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
 const triage = @import("triage");
@@ -77,7 +77,7 @@ pub const PendingThumbSurface = struct {
 
 /// Resident GPU texture allocation and VRAM memory footprint metadata.
 pub const GpuTextureComponent = struct {
-    gpu_texture: sdl.gpu.Texture,
+    gpu_texture: gpu.Texture,
     upload_id: TextureUploadId,
     w: f32,
     h: f32,
@@ -160,7 +160,7 @@ pub const ResidentAsset = union(enum) {
         return switch (self) {
             .none => .none,
             .loaded_cpu => |asset| .{ .cpu = asset },
-            .loaded_gpu => |gpu| .{ .gpu = gpu },
+            .loaded_gpu => |gpu_comp| .{ .gpu = gpu_comp },
             .promoting_gpu => |promo| .{ .gpu = promo.active },
             .failed => .failed,
         };
@@ -170,7 +170,7 @@ pub const ResidentAsset = union(enum) {
     /// `.promoting_gpu`, or `null` otherwise.
     pub inline fn activeGpu(self: ResidentAsset) ?GpuTextureComponent {
         return switch (self) {
-            .loaded_gpu => |gpu| gpu,
+            .loaded_gpu => |gpu_comp| gpu_comp,
             .promoting_gpu => |promo| promo.active,
             .none, .loaded_cpu, .failed => null,
         };
@@ -181,7 +181,7 @@ pub const ResidentAsset = union(enum) {
     /// unloaded or failed.
     pub inline fn diskSizeBytes(self: ResidentAsset) ?u64 {
         return switch (self) {
-            .loaded_gpu => |gpu| gpu.size_bytes,
+            .loaded_gpu => |gpu_comp| gpu_comp.size_bytes,
             .promoting_gpu => |promo| promo.active.size_bytes,
             .loaded_cpu => |asset| asset.cpu.size_bytes,
             .none, .failed => null,
@@ -193,7 +193,7 @@ pub const ResidentAsset = union(enum) {
     /// unloaded or failed.
     pub inline fn decodeTelemetry(self: ResidentAsset) ?DecodeTelemetry {
         return switch (self) {
-            .loaded_gpu => |gpu| gpu.decode,
+            .loaded_gpu => |gpu_comp| gpu_comp.decode,
             .promoting_gpu => |promo| promo.active.decode,
             .loaded_cpu => |asset| asset.cpu.decode,
             .none, .failed => null,
@@ -203,13 +203,13 @@ pub const ResidentAsset = union(enum) {
     /// Releases resident CPU surface or GPU texture resources.
     pub fn deinit(
         self: *ResidentAsset,
-        gpu_device: ?sdl.gpu.Device,
+        gpu_device: ?gpu.Device,
     ) void {
         switch (self.*) {
             .loaded_cpu => |*asset| asset.deinit(),
-            .loaded_gpu => |gpu| {
+            .loaded_gpu => |gpu_comp| {
                 if (gpu_device) |dev| {
-                    dev.releaseTexture(gpu.gpu_texture);
+                    dev.releaseTexture(gpu_comp.gpu_texture);
                 }
             },
             .promoting_gpu => |*promo| {
@@ -228,7 +228,7 @@ pub const ResidentAsset = union(enum) {
     pub fn replaceGpuTexture(
         self: *ResidentAsset,
         new_gpu: GpuTextureComponent,
-        gpu_device: ?sdl.gpu.Device,
+        gpu_device: ?gpu.Device,
     ) void {
         self.deinit(gpu_device);
         self.* = .{ .loaded_gpu = new_gpu };
@@ -243,7 +243,7 @@ pub const CacheResident = struct {
     /// Releases both thumbnail and resident primary asset resources.
     pub fn deinit(
         self: *CacheResident,
-        gpu_device: ?sdl.gpu.Device,
+        gpu_device: ?gpu.Device,
     ) void {
         self.thumbnail.deinit(gpu_device);
         self.asset.deinit(gpu_device);
@@ -305,7 +305,7 @@ pub const ThumbnailState = union(enum) {
     not_available,
     unloaded: ThumbnailInfo,
     loaded: struct {
-        texture: sdl.gpu.Texture,
+        texture: gpu.Texture,
         upload_id: TextureUploadId,
         info: ThumbnailInfo,
     },
@@ -313,7 +313,7 @@ pub const ThumbnailState = union(enum) {
     /// Releases any staged CPU surface or uploaded GPU thumbnail texture.
     pub fn deinit(
         self: *ThumbnailState,
-        gpu_device: ?sdl.gpu.Device,
+        gpu_device: ?gpu.Device,
     ) void {
         switch (self.*) {
             .staged_cpu => |*st| st.deinit(),
@@ -429,7 +429,7 @@ pub const CacheEntry = struct {
     /// or null if not loaded.
     pub fn getLoadedWidth(self: CacheEntry) ?f32 {
         return switch (self.resident.asset) {
-            .loaded_gpu => |gpu| gpu.w,
+            .loaded_gpu => |gpu_comp| gpu_comp.w,
             .promoting_gpu => |promo| promo.active.w,
             .loaded_cpu => |asset| @floatFromInt(asset.cpu.surface.width()),
             .none, .failed => null,
@@ -440,7 +440,7 @@ pub const CacheEntry = struct {
     /// or null if not loaded.
     pub fn getLoadedHeight(self: CacheEntry) ?f32 {
         return switch (self.resident.asset) {
-            .loaded_gpu => |gpu| gpu.h,
+            .loaded_gpu => |gpu_comp| gpu_comp.h,
             .promoting_gpu => |promo| promo.active.h,
             .loaded_cpu => |asset| @floatFromInt(asset.cpu.surface.height()),
             .none, .failed => null,
@@ -508,8 +508,9 @@ pub const CacheEntry = struct {
         if (best) |b| return b;
 
         switch (self.resident.asset) {
-            .loaded_gpu => |gpu| {
-                if (PhysicalDims.initPositive(gpu.w, gpu.h)) |d| return d;
+            .loaded_gpu => |gpu_comp| {
+                if (PhysicalDims.initPositive(gpu_comp.w, gpu_comp.h)) |d|
+                    return d;
             },
             .promoting_gpu => |promo| {
                 const pw = promo.active.w;
@@ -598,7 +599,7 @@ pub const CacheEntry = struct {
     }
 
     /// Releases resident thumbnail and primary assets.
-    pub fn deinit(self: *CacheEntry, gpu_device: ?sdl.gpu.Device) void {
+    pub fn deinit(self: *CacheEntry, gpu_device: ?gpu.Device) void {
         self.resident.deinit(gpu_device);
         self.* = undefined;
     }
@@ -755,7 +756,7 @@ pub const ImageCache = struct {
     pub fn deinit(
         self: *ImageCache,
         allocator: std.mem.Allocator,
-        gpu_device: ?sdl.gpu.Device,
+        gpu_device: ?gpu.Device,
     ) void {
         self.cancelAllJobs();
         const entries = self.slots.items(.entry);
@@ -768,7 +769,7 @@ pub const ImageCache = struct {
 
     /// Deinitializes all slot resources and clears the cache while retaining
     /// capacity.
-    pub fn clear(self: *ImageCache, gpu_device: ?sdl.gpu.Device) void {
+    pub fn clear(self: *ImageCache, gpu_device: ?gpu.Device) void {
         self.cancelAllJobs();
         const entries = self.slots.items(.entry);
         for (entries) |*entry| {
@@ -808,7 +809,7 @@ pub const ImageCache = struct {
         self: *ImageCache,
         key: ImageCacheKey,
         asset: ResidentAsset,
-        gpu_device: ?sdl.gpu.Device,
+        gpu_device: ?gpu.Device,
     ) void {
         const idx = self.getIndex(key) orelse return;
         const entry = &self.slots.items(.entry)[idx];
@@ -862,7 +863,7 @@ pub const ImageCache = struct {
     pub fn removeAndDeinit(
         self: *ImageCache,
         index_in_list: usize,
-        gpu_device: ?sdl.gpu.Device,
+        gpu_device: ?gpu.Device,
     ) void {
         var entry = self.slots.items(.entry)[index_in_list];
         switch (entry.inflight) {
@@ -877,7 +878,7 @@ pub const ImageCache = struct {
 
     fn entryVramBytes(entry: CacheEntry) usize {
         return switch (entry.resident.asset) {
-            .loaded_gpu => |gpu| gpu.ingest.memory_size_bytes,
+            .loaded_gpu => |gpu_comp| gpu_comp.ingest.memory_size_bytes,
             .promoting_gpu => |promo| promo.active.ingest.memory_size_bytes,
             .none, .failed, .loaded_cpu => 0,
         };
@@ -920,7 +921,7 @@ pub const ImageCache = struct {
     /// image (`protected_prev_index`) are strictly protected.
     pub fn enforceVramBudget(
         self: *ImageCache,
-        gpu_device: ?sdl.gpu.Device,
+        gpu_device: ?gpu.Device,
         nav: anytype,
         neighbors_opt: ?VisibleNeighbors,
         protected_prev_index: ?usize,
@@ -1077,61 +1078,145 @@ pub const ImageCache = struct {
     }
 };
 
-const TestGpu = struct {
-    dev: sdl.gpu.Device,
-
-    fn isHeadlessDriverSpec(driver_list: []const u8) bool {
-        if (driver_list.len == 0) return false;
-        var it = std.mem.splitScalar(u8, driver_list, ',');
-        while (it.next()) |driver| {
-            if (!std.mem.eql(u8, driver, "offscreen") and
-                !std.mem.eql(u8, driver, "dummy"))
-            {
-                return false;
-            }
+/// Test-only cache helpers backed by `gpu.testing.TestGpu`.
+pub const testing = struct {
+    /// Creates a real GPU-resident `GpuTextureComponent` with a freshly
+    /// allocated 1x1 GPU texture and the specified logical metadata dimensions.
+    pub fn createGpuComponent(
+        tg: gpu.testing.TestGpu,
+        dims: PhysicalDims,
+        memory_size_bytes: usize,
+    ) !GpuTextureComponent {
+        if (!builtin.is_test) {
+            @compileError("cache.testing is only available in unit tests");
         }
-        return true;
+        const tex = try tg.createTexture();
+        return .{
+            .gpu_texture = tex,
+            .upload_id = .none,
+            .w = dims.w,
+            .h = dims.h,
+            .size_bytes = 1000,
+            .ingest = .{ .memory_size_bytes = memory_size_bytes },
+        };
     }
 
-    fn init() !TestGpu {
-        const overrode_driver = if (builtin.os.tag != .macos and
-            builtin.os.tag != .windows)
-        blk: {
-            if (sdl.hint.get("SDL_VIDEO_DRIVER")) |cur| {
-                if (isHeadlessDriverSpec(cur)) break :blk false;
-            }
-            break :blk sdl.hint.setWithPriority(
-                "SDL_VIDEO_DRIVER",
-                "offscreen",
-                .override,
-            );
-        } else false;
-        errdefer if (overrode_driver) {
-            _ = sdl.hint.reset("SDL_VIDEO_DRIVER");
-        };
-
-        if (!sdl.init(sdl.init_flags.video | sdl.init_flags.events)) {
-            return error.SkipZigTest;
+    /// Appends a freshly allocated GPU-resident slot to `cache_inst`, releasing
+    /// the textures on allocation failure.
+    pub fn appendLoadedSlot(
+        tg: gpu.testing.TestGpu,
+        cache_inst: *ImageCache,
+        allocator: std.mem.Allocator,
+        id: MediaId,
+        full_dims: PhysicalDims,
+        thumb_dims: PhysicalDims,
+    ) !ImageCacheKey {
+        if (!builtin.is_test) {
+            @compileError("cache.testing is only available in unit tests");
         }
-        errdefer sdl.quit();
+        const pos = full_dims.toPositiveU32() orelse
+            geom.PositiveDimsU32{ .w = 1, .h = 1 };
+        return appendLoadedSlotImpl(
+            tg,
+            cache_inst,
+            allocator,
+            id,
+            full_dims,
+            thumb_dims,
+            @as(usize, pos.w) * @as(usize, pos.h) * 4,
+        );
+    }
 
-        const dev = sdl.gpu.Device.create(
-            sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
-            false,
-        ) orelse return error.SkipZigTest;
-        return .{ .dev = dev };
+    /// Appends a freshly allocated GPU-resident slot with an explicit reported
+    /// VRAM byte size to `cache_inst`, releasing textures on failure.
+    pub fn appendLoadedSlotWithVram(
+        tg: gpu.testing.TestGpu,
+        cache_inst: *ImageCache,
+        allocator: std.mem.Allocator,
+        id: MediaId,
+        full_dims: PhysicalDims,
+        memory_size_bytes: usize,
+    ) !ImageCacheKey {
+        if (!builtin.is_test) {
+            @compileError("cache.testing is only available in unit tests");
+        }
+        return appendLoadedSlotImpl(
+            tg,
+            cache_inst,
+            allocator,
+            id,
+            full_dims,
+            .{ .w = 0.0, .h = 0.0 },
+            memory_size_bytes,
+        );
+    }
+
+    fn appendLoadedSlotImpl(
+        tg: gpu.testing.TestGpu,
+        cache_inst: *ImageCache,
+        allocator: std.mem.Allocator,
+        id: MediaId,
+        full_dims: PhysicalDims,
+        thumb_dims: PhysicalDims,
+        memory_size_bytes: usize,
+    ) !ImageCacheKey {
+        const primary_tex = try tg.createTexture();
+        errdefer tg.dev.releaseTexture(primary_tex);
+
+        const thumb: ThumbnailState = if (thumb_dims.w > 0.0 and
+            thumb_dims.h > 0.0)
+            .{
+                .loaded = .{
+                    .texture = try tg.createTexture(),
+                    .upload_id = .none,
+                    .info = .{
+                        .w = thumb_dims.w,
+                        .h = thumb_dims.h,
+                        .dct_snapped = false,
+                    },
+                },
+            }
+        else
+            .none;
+
+        var entry: CacheEntry = .{
+            .resident = .{
+                .asset = .{
+                    .loaded_gpu = .{
+                        .gpu_texture = primary_tex,
+                        .upload_id = .none,
+                        .w = full_dims.w,
+                        .h = full_dims.h,
+                        .size_bytes = 1000,
+                        .ingest = .{ .memory_size_bytes = memory_size_bytes },
+                    },
+                },
+                .thumbnail = thumb,
+            },
+            .metadata = .{
+                .full_dims = full_dims,
+            },
+        };
+        errdefer entry.deinit(tg.dev);
+        return cache_inst.appendSlot(allocator, id, entry);
+    }
+};
+
+const TestGpu = struct {
+    dev: gpu.Device,
+    inner: gpu.testing.TestGpu,
+
+    fn init() !TestGpu {
+        const inner = try gpu.testing.TestGpu.init();
+        return .{ .dev = inner.dev, .inner = inner };
     }
 
     fn deinit(self: TestGpu) void {
-        self.dev.destroy();
-        sdl.quit();
+        self.inner.deinit();
     }
 
-    fn createTexture(self: TestGpu) !sdl.gpu.Texture {
-        return self.dev.createTexture(&.{
-            .width = 1,
-            .height = 1,
-        }) orelse error.TextureCreationFailed;
+    fn createTexture(self: TestGpu) !gpu.Texture {
+        return self.inner.createTexture();
     }
 
     fn createLoadedEntry(

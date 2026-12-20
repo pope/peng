@@ -520,7 +520,10 @@ fn buildGeometryFromCommands(
                     addBatch,
                     build_ctx.frame_allocator,
                     rect,
-                    TextureRef.uploaded(tex, config.texture.upload_id),
+                    TextureRef.uploaded(
+                        .fromSdl(tex),
+                        config.texture.upload_id,
+                    ),
                     view_params,
                     win_dims,
                     current_scissor,

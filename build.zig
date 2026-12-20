@@ -328,6 +328,18 @@ pub fn build(b: *std.Build) void {
             .{ .name = "sdl", .module = sdl_module },
         },
     );
+    const gpu_module = createInternalModule(
+        b,
+        target,
+        optimize,
+        "src/gpu/root.zig",
+        &.{
+            .{ .name = "decode", .module = decode_module },
+            .{ .name = "geom", .module = geom_module },
+            .{ .name = "sdl", .module = sdl_module },
+            .{ .name = "state", .module = state_module },
+        },
+    );
     const cache_module = createInternalModule(
         b,
         target,
@@ -336,8 +348,8 @@ pub fn build(b: *std.Build) void {
         &.{
             .{ .name = "decode", .module = decode_module },
             .{ .name = "geom", .module = geom_module },
+            .{ .name = "gpu", .module = gpu_module },
             .{ .name = "probe", .module = probe_module },
-            .{ .name = "sdl", .module = sdl_module },
             .{ .name = "state", .module = state_module },
             .{ .name = "triage", .module = triage_module },
             .{ .name = "vfs", .module = vfs_module },
@@ -380,18 +392,6 @@ pub fn build(b: *std.Build) void {
             .{ .name = "deflate", .module = deflate_module },
             .{ .name = "sdl", .module = sdl_module },
             .{ .name = "termgfx", .module = termgfx_module },
-        },
-    );
-    const gpu_module = createInternalModule(
-        b,
-        target,
-        optimize,
-        "src/gpu/root.zig",
-        &.{
-            .{ .name = "decode", .module = decode_module },
-            .{ .name = "geom", .module = geom_module },
-            .{ .name = "sdl", .module = sdl_module },
-            .{ .name = "state", .module = state_module },
         },
     );
     const ui_module = createInternalModule(

@@ -40,6 +40,11 @@ pub const Device = struct {
     pub inline fn waitForIdle(self: Device) bool {
         return self.raw.waitForIdle();
     }
+
+    /// Hints the GPU driver to reclaim unused memory allocations.
+    pub inline fn reclaimMemory(self: Device) void {
+        self.raw.reclaimMemory();
+    }
 };
 
 /// Opaque GPU texture handle insulating callers from `sdl.gpu.Texture`.

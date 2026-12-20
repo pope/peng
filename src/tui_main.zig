@@ -1120,7 +1120,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs.Run) !SessionExit {
             .stack_raw_jpeg = cli.stack_raw_jpeg,
         },
         .visibility = .visible,
-        .gpu = .{ .ready = renderer.device.toSdl() },
+        .gpu = .{ .ready = renderer.device },
         .waker = .{
             .callback = .{
                 .ctx = &loop,
@@ -2620,7 +2620,10 @@ const TuiSession = struct {
         {
             self.unpack_warmed = true;
             self.app_state.gpu_state.setUnpackPipeline(
-                self.renderer.resources.ensureUnpackComputePipeline(),
+                if (self.renderer.resources.ensureUnpackComputePipeline()) |p|
+                    .fromSdl(p)
+                else
+                    null,
             );
         }
     }

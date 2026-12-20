@@ -2,11 +2,11 @@ const app_state = @import("state.zig");
 const cache = @import("cache");
 const decode = @import("decode");
 const geom = @import("geom");
+const gpu = @import("gpu");
 const ipc = @import("ipc");
 const probe = @import("probe");
 const state_pkg = @import("state");
 const std = @import("std");
-const test_gpu_mod = @import("test_gpu.zig");
 const vfs = @import("vfs");
 const workers = @import("workers/root.zig");
 
@@ -19,7 +19,7 @@ const Orientation = probe.Orientation;
 const PhysicalDims = geom.PhysicalDims;
 const RawMetadata = probe.RawMetadata;
 const ScrollCadence = state_pkg.ScrollCadence;
-const TestGpu = test_gpu_mod.TestGpu;
+const TestGpu = gpu.testing.TestGpu;
 
 /// Drains all background thread events (e.g. image decodes, thumbnail
 /// extractions, directory scans, folder count updates, and IPC commands) from
@@ -424,10 +424,10 @@ fn handleImageDecodedEvent(
             old_cpu.deinit();
             entry.resident.asset = .{ .loaded_cpu = cpu_asset };
         },
-        .loaded_gpu => |gpu| {
+        .loaded_gpu => |gpu_comp| {
             entry.resident.asset = .{
                 .promoting_gpu = .{
-                    .active = gpu,
+                    .active = gpu_comp,
                     .staged = cpu_asset,
                 },
             };
@@ -1114,7 +1114,8 @@ test "drainWorkerEvents - pair promotion preserves VRAM and loaded status" {
             .decoding = .{ .ticket = ticket0 },
         },
     });
-    const key1 = try test_gpu.appendLoadedSlot(
+    const key1 = try cache.testing.appendLoadedSlot(
+        test_gpu,
         &state.cache,
         allocator,
         id1,
@@ -1826,7 +1827,8 @@ test "handleImageDecodedEvent - keeps loaded_gpu and stages promoting_gpu" {
     });
 
     // Slide 1 (non-current) already has a loaded GPU texture
-    const key1 = try test_gpu.appendLoadedSlot(
+    const key1 = try cache.testing.appendLoadedSlot(
+        test_gpu,
         &state.cache,
         allocator,
         id1,
@@ -1967,7 +1969,8 @@ test "drainWorkerEvents - neighbor thumb_decoded then decode_failed" {
 
     const id0 = state.viewer.navigation.getIdAt(0).?;
     const id1 = state.viewer.navigation.getIdAt(1).?;
-    _ = try test_gpu.appendLoadedSlot(
+    _ = try cache.testing.appendLoadedSlot(
+        test_gpu,
         &state.cache,
         allocator,
         id0,

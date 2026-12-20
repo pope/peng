@@ -97,10 +97,10 @@ pub const TextureRef = struct {
 
     /// Wraps an uploaded cache GPU texture with its monotonic `upload_id`.
     pub inline fn uploaded(
-        tex: sdl.gpu.Texture,
+        tex: graphics.Texture,
         upload_id: TextureUploadId,
     ) TextureRef {
-        return .{ .tex = tex, .upload_id = upload_id };
+        return .{ .tex = tex.raw, .upload_id = upload_id };
     }
 
     /// Returns the opaque numeric handle address of the underlying GPU texture
@@ -311,7 +311,7 @@ test "appendImageCommand emits rotated batches and preserves TextureRef" {
         BatchRecorder.add,
         alloc,
         .{ .x = 0.0, .y = 0.0, .w = 200.0, .h = 100.0 },
-        TextureRef.uploaded(tex_a, @fromBackingInt(11)),
+        TextureRef.uploaded(.fromSdl(tex_a), @fromBackingInt(11)),
         view_params,
         win_dims,
         scissor,
@@ -343,7 +343,7 @@ test "appendImageCommand emits rotated batches and preserves TextureRef" {
         BatchRecorder.add,
         alloc,
         .{ .x = 10.0, .y = 10.0, .w = 100.0, .h = 100.0 },
-        TextureRef.uploaded(tex_b, @fromBackingInt(12)),
+        TextureRef.uploaded(.fromSdl(tex_b), @fromBackingInt(12)),
         view_params,
         win_dims,
         null,

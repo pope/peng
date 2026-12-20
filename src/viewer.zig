@@ -303,7 +303,10 @@ pub fn updateFrame(
         resources.unpack_compute_pipeline == .uninitialized)
     {
         app_state.gpu_state.setUnpackPipeline(
-            resources.ensureUnpackComputePipeline(),
+            if (resources.ensureUnpackComputePipeline()) |p|
+                .fromSdl(p)
+            else
+                null,
         );
     }
 }

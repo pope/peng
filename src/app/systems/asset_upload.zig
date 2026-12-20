@@ -8,10 +8,8 @@ const geom = @import("geom");
 const gpu = @import("gpu");
 const intents_sys = @import("intents.zig");
 const probe_pkg = @import("probe");
-const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
-const test_gpu_mod = @import("../test_gpu.zig");
 const vfs_pkg = @import("vfs");
 const workers_mod = @import("../workers/root.zig");
 
@@ -29,7 +27,7 @@ const PendingUploadMetadata = app_state.PendingUploadMetadata;
 const PhysicalDims = geom.PhysicalDims;
 const StagedTransferJob = gpu.StagedTransferJob;
 const SurfaceOwnership = gpu.SurfaceOwnership;
-const TestGpu = test_gpu_mod.TestGpu;
+const TestGpu = gpu.testing.TestGpu;
 const ThumbnailState = cache_pkg.ThumbnailState;
 const uploadSurfaceToGpu = gpu.uploadSurfaceToGpu;
 
@@ -69,8 +67,8 @@ fn uploadActivePendingThumb(
     io: std.Io,
     cache: *ImageCache,
     staging: *gpu.UploadStagingBuffer,
-    gpu_dev: sdl.gpu.Device,
-    unpack_pipeline: ?sdl.gpu.ComputePipeline,
+    gpu_dev: gpu.Device,
+    unpack_pipeline: ?gpu.ComputePipeline,
     debug_show_thumb: bool,
     cur_key: ImageCacheKey,
 ) bool {
@@ -420,7 +418,7 @@ fn prepareCacheTextures(state: *AppState, now_ms: u64) bool {
 
 fn finalizeStagedGpuUpload(
     state: *AppState,
-    gpu_dev: sdl.gpu.Device,
+    gpu_dev: gpu.Device,
     key: ImageCacheKey,
     meta: PendingUploadMetadata,
     thumb_write: ?PendingThumbWrite,
@@ -462,7 +460,7 @@ fn finalizeStagedGpuUpload(
 
 fn finishSyncStagedUpload(
     state: *AppState,
-    gpu_dev: sdl.gpu.Device,
+    gpu_dev: gpu.Device,
     key: ImageCacheKey,
     meta: PendingUploadMetadata,
     thumb_write: ?PendingThumbWrite,
@@ -524,7 +522,7 @@ fn completeGpuUpload(
     meta: PendingUploadMetadata,
     thumb_write: ?PendingThumbWrite,
     res: gpu.GpuUploadResult,
-    gpu_dev: ?sdl.gpu.Device,
+    gpu_dev: ?gpu.Device,
     max_vram_bytes: usize,
     surface_transferred: *bool,
 ) void {
@@ -655,7 +653,8 @@ test "prepareCacheTextures guards thumbnail eviction during active thumb_crossfa
     const id0 = state.viewer.navigation.getIdAt(0).?;
 
     // Simulate entry with loaded thumbnail and loaded GPU texture
-    _ = try test_gpu.appendLoadedSlot(
+    _ = try cache_pkg.testing.appendLoadedSlot(
+        test_gpu,
         &state.cache,
         allocator,
         id0,
@@ -699,11 +698,8 @@ test "prepareCacheTextures - uploads loaded_cpu without double free" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
-    const dev_opt = sdl.gpu.Device.create(
-        sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
-        true,
-    );
-    const dev = dev_opt orelse return error.SkipZigTest;
+    const dev = gpu.graphics.createGpuDevice(true) catch
+        return error.SkipZigTest;
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);
@@ -798,7 +794,8 @@ test "completeGpuUpload - enqueues thumb write before swapRemove" {
     // Slot 0: distant GPU texture that will be evicted via swapRemove(0)
     const id0 = state.viewer.navigation.getIdAt(0).?;
     const id5 = state.viewer.navigation.getIdAt(5).?;
-    _ = try test_gpu.appendLoadedSlot(
+    _ = try cache_pkg.testing.appendLoadedSlot(
+        test_gpu,
         &state.cache,
         allocator,
         id0,
@@ -910,11 +907,8 @@ test "prepareCacheTextures - uploads staged_cpu and paces pending uploads" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
-    const dev_opt = sdl.gpu.Device.create(
-        sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
-        true,
-    );
-    const dev = dev_opt orelse return error.SkipZigTest;
+    const dev = gpu.graphics.createGpuDevice(true) catch
+        return error.SkipZigTest;
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);
@@ -1095,11 +1089,8 @@ test "sysProcessAssetUploads - stamps and decays oversized staging buffer" {
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
-    const dev_opt = sdl.gpu.Device.create(
-        sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
-        true,
-    );
-    const dev = dev_opt orelse return error.SkipZigTest;
+    const dev = gpu.graphics.createGpuDevice(true) catch
+        return error.SkipZigTest;
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);
@@ -1398,11 +1389,8 @@ test "toggle_pair_stream on loaded_cpu GPU upload end-to-end" {
     gpu.graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer gpu.graphics.quitSdlCore();
 
-    const dev_opt = sdl.gpu.Device.create(
-        sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
-        true,
-    );
-    const dev = dev_opt orelse return error.SkipZigTest;
+    const dev = gpu.graphics.createGpuDevice(true) catch
+        return error.SkipZigTest;
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);
@@ -1687,11 +1675,8 @@ test "neighbor loaded_cpu GPU upload preserves decoding ticket" {
     gpu.graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer gpu.graphics.quitSdlCore();
 
-    const dev_opt = sdl.gpu.Device.create(
-        sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
-        true,
-    );
-    const dev = dev_opt orelse return error.SkipZigTest;
+    const dev = gpu.graphics.createGpuDevice(true) catch
+        return error.SkipZigTest;
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);
@@ -1804,11 +1789,8 @@ test "async GPU upload stages on worker thread and completes cleanly" {
     gpu.graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer gpu.graphics.quitSdlCore();
 
-    const dev_opt = sdl.gpu.Device.create(
-        sdl.gpu.ShaderFormat.spirv | sdl.gpu.ShaderFormat.msl,
-        true,
-    );
-    const dev = dev_opt orelse return error.SkipZigTest;
+    const dev = gpu.graphics.createGpuDevice(true) catch
+        return error.SkipZigTest;
     defer dev.destroy();
 
     var state = try AppState.initHeadless(allocator, io);

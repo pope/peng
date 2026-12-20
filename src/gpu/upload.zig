@@ -30,7 +30,8 @@ pub const UploadStagingBuffer = struct {
 
     /// Releases retained GPU transfer and compute storage buffers and resets
     /// the idle decay timer.
-    pub fn reset(self: *UploadStagingBuffer, dev: sdl.gpu.Device) void {
+    pub fn reset(self: *UploadStagingBuffer, dev_handle: graphics.Device) void {
+        const dev = dev_handle.raw;
         switch (self.transfer) {
             .unallocated => {},
             .allocated => |a| {
@@ -72,10 +73,11 @@ pub const UploadStagingBuffer = struct {
     /// warm. Returns `true` if any buffer was released.
     pub fn maybeShrinkIdle(
         self: *UploadStagingBuffer,
-        dev: sdl.gpu.Device,
+        dev_handle: graphics.Device,
         now_ms: u64,
         is_idle: bool,
     ) bool {
+        const dev = dev_handle.raw;
         if (!self.hasOversizedBuffer()) {
             self.oversized_since_ms = null;
             return false;
@@ -187,7 +189,7 @@ pub const UploadStagingBuffer = struct {
 /// Result payload containing the created GPU texture, dimensions, and
 /// ingestion telemetry.
 pub const GpuUploadResult = struct {
-    gpu_texture: sdl.gpu.Texture,
+    gpu_texture: graphics.Texture,
     w: f32,
     h: f32,
     ingest: IngestTelemetry = .{},
@@ -684,7 +686,7 @@ fn submitPreparedUpload(
     );
 
     return .{
-        .gpu_texture = prepared.gpu_tex,
+        .gpu_texture = .fromSdl(prepared.gpu_tex),
         .w = @floatFromInt(prepared.img_w),
         .h = @floatFromInt(prepared.img_h),
         .ingest = .{
@@ -704,11 +706,14 @@ fn submitPreparedUpload(
 /// and optional staging buffer reuse.
 pub fn uploadSurfaceToGpu(
     io: std.Io,
-    dev: sdl.gpu.Device,
+    dev_handle: graphics.Device,
     surf: CpuSurface,
-    comp_pipeline: ?sdl.gpu.ComputePipeline,
+    comp_pipeline_opt: ?graphics.ComputePipeline,
     staging: ?*UploadStagingBuffer,
 ) ?GpuUploadResult {
+    const dev = dev_handle.raw;
+    const comp_pipeline: ?sdl.gpu.ComputePipeline =
+        if (comp_pipeline_opt) |p| p.raw else null;
     const start_upload = std.Io.Clock.awake.now(io);
     const created = createTextureWithFallback(
         io,
@@ -844,11 +849,14 @@ pub fn uploadSurfaceToGpu(
 /// pure-CPU `StagedTransferJob` to run on a background worker thread.
 pub fn beginAsyncUpload(
     io: std.Io,
-    dev: sdl.gpu.Device,
+    dev_handle: graphics.Device,
     surface: SurfaceOwnership,
-    comp_pipeline: ?sdl.gpu.ComputePipeline,
+    comp_pipeline_opt: ?graphics.ComputePipeline,
     staging: *UploadStagingBuffer,
 ) ?BeginAsyncUploadResult {
+    const dev = dev_handle.raw;
+    const comp_pipeline: ?sdl.gpu.ComputePipeline =
+        if (comp_pipeline_opt) |p| p.raw else null;
     const start_upload = std.Io.Clock.awake.now(io);
     const created = createTextureWithFallback(
         io,
@@ -955,10 +963,11 @@ pub fn beginAsyncUpload(
 /// generation command buffer.
 pub fn finishAsyncUpload(
     io: std.Io,
-    dev: sdl.gpu.Device,
+    dev_handle: graphics.Device,
     prepared: PreparedGpuUpload,
     conversion_time_ms_opt: ?f64,
 ) ?GpuUploadResult {
+    const dev = dev_handle.raw;
     dev.unmapTransferBuffer(prepared.transfer_buf);
     if (conversion_time_ms_opt == null) {
         dev.releaseTexture(prepared.gpu_tex);
@@ -970,9 +979,10 @@ pub fn finishAsyncUpload(
 /// Cancels an in-flight `PreparedGpuUpload` after its worker has joined,
 /// unmapping the transfer buffer and releasing the uncommitted GPU texture.
 pub fn cancelAsyncUpload(
-    dev: sdl.gpu.Device,
+    dev_handle: graphics.Device,
     prepared: PreparedGpuUpload,
 ) void {
+    const dev = dev_handle.raw;
     dev.unmapTransferBuffer(prepared.transfer_buf);
     dev.releaseTexture(prepared.gpu_tex);
 }
@@ -1026,7 +1036,7 @@ test "UploadStagingBuffer - capacity growth and clean deinit" {
     );
 
     // Deinit releases all buffers and resets capacities
-    staging.reset(dev);
+    staging.reset(.fromSdl(dev));
     try std.testing.expect(staging.transfer == .unallocated);
     try std.testing.expect(staging.storage == .unallocated);
 }
@@ -1043,7 +1053,7 @@ test "uploadSurfaceToGpu - staging buffer reuse across consecutive uploads" {
     defer dev.destroy();
 
     var staging: UploadStagingBuffer = .{};
-    defer staging.reset(dev);
+    defer staging.reset(.fromSdl(dev));
 
     const surf1 = sdl.Surface.create(64, 64, sdl.PixelFormat.rgba32) orelse
         return error.SurfaceCreateFailed;
@@ -1052,14 +1062,14 @@ test "uploadSurfaceToGpu - staging buffer reuse across consecutive uploads" {
     const io = std.Io.Threaded.global_single_threaded.io();
     const res1 = uploadSurfaceToGpu(
         io,
-        dev,
+        .fromSdl(dev),
         .fromSdl(surf1),
         null,
         &staging,
     );
     try std.testing.expect(res1 != null);
     if (res1) |r| {
-        dev.releaseTexture(r.gpu_texture);
+        dev.releaseTexture(r.gpu_texture.toSdl());
         try std.testing.expectEqual(@as(f32, 64.0), r.w);
         try std.testing.expectEqual(@as(f32, 64.0), r.h);
     }
@@ -1075,14 +1085,14 @@ test "uploadSurfaceToGpu - staging buffer reuse across consecutive uploads" {
 
     const res2 = uploadSurfaceToGpu(
         io,
-        dev,
+        .fromSdl(dev),
         .fromSdl(surf2),
         null,
         &staging,
     );
     try std.testing.expect(res2 != null);
     if (res2) |r| {
-        dev.releaseTexture(r.gpu_texture);
+        dev.releaseTexture(r.gpu_texture.toSdl());
         try std.testing.expectEqual(@as(f32, 32.0), r.w);
         try std.testing.expectEqual(@as(f32, 32.0), r.h);
     }
@@ -1191,7 +1201,7 @@ test "uploadSurfaceToGpu - compute pipeline unpacks RGB24 and BGR24 pixels" {
     defer dev.releaseComputePipeline(comp_pipeline);
 
     var staging: UploadStagingBuffer = .{};
-    defer staging.reset(dev);
+    defer staging.reset(.fromSdl(dev));
 
     const Case = struct { fmt: u32, src: [3]u8, expected: [4]u8 };
     const cases = [_]Case{
@@ -1227,12 +1237,12 @@ test "uploadSurfaceToGpu - compute pipeline unpacks RGB24 and BGR24 pixels" {
         const io = std.Io.Threaded.global_single_threaded.io();
         const uploaded = uploadSurfaceToGpu(
             io,
-            dev,
+            .fromSdl(dev),
             .fromSdl(surf),
-            comp_pipeline,
+            .fromSdl(comp_pipeline),
             &staging,
         ) orelse return error.UploadFailed;
-        defer dev.releaseTexture(uploaded.gpu_texture);
+        defer dev.releaseTexture(uploaded.gpu_texture.toSdl());
 
         const dl_size: u32 = 5 * 3 * 4;
         const dl_buf = dev.createTransferBuffer(&.{
@@ -1246,7 +1256,7 @@ test "uploadSurfaceToGpu - compute pipeline unpacks RGB24 and BGR24 pixels" {
         const copy_pass = cmd.beginCopyPass() orelse
             return error.CopyPassFailed;
         copy_pass.downloadFromTexture(&.{
-            .texture = uploaded.gpu_texture,
+            .texture = uploaded.gpu_texture.toSdl(),
             .w = 5,
             .h = 3,
             .d = 1,
@@ -1331,7 +1341,7 @@ test "UploadStagingBuffer.maybeShrinkIdle keeps warm and decays oversized" {
     defer dev.destroy();
 
     var staging: UploadStagingBuffer = .{};
-    defer staging.reset(dev);
+    defer staging.reset(.fromSdl(dev));
 
     // Buffers <= warm_staging_cap_bytes remain warm
     try std.testing.expect(staging.getOrCreateTransferBuffer(
@@ -1342,10 +1352,10 @@ test "UploadStagingBuffer.maybeShrinkIdle keeps warm and decays oversized" {
         dev,
         4 * 1024 * 1024,
     ) != null);
-    try std.testing.expect(!staging.maybeShrinkIdle(dev, 1000, true));
+    try std.testing.expect(!staging.maybeShrinkIdle(.fromSdl(dev), 1000, true));
     try std.testing.expectEqual(@as(?u64, null), staging.oversized_since_ms);
     try std.testing.expect(
-        !staging.maybeShrinkIdle(dev, 1000 + decay_ms * 2, true),
+        !staging.maybeShrinkIdle(.fromSdl(dev), 1000 + decay_ms * 2, true),
     );
     switch (staging.transfer) {
         .allocated => {},
@@ -1361,16 +1371,18 @@ test "UploadStagingBuffer.maybeShrinkIdle keeps warm and decays oversized" {
         dev,
         UploadStagingBuffer.warm_staging_cap_bytes + 4096,
     ) != null);
-    try std.testing.expect(!staging.maybeShrinkIdle(dev, 1000, true));
+    try std.testing.expect(!staging.maybeShrinkIdle(.fromSdl(dev), 1000, true));
     try std.testing.expectEqual(@as(?u64, 1000), staging.oversized_since_ms);
 
     // Active frame refreshes cooldown timestamp
-    try std.testing.expect(!staging.maybeShrinkIdle(dev, 3000, false));
+    try std.testing.expect(
+        !staging.maybeShrinkIdle(.fromSdl(dev), 3000, false),
+    );
     try std.testing.expectEqual(@as(?u64, 3000), staging.oversized_since_ms);
 
     // Just before idle_decay_ms elapsed -> retained
     try std.testing.expect(
-        !staging.maybeShrinkIdle(dev, 3000 + decay_ms - 1, true),
+        !staging.maybeShrinkIdle(.fromSdl(dev), 3000 + decay_ms - 1, true),
     );
     switch (staging.transfer) {
         .allocated => {},
@@ -1379,7 +1391,7 @@ test "UploadStagingBuffer.maybeShrinkIdle keeps warm and decays oversized" {
 
     // At idle_decay_ms elapsed -> oversized transfer released, warm kept
     try std.testing.expect(
-        staging.maybeShrinkIdle(dev, 3000 + decay_ms, true),
+        staging.maybeShrinkIdle(.fromSdl(dev), 3000 + decay_ms, true),
     );
     try std.testing.expectEqual(@as(?u64, null), staging.oversized_since_ms);
     switch (staging.transfer) {
@@ -1405,7 +1417,7 @@ test "UploadStagingBuffer.maybeShrinkIdle decays oversized storage only" {
     defer dev.destroy();
 
     var staging: UploadStagingBuffer = .{};
-    defer staging.reset(dev);
+    defer staging.reset(.fromSdl(dev));
 
     try std.testing.expect(staging.getOrCreateTransferBuffer(
         dev,
@@ -1417,10 +1429,14 @@ test "UploadStagingBuffer.maybeShrinkIdle decays oversized storage only" {
     ) != null);
 
     // Stamp at timestamp 0; retained before idle_decay_ms, released at it
-    try std.testing.expect(!staging.maybeShrinkIdle(dev, 0, true));
+    try std.testing.expect(!staging.maybeShrinkIdle(.fromSdl(dev), 0, true));
     try std.testing.expectEqual(@as(?u64, 0), staging.oversized_since_ms);
-    try std.testing.expect(!staging.maybeShrinkIdle(dev, decay_ms - 1, true));
-    try std.testing.expect(staging.maybeShrinkIdle(dev, decay_ms, true));
+    try std.testing.expect(
+        !staging.maybeShrinkIdle(.fromSdl(dev), decay_ms - 1, true),
+    );
+    try std.testing.expect(
+        staging.maybeShrinkIdle(.fromSdl(dev), decay_ms, true),
+    );
     try std.testing.expectEqual(@as(?u64, null), staging.oversized_since_ms);
     switch (staging.storage) {
         .unallocated => {},
@@ -1433,6 +1449,6 @@ test "UploadStagingBuffer.maybeShrinkIdle decays oversized storage only" {
 
     // deinit clears any pending oversized_since_ms
     staging.oversized_since_ms = 1234;
-    staging.reset(dev);
+    staging.reset(.fromSdl(dev));
     try std.testing.expectEqual(@as(?u64, null), staging.oversized_since_ms);
 }

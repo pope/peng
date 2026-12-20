@@ -371,9 +371,11 @@ const AppGraphicsAndState = struct {
                 .resources = res,
             },
         };
-        self.state.gpu_state.attachDevice(dev.toSdl());
+        self.state.gpu_state.attachDevice(dev);
+        const unpack_pipe =
+            self.backend.gpu_ready.resources.unpack_compute_pipeline.get();
         self.state.gpu_state.setUnpackPipeline(
-            self.backend.gpu_ready.resources.unpack_compute_pipeline.get(),
+            if (unpack_pipe) |p| .fromSdl(p) else null,
         );
         self.profiler.logDur(
             self.io,
@@ -663,9 +665,11 @@ const AppGraphicsAndState = struct {
                 .resources = res,
             },
         };
-        self.state.gpu_state.attachDevice(dev.toSdl());
+        self.state.gpu_state.attachDevice(dev);
+        const unpack_pipe =
+            self.backend.gpu_ready.resources.unpack_compute_pipeline.get();
         self.state.gpu_state.setUnpackPipeline(
-            self.backend.gpu_ready.resources.unpack_compute_pipeline.get(),
+            if (unpack_pipe) |p| .fromSdl(p) else null,
         );
         self.profiler.log(proc_init.io, "sync_gpu_ready");
         self.ipc_server = pre_ipc_server;

@@ -9,7 +9,6 @@ const ipc = @import("ipc");
 const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
-const test_gpu_mod = @import("test_gpu.zig");
 const thumbcache = @import("thumbcache");
 const vfs = @import("vfs");
 const workers_mod = @import("workers/root.zig");
@@ -40,7 +39,7 @@ const ScrollCadence = state_pkg.ScrollCadence;
 const startTextInput = display_mod.startTextInput;
 const stopTextInput = display_mod.stopTextInput;
 const TextureUploadId = state_pkg.TextureUploadId;
-const TestGpu = test_gpu_mod.TestGpu;
+const TestGpu = gpu.testing.TestGpu;
 const ThumbCacheConfig = thumbcache.ThumbCacheConfig;
 const ThumbCacheMode = thumbcache.ThumbCacheMode;
 const ThumbnailSource = state_pkg.ThumbnailSource;
@@ -171,12 +170,12 @@ pub const GpuState = union(enum) {
     deferred,
     /// Attached GPU device with optional cached RGB24 unpack compute pipeline.
     ready: struct {
-        device: sdl.gpu.Device,
-        unpack_pipeline: ?sdl.gpu.ComputePipeline = null,
+        device: gpu.Device,
+        unpack_pipeline: ?gpu.ComputePipeline = null,
     },
 
     /// Returns the attached GPU device if `.ready`, otherwise `null`.
-    pub inline fn device(self: GpuState) ?sdl.gpu.Device {
+    pub inline fn device(self: GpuState) ?gpu.Device {
         return switch (self) {
             .disabled, .deferred => null,
             .ready => |r| r.device,
@@ -192,7 +191,7 @@ pub const GpuState = union(enum) {
     }
 
     /// Returns the cached RGB24 unpack compute pipeline if `.ready`.
-    pub inline fn unpackPipeline(self: GpuState) ?sdl.gpu.ComputePipeline {
+    pub inline fn unpackPipeline(self: GpuState) ?gpu.ComputePipeline {
         return switch (self) {
             .disabled, .deferred => null,
             .ready => |r| r.unpack_pipeline,
@@ -200,7 +199,7 @@ pub const GpuState = union(enum) {
     }
 
     /// Attaches a GPU device, transitioning to `.ready`.
-    pub fn attachDevice(self: *GpuState, dev: sdl.gpu.Device) void {
+    pub fn attachDevice(self: *GpuState, dev: gpu.Device) void {
         self.* = .{ .ready = .{ .device = dev } };
     }
 
@@ -215,7 +214,7 @@ pub const GpuState = union(enum) {
     /// Caches the RGB24 unpack compute pipeline when `.ready`.
     pub fn setUnpackPipeline(
         self: *GpuState,
-        pipe: ?sdl.gpu.ComputePipeline,
+        pipe: ?gpu.ComputePipeline,
     ) void {
         switch (self.*) {
             .ready => |*r| r.unpack_pipeline = pipe,
@@ -293,8 +292,8 @@ pub const AppState = struct {
         disabled,
         /// GPU uploads enabled; device will be attached after window/GPU init.
         deferred,
-        /// GPU uploads enabled with an already-created `sdl.gpu.Device`.
-        ready: sdl.gpu.Device,
+        /// GPU uploads enabled with an already-created `gpu.Device`.
+        ready: gpu.Device,
     };
 
     /// Resident IPC server lifecycle configuration for `AppState.initInPlace`.
@@ -912,7 +911,7 @@ pub const AppState = struct {
 
             switch (self.display.backend()) {
                 .headless => {},
-                .windowed => |w| w.handle.releaseFromGpu(dev),
+                .windowed => |w| w.handle.releaseFromGpu(dev.toSdl()),
             }
 
             self.cache.deinit(self.allocator, dev);
@@ -2244,7 +2243,8 @@ test "AppState - promoting_gpu marks slide loading and hideWindow clears it" {
     state.viewer.navigation.current_index = 0;
     const id0 = state.viewer.navigation.getIdAt(0).?;
 
-    const active_gpu = try test_gpu.createGpuComponent(
+    const active_gpu = try cache.testing.createGpuComponent(
+        test_gpu,
         .{ .w = 16.0, .h = 16.0 },
         16 * 16 * 4,
     );
@@ -2529,7 +2529,8 @@ test "AppState.snapshotStats maps GPU and promoting_gpu telemetry" {
     state.viewer.navigation.current_index = 0;
     const id0 = state.viewer.navigation.getIdAt(0).?;
 
-    var gpu_comp = try test_gpu.createGpuComponent(
+    var gpu_comp = try cache.testing.createGpuComponent(
+        test_gpu,
         .{ .w = 10.0, .h = 10.0 },
         1024,
     );
@@ -2783,7 +2784,7 @@ test "AppState.computeFrameWaitStrategy polls visible GPU window on motion" {
         return error.SkipZigTest;
     defer gpu_device.destroy();
 
-    state.gpu_state.attachDevice(gpu_device.toSdl());
+    state.gpu_state.attachDevice(gpu_device);
     state.display = .{
         .visible = .{
             .windowed = .{

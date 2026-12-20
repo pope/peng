@@ -2,11 +2,11 @@ const app_state = @import("../state.zig");
 const cache = @import("cache");
 const context = @import("context.zig");
 const decode = @import("decode");
+const gpu = @import("gpu");
 const events = @import("../events.zig");
 const probe = @import("probe");
 const state_pkg = @import("state");
 const std = @import("std");
-const test_gpu_mod = @import("../test_gpu.zig");
 const vfs = @import("vfs");
 const workers_mod = @import("../workers/root.zig");
 
@@ -19,7 +19,7 @@ const MediaEntry = vfs.MediaEntry;
 const MediaId = vfs.MediaId;
 const PairStreamTarget = vfs.PairStreamTarget;
 const RawMetadata = probe.RawMetadata;
-const TestGpu = test_gpu_mod.TestGpu;
+const TestGpu = gpu.testing.TestGpu;
 
 fn checkPairPromotion(
     state: *AppState,
@@ -445,7 +445,8 @@ test "sysUpdateCache - retains loaded entries outside prefetch window until budg
     const id7 = state.viewer.navigation.getIdAt(7).?;
 
     // Add slot 0 (current) as loaded_gpu so neighbors can populate
-    _ = try test_gpu.appendLoadedSlotWithVram(
+    _ = try cache.testing.appendLoadedSlotWithVram(
+        test_gpu,
         &state.cache,
         allocator,
         id0,
@@ -454,7 +455,8 @@ test "sysUpdateCache - retains loaded entries outside prefetch window until budg
     );
 
     // Add slot 6 (outside desired 0, 1, 2, 9, 8 window) as loaded_gpu
-    _ = try test_gpu.appendLoadedSlotWithVram(
+    _ = try cache.testing.appendLoadedSlotWithVram(
+        test_gpu,
         &state.cache,
         allocator,
         id6,
@@ -768,7 +770,8 @@ test "sysUpdateCache - caps prefetch radius when window exceeds VRAM budget" {
     // (total 1500 MiB > 1 GiB)
     for (0..5) |idx| {
         const id = state.viewer.navigation.getIdAt(idx).?;
-        _ = try test_gpu.appendLoadedSlotWithVram(
+        _ = try cache.testing.appendLoadedSlotWithVram(
+            test_gpu,
             &state.cache,
             allocator,
             id,
@@ -859,14 +862,16 @@ test "sysUpdateCache - respects ViewMode visibility filtering" {
 
     // Pre-populate active slot 0 as loaded_gpu so neighbor prefetching runs,
     // plus hidden raw neighbor 1 and visible pick neighbor 4 (200 bytes each).
-    _ = try test_gpu.appendLoadedSlotWithVram(
+    _ = try cache.testing.appendLoadedSlotWithVram(
+        test_gpu,
         &state.cache,
         allocator,
         id0,
         .{ .w = 100, .h = 100 },
         200,
     );
-    _ = try test_gpu.appendLoadedSlotWithVram(
+    _ = try cache.testing.appendLoadedSlotWithVram(
+        test_gpu,
         &state.cache,
         allocator,
         id1,
@@ -883,7 +888,8 @@ test "sysUpdateCache - respects ViewMode visibility filtering" {
     // Mark visible neighbor 4 as loaded_gpu and enforce a 400-byte VRAM budget:
     // hidden raw neighbor 1 must be evicted BEFORE visible neighbor 4 (even
     // though index 4 has raw cyclic distance 2 > index 1's raw distance 1)!
-    const comp4 = try test_gpu.createGpuComponent(
+    const comp4 = try cache.testing.createGpuComponent(
+        test_gpu,
         .{ .w = 100, .h = 100 },
         200,
     );
@@ -980,7 +986,8 @@ test "checkPairPromotion - does not spawn while slot is promoting_gpu" {
     const id0 = state.viewer.navigation.getIdAt(0).?;
 
     const key0 = blk: {
-        const active_gpu = try test_gpu.createGpuComponent(
+        const active_gpu = try cache.testing.createGpuComponent(
+            test_gpu,
             .{ .w = 100.0, .h = 100.0 },
             200,
         );
@@ -1042,7 +1049,8 @@ test "checkPairPromotion - preserves resident GPU during promotion" {
     state.viewer.navigation.current_index = 0;
     const id0 = state.viewer.navigation.getIdAt(0).?;
 
-    const key0 = try test_gpu.appendLoadedSlot(
+    const key0 = try cache.testing.appendLoadedSlot(
+        test_gpu,
         &state.cache,
         allocator,
         id0,
@@ -1482,7 +1490,8 @@ test "sysUpdateCache - debug_show_thumb reloads unloaded thumb asynchronously" {
     );
     state.viewer.navigation.current_index = 0;
 
-    const key_raw = try test_gpu.appendLoadedSlot(
+    const key_raw = try cache.testing.appendLoadedSlot(
+        test_gpu,
         &state.cache,
         allocator,
         id_raw,
@@ -1497,7 +1506,8 @@ test "sysUpdateCache - debug_show_thumb reloads unloaded thumb asynchronously" {
             .dct_snapped = false,
         },
     };
-    const key_png = try test_gpu.appendLoadedSlot(
+    const key_png = try cache.testing.appendLoadedSlot(
+        test_gpu,
         &state.cache,
         allocator,
         id_png,
