@@ -139,12 +139,6 @@ pub const MediaEntry = union(enum) {
         };
     }
 
-    /// Returns `true` if this media item resides inside an archive container
-    /// (e.g. CBZ).
-    pub fn isArchive(self: MediaEntry) bool {
-        return self == .archive_entry;
-    }
-
     /// Returns `true` if this media item is a stacked RAW + JPEG pair.
     pub fn isPair(self: MediaEntry) bool {
         return self == .pair;

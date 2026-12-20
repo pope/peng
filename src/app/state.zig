@@ -2709,20 +2709,20 @@ test "AppState.computeFrameWaitStrategy polls visible GPU window on motion" {
     // paces native 120Hz/144Hz/240Hz displays without an 8ms CPU sleep.
     gpu.graphics.initSdlCore(true) catch return error.SkipZigTest;
     defer gpu.graphics.quitSdlCore();
-    const setup = gpu.graphics.initGraphicsAndWindow(
+    const win_setup = gpu.graphics.createWindowOnly(
         "wait-strategy-test",
         .{ .headless = true, .debug_mode = false },
     ) catch return error.SkipZigTest;
-    defer {
-        setup.gpu_device.destroy();
-        setup.window.destroy();
-    }
+    defer win_setup.window.destroy();
+    const gpu_device = gpu.graphics.createGpuDevice(false) catch
+        return error.SkipZigTest;
+    defer gpu_device.destroy();
 
-    state.gpu_state.attachDevice(setup.gpu_device);
+    state.gpu_state.attachDevice(gpu_device);
     state.display = .{
         .visible = .{
             .windowed = .{
-                .handle = setup.window,
+                .handle = win_setup.window,
             },
         },
     };

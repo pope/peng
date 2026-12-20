@@ -1384,7 +1384,7 @@ test "sysProcessInput scales pan by viewport, DPI, overflow, and edit panel" {
     // 5. Docked Edit Panel narrows visible viewport -> slower pan at high zoom
     app_st.viewer.viewport.zoom_factor = state_pkg.clampZoomFactor(3.0);
     app_st.viewer.ui.overlays.edit_panel.visible = true;
-    app_st.viewer.animations.start(.edit_panel, 1.0, 0.0, .linear);
+    app_st.viewer.animations.startFrom(.edit_panel, 0.0, 1.0, 0.0, .linear);
     try sysProcessInput(.{
         .state = &app_st,
         .frame_allocator = allocator,

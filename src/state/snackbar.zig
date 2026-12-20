@@ -308,12 +308,11 @@ pub const SnackbarNotification = union(enum) {
     active: ActiveNotification,
 };
 
-/// Zero-heap-allocation snackbar state container managing message buffers, auto-hide deadlines,
-/// and per-trigger bitmasks.
+/// Zero-heap-allocation snackbar state container managing message buffers and
+/// auto-hide deadlines.
 pub const SnackbarState = struct {
     enabled: bool = true,
     notification: SnackbarNotification = .none,
-    enabled_mask: u32 = 0xFFFF_FFFF,
 
     /// Sets both message text and auto-hide deadline in a single call.
     pub fn show(self: *SnackbarState, text: []const u8, timeout_ms: u64) void {
@@ -349,22 +348,6 @@ pub const SnackbarState = struct {
     /// Clears active message and resets notification to `.none`.
     pub fn clear(self: *SnackbarState) void {
         self.notification = .none;
-    }
-
-    /// Returns true if notifications for `trigger` are enabled in the bitmask.
-    pub inline fn isTriggerEnabled(self: *const SnackbarState, trigger: SnackbarTrigger) bool {
-        const bit = @as(u32, 1) << @intCast(@backingInt(trigger));
-        return (self.enabled_mask & bit) != 0;
-    }
-
-    /// Sets or clears the enabled bit for `trigger`.
-    pub fn setTriggerEnabled(self: *SnackbarState, trigger: SnackbarTrigger, enabled: bool) void {
-        const bit = @as(u32, 1) << @intCast(@backingInt(trigger));
-        if (enabled) {
-            self.enabled_mask |= bit;
-        } else {
-            self.enabled_mask &= ~bit;
-        }
     }
 };
 
@@ -546,20 +529,15 @@ test "findRule maps intents to declarative rules" {
     try std.testing.expect(unmapped_rule == null);
 }
 
-test "SnackbarState buffer operations and bitmask" {
+test "SnackbarState buffer operations" {
     var state: SnackbarState = .{};
     try std.testing.expectEqual(@as(usize, 0), state.getMessage().len);
     try std.testing.expect(state.notification == .none);
-    try std.testing.expect(state.isTriggerEnabled(.filter));
 
     state.show("Test Notification", 5000);
     try std.testing.expectEqualStrings("Test Notification", state.getMessage());
     try std.testing.expectEqual(@as(u64, 5000), state.getTimeoutMs());
     try std.testing.expect(state.notification == .active);
-
-    state.setTriggerEnabled(.filter, false);
-    try std.testing.expect(!state.isTriggerEnabled(.filter));
-    try std.testing.expect(state.isTriggerEnabled(.scale_mode));
 
     state.clear();
     try std.testing.expectEqual(@as(usize, 0), state.getMessage().len);

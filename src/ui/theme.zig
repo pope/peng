@@ -22,16 +22,12 @@ pub inline fn withAlpha(color: Color, factor: f32) Color {
 pub const mantle = Color{ 24, 24, 37, 255 };
 /// Dark crust background color.
 pub const crust = Color{ 17, 17, 27, 255 };
-/// Main base background color.
-pub const base = Color{ 30, 30, 46, 255 };
 /// Translucent base background color for frosted surfaces.
 pub const base_translucent = Color{ 30, 30, 46, 191 };
 /// Surface 0 border and separator color.
 pub const surface0 = Color{ 49, 50, 68, 255 };
 /// Surface 1 subtle highlight color.
 pub const surface1 = Color{ 69, 71, 90, 255 };
-/// Surface 2 elevated element color.
-pub const surface2 = Color{ 88, 91, 112, 255 };
 /// Overlay 0 subdued accent and border color.
 pub const overlay0 = Color{ 79, 79, 97, 255 };
 

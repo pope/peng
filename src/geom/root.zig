@@ -158,16 +158,6 @@ pub const LogicalPoint = struct {
 pub const PhysicalPoint = struct {
     x: f32 = 0.0,
     y: f32 = 0.0,
-
-    /// Converts physical framebuffer pixel coordinates into a logical UI point
-    /// using the display `DpiScale`.
-    pub inline fn toLogical(self: PhysicalPoint, scale: DpiScale) LogicalPoint {
-        const s = DpiScale.init(scale.x, scale.y);
-        return .{
-            .x = self.x / s.x,
-            .y = self.y / s.y,
-        };
-    }
 };
 
 /// Integer pixel rectangle for scissor clipping and bounds.
@@ -212,64 +202,6 @@ pub const FRect = struct {
             .y = self.y,
             .w = slice_w,
             .h = self.h,
-        };
-    }
-
-    /// Slices `amount` (clamped to `[0.0, self.h]`) off the top edge of this
-    /// rectangle, advancing `self.y` and shrinking `self.h`, and returns the
-    /// sliced-off top sub-rectangle.
-    pub inline fn cutTop(self: *FRect, amount: f32) FRect {
-        const slice_h = std.math.clamp(amount, 0.0, self.h);
-        const result: FRect = .{
-            .x = self.x,
-            .y = self.y,
-            .w = self.w,
-            .h = slice_h,
-        };
-        self.y += slice_h;
-        self.h -= slice_h;
-        return result;
-    }
-
-    /// Slices `amount` (clamped to `[0.0, self.h]`) off the bottom edge of
-    /// this rectangle, shrinking `self.h`, and returns the sliced-off bottom
-    /// sub-rectangle.
-    pub inline fn cutBottom(self: *FRect, amount: f32) FRect {
-        const slice_h = std.math.clamp(amount, 0.0, self.h);
-        self.h -= slice_h;
-        return .{
-            .x = self.x,
-            .y = self.y + self.h,
-            .w = self.w,
-            .h = slice_h,
-        };
-    }
-
-    /// Returns a new rectangle inset uniformly on all four edges by `pad`.
-    pub inline fn inset(self: FRect, pad: f32) FRect {
-        return self.insetXy(pad, pad);
-    }
-
-    /// Returns a new rectangle inset horizontally by `pad_x` and vertically
-    /// by `pad_y`.
-    pub inline fn insetXy(self: FRect, pad_x: f32, pad_y: f32) FRect {
-        return self.insetEdges(pad_x, pad_x, pad_y, pad_y);
-    }
-
-    /// Returns a new rectangle inset by individual edge amounts, clamping
-    /// resulting width and height to zero.
-    pub inline fn insetEdges(
-        self: FRect,
-        left: f32,
-        right: f32,
-        top: f32,
-        bottom: f32,
-    ) FRect {
-        return .{
-            .x = self.x + left,
-            .y = self.y + top,
-            .w = @max(0.0, self.w - left - right),
-            .h = @max(0.0, self.h - top - bottom),
         };
     }
 
@@ -331,12 +263,6 @@ inline fn hashOptF32(hasher: *std.hash.Wyhash, val: ?f32) void {
         hasher.update(&.{0});
     }
 }
-
-/// 2D floating-point coordinate in screen pixels.
-pub const FPoint = struct {
-    x: f32,
-    y: f32,
-};
 
 /// Complete per-quad render descriptor specifying UV sub-rectangles, alpha,
 /// rotation, and dynamic geometry overrides for rendering and transitions.
@@ -417,10 +343,6 @@ test "LogicalDims, PhysicalDims, LogicalPoint, and PhysicalPoint conversions" {
     try std.testing.expectApproxEqAbs(@as(f32, 500.0), phys_pt.x, 0.001);
     try std.testing.expectApproxEqAbs(@as(f32, 300.0), phys_pt.y, 0.001);
 
-    const roundtrip_pt = phys_pt.toLogical(scale);
-    try std.testing.expectApproxEqAbs(@as(f32, 250.0), roundtrip_pt.x, 0.001);
-    try std.testing.expectApproxEqAbs(@as(f32, 150.0), roundtrip_pt.y, 0.001);
-
     // Invalid / non-positive scale sanitizes to 1.0
     const bad_scale = DpiScale.init(0.0, std.math.nan(f32));
     try std.testing.expectEqual(@as(f32, 1.0), bad_scale.x);
@@ -472,7 +394,7 @@ test "PhysicalDims.initPositive and asPositive validation" {
     );
 }
 
-test "FRect.cutLeft, cutRight, cutTop, cutBottom" {
+test "FRect.cutLeft and cutRight" {
     var rect: FRect = .{ .x = 10.0, .y = 20.0, .w = 100.0, .h = 50.0 };
 
     // Cut 20 off left
@@ -497,41 +419,19 @@ test "FRect.cutLeft, cutRight, cutTop, cutBottom" {
         rect,
     );
 
-    // Cut 10 off top
-    const top = rect.cutTop(10.0);
-    try std.testing.expectEqual(
-        FRect{ .x = 30.0, .y = 20.0, .w = 65.0, .h = 10.0 },
-        top,
-    );
-    try std.testing.expectEqual(
-        FRect{ .x = 30.0, .y = 30.0, .w = 65.0, .h = 40.0 },
-        rect,
-    );
-
-    // Cut 10 off bottom
-    const bottom = rect.cutBottom(10.0);
-    try std.testing.expectEqual(
-        FRect{ .x = 30.0, .y = 60.0, .w = 65.0, .h = 10.0 },
-        bottom,
-    );
-    try std.testing.expectEqual(
-        FRect{ .x = 30.0, .y = 30.0, .w = 65.0, .h = 30.0 },
-        rect,
-    );
-
     // Clamping: cutting more than available width
     const over_cut = rect.cutLeft(200.0);
     try std.testing.expectEqual(
-        FRect{ .x = 30.0, .y = 30.0, .w = 65.0, .h = 30.0 },
+        FRect{ .x = 30.0, .y = 20.0, .w = 65.0, .h = 50.0 },
         over_cut,
     );
     try std.testing.expectEqual(@as(f32, 0.0), rect.w);
 
     // Clamping: negative cut amounts are clamped to 0
     var zero_cut_rect: FRect = .{ .x = 5.0, .y = 5.0, .w = 50.0, .h = 50.0 };
-    const neg_cut = zero_cut_rect.cutTop(-10.0);
+    const neg_cut = zero_cut_rect.cutLeft(-10.0);
     try std.testing.expectEqual(
-        FRect{ .x = 5.0, .y = 5.0, .w = 50.0, .h = 0.0 },
+        FRect{ .x = 5.0, .y = 5.0, .w = 0.0, .h = 50.0 },
         neg_cut,
     );
     try std.testing.expectEqual(
@@ -540,32 +440,8 @@ test "FRect.cutLeft, cutRight, cutTop, cutBottom" {
     );
 }
 
-test "FRect.inset, insetXy, insetEdges, center, centered, contains" {
+test "FRect.center, centered, contains" {
     const r: FRect = .{ .x = 10.0, .y = 20.0, .w = 100.0, .h = 60.0 };
-
-    // Inset
-    const in1 = r.inset(5.0);
-    try std.testing.expectEqual(
-        FRect{ .x = 15.0, .y = 25.0, .w = 90.0, .h = 50.0 },
-        in1,
-    );
-
-    // InsetXY
-    const in_xy = r.insetXy(10.0, 5.0);
-    try std.testing.expectEqual(
-        FRect{ .x = 20.0, .y = 25.0, .w = 80.0, .h = 50.0 },
-        in_xy,
-    );
-
-    // InsetEdges with clamping
-    const in_edges = r.insetEdges(5.0, 10.0, 15.0, 20.0);
-    try std.testing.expectEqual(
-        FRect{ .x = 15.0, .y = 35.0, .w = 85.0, .h = 25.0 },
-        in_edges,
-    );
-    const in_over = r.inset(100.0);
-    try std.testing.expectEqual(@as(f32, 0.0), in_over.w);
-    try std.testing.expectEqual(@as(f32, 0.0), in_over.h);
 
     // Center and centered
     const c = r.center();
@@ -642,7 +518,7 @@ test "PositiveDimsU32.parseWxH validates and optionally clamps" {
     );
 }
 
-const CutEdge = enum { left, right, top, bottom };
+const CutEdge = enum { left, right };
 
 fn applyCheckedCut(
     bounds: FRect,
@@ -653,8 +529,6 @@ fn applyCheckedCut(
     const piece = switch (edge) {
         .left => rem.cutLeft(raw_amt),
         .right => rem.cutRight(raw_amt),
-        .top => rem.cutTop(raw_amt),
-        .bottom => rem.cutBottom(raw_amt),
     };
 
     try std.testing.expect(piece.w >= 0.0 and piece.h >= 0.0);
@@ -729,7 +603,7 @@ test "fuzz FRect cut sequence invariants" {
 test "property parseWxH, DpiScale round-trip, and FRect cuts" {
     var prng = std.Random.DefaultPrng.init(0x50454e47_67656f6d);
     const rng = prng.random();
-    const edges = [_]CutEdge{ .left, .right, .top, .bottom };
+    const edges = [_]CutEdge{ .left, .right };
 
     for (0..256) |_| {
         const w = rng.intRangeAtMost(u32, 1, 65536);

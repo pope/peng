@@ -10,19 +10,13 @@ const PanController = state.PanController;
 const ZoomController = state.ZoomController;
 
 pub const KeyContext = enum {
-    global,
     viewer_normal,
     viewer_zoomed,
-    palette,
 };
 
 pub const PanDelta = struct {
     dx: f32,
     dy: f32,
-
-    pub inline fn isZero(self: PanDelta) bool {
-        return self.dx == 0.0 and self.dy == 0.0;
-    }
 };
 
 /// Per-frame smooth zoom adjustment produced by `updateZoomMotion`.

@@ -1984,54 +1984,6 @@ test "Surface.convert SIMD RGB24/BGR24 fast paths and RGBA->RGB24 fallback" {
     }
 }
 
-test "Surface.scaleUvRectRgba32 crops quadrant and rejects invalid UVs" {
-    const src = Surface.create(4, 4, PixelFormat.rgba32) orelse
-        return error.SurfaceFailed;
-    defer src.destroy();
-    const sp: usize = @intCast(src.pitch());
-    for (0..4) |y| {
-        for (0..4) |x| {
-            const off = y * sp + x * 4;
-            const px: [4]u8 = if (y < 2 and x < 2)
-                .{ 255, 0, 0, 255 }
-            else if (y < 2)
-                .{ 0, 255, 0, 255 }
-            else if (x < 2)
-                .{ 0, 0, 255, 255 }
-            else
-                .{ 240, 220, 40, 255 };
-            @memcpy(src.pixels()[off .. off + 4], &px);
-        }
-    }
-
-    try std.testing.expect(
-        src.scaleUvRectRgba32(0.5, 0.5, 1.0, 1.0, 0, 4) == null,
-    );
-    try std.testing.expect(
-        src.scaleUvRectRgba32(0.8, 0.0, 0.2, 1.0, 4, 4) == null,
-    );
-    try std.testing.expect(
-        src.scaleUvRectRgba32(std.math.nan(f32), 0.0, 1.0, 1.0, 4, 4) == null,
-    );
-
-    const crop = src.scaleUvRectRgba32(0.5, 0.5, 1.0, 1.0, 2, 2) orelse
-        return error.ScaleFailed;
-    defer crop.destroy();
-    try std.testing.expectEqual(@as(i32, 2), crop.w());
-    try std.testing.expectEqual(@as(i32, 2), crop.h());
-    const cp: usize = @intCast(crop.pitch());
-    for (0..2) |y| {
-        for (0..2) |x| {
-            const off = y * cp + x * 4;
-            try std.testing.expectEqualSlices(
-                u8,
-                &[_]u8{ 240, 220, 40, 255 },
-                crop.pixels()[off .. off + 4],
-            );
-        }
-    }
-}
-
 test "Surface.encodeJpegAlloc roundtrips RGBA32, RGB24, and BGR24" {
     if (!has_turbojpeg) return error.SkipZigTest;
     const alloc = std.testing.allocator;

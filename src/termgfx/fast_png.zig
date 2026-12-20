@@ -420,7 +420,7 @@ fn assemblePngAlloc(
 /// Encodes a strided RGBA32 image into a valid in-memory PNG using PNG `Sub`
 /// row filtering and an optional external `backend` (such as `libdeflate`).
 /// Uses pure-Zig streaming `Compress.Huffman` when `backend` is `null`.
-pub fn encodeFastPngWithBackendAlloc(
+fn encodeFastPngWithBackendAlloc(
     allocator: std.mem.Allocator,
     pixels: []const u8,
     pitch: usize,

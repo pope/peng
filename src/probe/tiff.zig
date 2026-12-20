@@ -94,12 +94,6 @@ const NewSubfileType = struct {
     /// Reduced-resolution version of another image in this file
     /// (thumbnail or medium preview).
     const reduced_image: u32 = 0x00000001;
-    /// Multi-page document page.
-    const page: u32 = 0x00000002;
-    /// Transparency / alpha mask.
-    const mask: u32 = 0x00000004;
-    /// Alternative processed preview image (Adobe DNG 1.2+).
-    const preview_image: u32 = 0x00010000;
 
     /// Checks if this subfile represents a reduced-resolution preview or
     /// thumbnail.
@@ -120,10 +114,8 @@ const Photometric = enum(u16) {
 
 /// Compression values per TIFF 6.0 and TIFF-EP.
 const Compression = enum(u16) {
-    uncompressed = 1,
     jpeg_old = 6,
     jpeg = 7,
-    sony_arw = 32767,
     _,
 };
 

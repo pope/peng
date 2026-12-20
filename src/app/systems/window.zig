@@ -227,7 +227,13 @@ test "sysSyncWindowVisibility updates suspension state and settles animations" {
             },
         },
     };
-    app_st.viewer.animations.start(.edit_panel, 1.0, 200.0, .ease_out_quad);
+    app_st.viewer.animations.startFrom(
+        .edit_panel,
+        0.0,
+        1.0,
+        200.0,
+        .ease_out_quad,
+    );
     app_st.viewer.drag_state = .{ .viewport = .{ .last_x = 10, .last_y = 20 } };
     try std.testing.expect(app_st.viewer.hasActiveAnimation());
 

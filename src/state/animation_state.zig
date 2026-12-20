@@ -87,33 +87,6 @@ pub const AnimationState = struct {
         return (self.active_mask & bit) != 0;
     }
 
-    /// Starts an animation on `channel`, smoothly continuing from its current
-    /// value.
-    pub fn start(
-        self: *AnimationState,
-        channel: AnimationChannel,
-        target: f32,
-        duration_ms: f32,
-        easing_type: EasingType,
-    ) void {
-        const idx = @backingInt(channel);
-        const current_val = self.values[idx];
-        if (duration_ms <= 0.0 or current_val == target) {
-            self.setImmediate(channel, target);
-            return;
-        }
-
-        self.start_vals[idx] = current_val;
-        self.target_vals[idx] = target;
-        self.elapsed_ms[idx] = 0.0;
-        self.durations_ms[idx] = duration_ms;
-        self.easings[idx] = easing_type;
-        self.velocities[idx] = 0.0;
-        const bit = @as(u32, 1) << @intCast(idx);
-        self.spring_mask &= ~bit;
-        self.active_mask |= bit;
-    }
-
     /// Starts or retargets a critically-damped spring on `channel` toward
     /// `target` with angular frequency `omega` (rad/s), preserving current
     /// velocity across mid-flight interruptions.
@@ -264,7 +237,7 @@ test "AnimationState lifecycle and static SoA layout" {
     try std.testing.expectEqual(@as(f32, 0.0), anim.get(.palette_reveal));
 
     // Start palette reveal animation: 0.0 -> 1.0 over 100ms
-    anim.start(.palette_reveal, 1.0, 100.0, .linear);
+    anim.startFrom(.palette_reveal, 0.0, 1.0, 100.0, .linear);
     try std.testing.expect(anim.hasActiveAnimations());
     try std.testing.expect(anim.isActive(.palette_reveal));
 
@@ -284,13 +257,13 @@ test "AnimationState smooth interruption" {
     var anim: AnimationState = .{};
 
     // Start 0.0 -> 1.0 over 100ms
-    anim.start(.palette_reveal, 1.0, 100.0, .linear);
+    anim.startFrom(.palette_reveal, 0.0, 1.0, 100.0, .linear);
     anim.tick(40.0);
     const mid_val = anim.get(.palette_reveal);
     try std.testing.expectApproxEqAbs(@as(f32, 0.4), mid_val, 0.001);
 
     // Reverse mid-flight towards 0.0 over 100ms
-    anim.start(.palette_reveal, 0.0, 100.0, .linear);
+    anim.startFrom(.palette_reveal, mid_val, 0.0, 100.0, .linear);
     const reveal_idx = @backingInt(AnimationChannel.palette_reveal);
     try std.testing.expectApproxEqAbs(
         @as(f32, 0.4),
@@ -306,8 +279,8 @@ test "AnimationState smooth interruption" {
 test "AnimationState settleAll" {
     var anim: AnimationState = .{};
 
-    anim.start(.palette_reveal, 1.0, 500.0, .ease_out_cubic);
-    anim.start(.thumb_crossfade, 0.8, 300.0, .linear);
+    anim.startFrom(.palette_reveal, 0.0, 1.0, 500.0, .ease_out_quad);
+    anim.startFrom(.thumb_crossfade, 0.0, 0.8, 300.0, .linear);
     try std.testing.expect(anim.hasActiveAnimations());
 
     anim.settleAll();
@@ -343,12 +316,12 @@ test "AnimationState zero duration snapping and target equal" {
     var anim: AnimationState = .{};
 
     // Duration <= 0.0 snaps immediately without activating channel
-    anim.start(.palette_reveal, 0.9, 0.0, .linear);
+    anim.startFrom(.palette_reveal, 0.0, 0.9, 0.0, .linear);
     try std.testing.expect(!anim.hasActiveAnimations());
     try std.testing.expectEqual(@as(f32, 0.9), anim.get(.palette_reveal));
 
     // Start with current == target also snaps without activating channel
-    anim.start(.palette_reveal, 0.9, 100.0, .linear);
+    anim.startFrom(.palette_reveal, 0.9, 0.9, 100.0, .linear);
     try std.testing.expect(!anim.hasActiveAnimations());
     try std.testing.expectEqual(@as(f32, 0.9), anim.get(.palette_reveal));
 
@@ -361,8 +334,8 @@ test "AnimationState zero duration snapping and target equal" {
 test "AnimationState settle single channel while other remains active" {
     var anim: AnimationState = .{};
 
-    anim.start(.palette_reveal, 1.0, 200.0, .linear);
-    anim.start(.thumb_crossfade, 0.5, 200.0, .linear);
+    anim.startFrom(.palette_reveal, 0.0, 1.0, 200.0, .linear);
+    anim.startFrom(.thumb_crossfade, 1.0, 0.5, 200.0, .linear);
     try std.testing.expect(anim.isActive(.palette_reveal));
     try std.testing.expect(anim.isActive(.thumb_crossfade));
 
@@ -399,7 +372,7 @@ test "AnimationState title_overlay channel transitions" {
     const close_ms: f32 = 200.0;
 
     // Open transition (0.0 -> 1.0)
-    anim.start(.title_overlay, 1.0, open_ms, .ease_out_quad);
+    anim.startFrom(.title_overlay, 0.0, 1.0, open_ms, .ease_out_quad);
     try std.testing.expect(anim.isActive(.title_overlay));
     try std.testing.expect(anim.hasActiveAnimations());
 
@@ -418,7 +391,7 @@ test "AnimationState title_overlay channel transitions" {
     try std.testing.expect(!anim.isActive(.title_overlay));
 
     // Close transition (1.0 -> 0.0)
-    anim.start(.title_overlay, 0.0, close_ms, .ease_out_quad);
+    anim.startFrom(.title_overlay, 1.0, 0.0, close_ms, .ease_out_quad);
     anim.tick(close_ms);
     try std.testing.expectApproxEqAbs(
         @as(f32, 0.0),

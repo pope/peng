@@ -717,15 +717,6 @@ fn handleFallbackHotReloadEvent(
 /// Phase 2: Runs the main application event processing, state updating,
 /// and rendering loop.
 fn runMainLoop(ctx: *AppGraphicsAndState) !void {
-    switch (ctx.backend) {
-        .gpu_ready => |*ready| {
-            ctx.measure_data = ui.text_utils.MeasureTextUserData{
-                .measurer = ready.resources.fontMeasurer(),
-            };
-        },
-        .software_boot => {},
-    }
-
     // Spawn IPC listener thread on the pre-locked server socket
     if (ctx.ipc_server) |srv| {
         errdefer {

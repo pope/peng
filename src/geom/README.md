@@ -16,16 +16,16 @@ This module gives every subsystem a shared vocabulary for screen and image geome
 
 All public symbols live in `src/geom/root.zig`. Every type is a plain stack value with no allocator or teardown contract.
 
-| Symbol                          | Role                                                                                                                                                                                     |
-| :------------------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PositiveDimsU32`               | Positive integer dimensions (`w`, `h`, default `800 x 600`). Provides `initClamped` and `parseWxH` (`<W>x<H>` or `<W>X<H>` with optional axis clamp).                                    |
-| `DpiScale`                      | Per-axis display scale (`x`, `y`, default `1.0`). `DpiScale.init` replaces non-positive or non-finite values with `1.0`.                                                                 |
-| `LogicalDims`, `PhysicalDims`   | Floating-point 2D sizes in logical points or physical pixels. Convert via `toPhysical` and `toLogical`. `PhysicalDims` adds `initPositive`, `asPositive`, and `toPositiveU32`.           |
-| `LogicalPoint`, `PhysicalPoint` | Floating-point 2D coordinates in logical or physical space, converting via `toPhysical` and `toLogical`.                                                                                 |
-| `Rect`, `FPoint`                | Integer scissor rectangle (`i32`) and plain 2D screen point (`f32`).                                                                                                                     |
-| `FRect`                         | Floating-point rectangle with mutating `RectCut` slicers (`cutLeft`, `cutRight`, `cutTop`, `cutBottom`), `inset`, `insetXy`, `insetEdges`, `center`, `centered`, `contains`, and `hash`. |
-| `UvRect`                        | Per-quad UV bounds (`u_min..v_max`), `alpha`, and optional `rotation_angle`, `override_zoom`, `override_pan`, and `source_dims`, with canonical `hash`.                                  |
-| `canonicalF32Bits`, `hashF32`   | Normalizes `-0.0` to `+0.0` and all NaN payloads to `0x7fc0_0000`, then feeds canonical bytes into `*std.hash.Wyhash`.                                                                   |
+| Symbol                          | Role                                                                                                                                                                           |
+| :------------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PositiveDimsU32`               | Positive integer dimensions (`w`, `h`, default `800 x 600`). Provides `initClamped` and `parseWxH` (`<W>x<H>` or `<W>X<H>` with optional axis clamp).                          |
+| `DpiScale`                      | Per-axis display scale (`x`, `y`, default `1.0`). `DpiScale.init` replaces non-positive or non-finite values with `1.0`.                                                       |
+| `LogicalDims`, `PhysicalDims`   | Floating-point 2D sizes in logical points or physical pixels. Convert via `toPhysical` and `toLogical`. `PhysicalDims` adds `initPositive`, `asPositive`, and `toPositiveU32`. |
+| `LogicalPoint`, `PhysicalPoint` | Floating-point 2D coordinates in logical or physical space. `LogicalPoint` converts via `toPhysical`.                                                                          |
+| `Rect`                          | Integer scissor rectangle (`i32`).                                                                                                                                             |
+| `FRect`                         | Floating-point rectangle with mutating `RectCut` slicers (`cutLeft`, `cutRight`), `center`, `centered`, `contains`, and `hash`.                                                |
+| `UvRect`                        | Per-quad UV bounds (`u_min..v_max`), `alpha`, and optional `rotation_angle`, `override_zoom`, `override_pan`, and `source_dims`, with canonical `hash`.                        |
+| `canonicalF32Bits`, `hashF32`   | Normalizes `-0.0` to `+0.0` and all NaN payloads to `0x7fc0_0000`, then feeds canonical bytes into `*std.hash.Wyhash`.                                                         |
 
 ## Key internals
 
@@ -33,7 +33,7 @@ All public symbols live in `src/geom/root.zig`. Every type is a plain stack valu
 
 - Scale sanitization: `toPhysical` and `toLogical` always pass `scale` through `DpiScale.init` before multiplying or dividing, preventing division by zero or NaN propagation.
 - Integer clamping in `PhysicalDims.toPositiveU32`: rejects non-positive, non-finite, and sub-pixel (`< 1.0`) axes, and clamps large finite floats to `std.math.maxInt(u24)` (`16_777_215`) so float-to-integer conversion stays exact.
-- `FRect` slicing: `cutLeft`, `cutRight`, `cutTop`, and `cutBottom` clamp the cut amount to `[0.0, available]` so widths and heights never go negative and total area is conserved. `contains` uses half-open intervals `[x, x + w)` and `[y, y + h)` and returns `false` for empty rectangles.
+- `FRect` slicing: `cutLeft` and `cutRight` clamp the cut amount to `[0.0, available]` so widths never go negative and total area is conserved. `contains` uses half-open intervals `[x, x + w)` and `[y, y + h)` and returns `false` for empty rectangles.
 - Deterministic hashing: `UvRect.hash` hashes each field with explicit presence tags for optionals instead of hashing struct memory directly. This avoids reading uninitialized padding bytes or stale union payloads when an optional resets to `null`.
 
 ## Testing

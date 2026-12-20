@@ -799,7 +799,6 @@ fn triggerSnackbarForIntent(
 ) void {
     if (!self.viewer.ui.snackbar.enabled or self.display.isHidden()) return;
     const rule = state.snackbar.findRule(intent) orelse return;
-    if (!self.viewer.ui.snackbar.isTriggerEnabled(rule.trigger)) return;
 
     const target_class: Classification = switch (intent) {
         .mark_pick => .pick,
@@ -2232,7 +2231,8 @@ test "executeIntent - server_mode hides on quit and exits on quit_server" {
     app_st.viewer.navigation.slideshow = .{ .active = .{ .interval_s = 2.0 } };
 
     // Mutate session settings (adjustments, filter, scale, overlays, nav modes)
-    app_st.viewer.viewport.setAdjustments(0.35, 1.5);
+    app_st.viewer.viewport.edits.set(.brightness, 0.35);
+    app_st.viewer.viewport.edits.set(.contrast, 1.5);
     app_st.viewer.viewport.scale_filter = .mitchell;
     app_st.viewer.viewport.fit_mode = .crop;
     app_st.viewer.ui.overlays.enable_blur = true;

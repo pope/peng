@@ -1420,17 +1420,14 @@ pub fn collectPrecacheFiles(
 
 test "ThumbCacheKey and ThumbDigest RFC 3986 URI encoding and MD5" {
     {
-        const path =
-            "/home/pope/Pictures/Dane/20200130-Dane Halo Boudoir-0026.RAF";
+        const path = "/photos/20200130-Sample Photo-0026.RAF";
         var key: ThumbCacheKey = undefined;
         try std.testing.expect(key.initFromCanonicalPath(path));
 
-        const expected_uri =
-            "file:///home/pope/Pictures/Dane/" ++
-            "20200130-Dane%20Halo%20Boudoir-0026.RAF";
+        const expected_uri = "file:///photos/20200130-Sample%20Photo-0026.RAF";
         try std.testing.expectEqualStrings(expected_uri, key.uri());
         try std.testing.expectEqualStrings(
-            "471d74bb412f63823a18d8ea393ef5c2",
+            "e022ef17fda260489e41f031463ddd15",
             &key.md5_hex,
         );
         const digest = ThumbDigest.fromCanonicalPath(path).?;

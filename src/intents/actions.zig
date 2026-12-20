@@ -48,9 +48,7 @@ pub const IpcCommandDesc = struct {
 pub const ActionMetadata = struct {
     name: []const u8,
     shortcut_text: []const u8,
-    show_in_palette: bool,
     gui_only: bool = false,
-    shortcuts: []const KeyboardShortcut,
     intent: AppIntent,
 };
 
@@ -887,9 +885,7 @@ pub const palette_action_items = blk: {
                 result[idx] = .{
                     .name = a.title,
                     .shortcut_text = a.shortcut_text,
-                    .show_in_palette = a.show_in_palette,
                     .gui_only = a.gui_only,
-                    .shortcuts = a.shortcuts,
                     .intent = intent,
                 };
                 idx += 1;
@@ -1043,7 +1039,6 @@ test "actions registry invariants and consistency" {
     // 2. Verify all palette actions have non-empty titles and valid intents
     for (palette_action_items) |item| {
         try testing.expect(item.name.len > 0);
-        try testing.expect(item.show_in_palette);
     }
 
     // 3. Verify all CLI options have valid prefixes and descriptions

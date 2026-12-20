@@ -851,7 +851,7 @@ test "UiDrawList command accumulation" {
     defer list.commands.deinit(allocator);
 
     try list.addRect(.{ .x = 10, .y = 20, .w = 100, .h = 50 }, .{
-        .background_color = theme.base,
+        .background_color = theme.surface0,
     });
     try list.pushScissor(.{ .x = 0, .y = 0, .w = 800, .h = 600 });
     try list.addText(.{ .x = 15, .y = 25, .w = 80, .h = 20 }, .{

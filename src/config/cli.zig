@@ -551,10 +551,6 @@ pub const SliceIterator = struct {
     }
 };
 
-fn parseZoomPreset(val: []const u8) ?ZoomPreset {
-    return ZoomPreset.parse(val);
-}
-
 const max_socket_path_len: usize = 104;
 
 fn isValidSocketPath(val: []const u8) bool {
@@ -762,7 +758,7 @@ pub fn parseArgsIterator(args_it: anytype, gpa: std.mem.Allocator) !ParsedArgs {
                                 }
                                 return error.MissingFlagValue;
                             };
-                            if (parseZoomPreset(val)) |mode| {
+                            if (ZoomPreset.parse(val)) |mode| {
                                 default_scale = mode;
                             } else {
                                 if (!builtin.is_test) {

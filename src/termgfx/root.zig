@@ -27,8 +27,6 @@ pub const CompressionMode = detect.CompressionMode;
 pub const createTempPreviewFile = transfer.createTempPreviewFile;
 pub const default_cell_px = detect.default_cell_px;
 pub const encodeFastPngParallelAlloc = fast_png.encodeFastPngParallelAlloc;
-pub const encodeFastPngWithBackendAlloc =
-    fast_png.encodeFastPngWithBackendAlloc;
 pub const encodeFilteredPngParallelAlloc =
     fast_png.encodeFilteredPngParallelAlloc;
 pub const encodePngParallelAlloc = fast_png.encodePngParallelAlloc;

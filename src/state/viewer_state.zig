@@ -235,7 +235,8 @@ test "ViewerState.resetToDefaults restores configured startup defaults" {
     viewer.viewport.fit_mode = .crop;
     viewer.viewport.mode = .fill;
     viewer.viewport.scale_filter = .lanczos3;
-    viewer.viewport.setAdjustments(0.4, 1.8);
+    viewer.viewport.edits.set(.brightness, 0.4);
+    viewer.viewport.edits.set(.contrast, 1.8);
     viewer.viewport.edits.set(.saturation, 0.5);
     viewer.viewport.compare_original = true;
     viewer.viewport.rotation_angle = 180.0;
@@ -354,7 +355,7 @@ test "ViewerState settleSuspendedMotion settles animations and clears motion" {
     var viewer = try ViewerState.initHeadless(allocator);
     defer viewer.deinit(allocator);
 
-    viewer.animations.start(.edit_panel, 1.0, 200.0, .ease_out_cubic);
+    viewer.animations.startFrom(.edit_panel, 0.0, 1.0, 200.0, .ease_out_quad);
     viewer.animations.setImmediate(.image_crossfade, 0.35);
     viewer.image_transition = .{
         .dissolving = .{

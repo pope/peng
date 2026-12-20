@@ -19,13 +19,6 @@ pub const WindowSetup = struct {
     initial_dpi_scale: f32,
 };
 
-/// Initialized window handle, SDL GPU device, and DPI scale factor.
-pub const GraphicsSetup = struct {
-    window: sdl.Window,
-    gpu_device: sdl.gpu.Device,
-    initial_dpi_scale: f32,
-};
-
 /// Render target format source for `initGpuResources`: either a GPU-claimed
 /// window (matching its swapchain format) or headless offscreen rendering
 /// (`.rgba8_unorm`).
@@ -1368,36 +1361,6 @@ pub fn createGpuDevice(debug_mode: bool) !sdl.gpu.Device {
     return sdl.gpu.Device.create(shader_flags, debug_mode) orelse {
         logInitErr("SDL_CreateGPUDevice Error: {s}", .{sdl.getError()});
         return error.DeviceCreationFailed;
-    };
-}
-
-/// Creates the main window and claims the GPU graphics device.
-/// Assumes SDL core and TTF subsystems have been initialized via `initSdlCore`.
-pub fn initGraphicsAndWindow(
-    window_title: [:0]const u8,
-    options: GraphicsOptions,
-) !GraphicsSetup {
-    const win_setup = try createWindowOnly(window_title, options);
-    errdefer win_setup.window.destroy();
-
-    const dev = try createGpuDevice(options.debug_mode);
-    errdefer dev.destroy();
-
-    // Claim window for GPU
-    if (!options.headless) {
-        if (!win_setup.window.claimForGpu(dev)) {
-            logInitErr(
-                "SDL_ClaimWindowForGPUDevice failed: {s}",
-                .{sdl.getError()},
-            );
-            return error.ClaimWindowFailed;
-        }
-    }
-
-    return .{
-        .window = win_setup.window,
-        .gpu_device = dev,
-        .initial_dpi_scale = win_setup.initial_dpi_scale,
     };
 }
 

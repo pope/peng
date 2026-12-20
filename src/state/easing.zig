@@ -3,8 +3,6 @@ const std = @import("std");
 /// Mathematical curve algorithms for smooth animation interpolation.
 pub const EasingType = enum {
     linear,
-    ease_out_cubic,
-    ease_in_cubic,
     ease_in_out_cubic,
     ease_out_quad,
 
@@ -14,11 +12,6 @@ pub const EasingType = enum {
         const ct = std.math.clamp(t, 0.0, 1.0);
         return switch (self) {
             .linear => ct,
-            .ease_out_cubic => blk: {
-                const inv = 1.0 - ct;
-                break :blk 1.0 - inv * inv * inv;
-            },
-            .ease_in_cubic => ct * ct * ct,
             .ease_in_out_cubic => if (ct < 0.5)
                 4.0 * ct * ct * ct
             else blk: {
@@ -49,9 +42,5 @@ test "easing midpoint monotonicity" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), EasingType.ease_in_out_cubic.eval(t), 0.0001);
 
     // Ease-out decelerates (higher at t=0.5 than linear)
-    try std.testing.expect(EasingType.ease_out_cubic.eval(t) > 0.5);
     try std.testing.expect(EasingType.ease_out_quad.eval(t) > 0.5);
-
-    // Ease-in accelerates (lower at t=0.5 than linear)
-    try std.testing.expect(EasingType.ease_in_cubic.eval(t) < 0.5);
 }

@@ -10,7 +10,6 @@ const std = @import("std");
 const types = @import("types.zig");
 
 const getPathStem = types.getPathStem;
-const isImageExtension = types.isImageExtension;
 const isJpegFile = types.isJpegFile;
 const isSupportedFile = types.isSupportedFile;
 const mapScanError = dir_scan.mapScanError;
@@ -1020,7 +1019,7 @@ test "MediaEntry - pair dupe, deinit, and accessors" {
     defer entry.deinit(allocator);
 
     try std.testing.expect(entry.isPair());
-    try std.testing.expect(!entry.isArchive());
+    try std.testing.expect(entry != .archive_entry);
     try std.testing.expectEqualStrings("DSC00941.ARW", entry.getBasename());
     try std.testing.expectEqualStrings("photos", entry.getContainerName());
     try std.testing.expectEqualStrings("photos/DSC00941.ARW", entry.getPath());

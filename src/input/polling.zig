@@ -112,38 +112,6 @@ pub const FrameInputState = struct {
     quit_request: state.QuitRequest = .none,
     win_w: f32 = 0,
     win_h: f32 = 0,
-
-    /// Converts accumulator state into a `FrameInput` record with default
-    /// peripheral queries.
-    pub fn toFrameInput(self: FrameInputState) state.FrameInput {
-        return .{
-            .win_w = self.win_w,
-            .win_h = self.win_h,
-            .scale_x = 1.0,
-            .scale_y = 1.0,
-            .mouse_x = 0.0,
-            .mouse_y = 0.0,
-            .mouse_left_down = false,
-            .mouse_left_clicked = self.mouse_left_clicked,
-            .mouse_inside = self.mouse_inside,
-            .window_minimized = self.window_minimized,
-            .window_occluded = self.window_occluded,
-            .window_needs_present = self.window_needs_present,
-            .quit_request = self.quit_request,
-            .scroll_delta_x = self.scroll_delta_x,
-            .scroll_delta_y = self.scroll_delta_y,
-            .pinch_delta = self.pinch_delta,
-            .pinch_center_x = self.pinch_center_x,
-            .pinch_center_y = self.pinch_center_y,
-            .touch_tracker = self.touch_tracker,
-            .keys_pressed = self.keys_pressed,
-            .key_modifiers = .{},
-            .text_input = self.text_input_opt,
-            .dropped_path = self.dropped_path_opt,
-            .delta_time_ms = 0.0,
-            .now_ms = 0,
-        };
-    }
 };
 
 /// Processes a single SDL event and updates the frame input accumulator state.
@@ -871,18 +839,6 @@ test "processSdlEvent pinch-to-zoom touch gesture lifecycle and hermeticity" {
     try std.testing.expectEqual(
         @as(u64, 102),
         fis.touch_tracker.active_fingers[0].finger_id,
-    );
-
-    // 6. Conversion via toFrameInput preserves touch_tracker by value
-    const frame_input = fis.toFrameInput();
-    try std.testing.expectEqual(@as(u4, 1), frame_input.touch_tracker.count);
-    try std.testing.expectEqual(
-        @as(f32, 0.0),
-        frame_input.touch_tracker.last_dist,
-    );
-    try std.testing.expectEqual(
-        @as(u64, 102),
-        frame_input.touch_tracker.active_fingers[0].finger_id,
     );
 }
 

@@ -277,13 +277,6 @@ pub const ViewportParams = struct {
         self.compare_original = !self.compare_original;
     }
 
-    /// Sets brightness in [-1.0, 1.0] and contrast in [0.0, 3.0].
-    pub fn setAdjustments(self: *ViewportParams, br: f32, co: f32) void {
-        self.edits.set(.brightness, br);
-        self.edits.set(.contrast, co);
-        self.compare_original = false;
-    }
-
     /// Rotates the viewport clockwise by 90 degrees with 360-degree
     /// normalization.
     pub fn rotateCw(self: *ViewportParams) void {
@@ -788,7 +781,9 @@ test "ViewportParams Before/After comparison lifecycle" {
     try std.testing.expect(!vp.compare_original);
 
     // Apply adjustments
-    vp.setAdjustments(0.2, 1.0);
+    vp.edits.set(.brightness, 0.2);
+    vp.edits.set(.contrast, 1.0);
+    vp.compare_original = false;
     try std.testing.expect(vp.hasAdjustments());
     try std.testing.expect(!vp.compare_original);
 
@@ -800,21 +795,27 @@ test "ViewportParams Before/After comparison lifecycle" {
     vp.toggleCompare();
     try std.testing.expect(!vp.compare_original);
 
-    // Toggle on then verify setAdjustments resets compare_original
+    // Toggle on then verify edits reset compare_original
     vp.toggleCompare();
     try std.testing.expect(vp.compare_original);
-    vp.setAdjustments(0.1, 1.1);
+    vp.edits.set(.brightness, 0.1);
+    vp.edits.set(.contrast, 1.1);
+    vp.compare_original = false;
     try std.testing.expect(!vp.compare_original);
 
-    // Toggle on then verify setAdjustments resets compare_original
+    // Toggle on then verify zeroing edits resets compare_original
     vp.toggleCompare();
     try std.testing.expect(vp.compare_original);
-    vp.setAdjustments(0.0, 1.0);
+    vp.edits.set(.brightness, 0.0);
+    vp.edits.set(.contrast, 1.0);
+    vp.compare_original = false;
     try std.testing.expect(!vp.compare_original);
     try std.testing.expect(!vp.hasAdjustments());
 
     // Toggle on then verify reset() resets compare_original
-    vp.setAdjustments(0.1, 1.2);
+    vp.edits.set(.brightness, 0.1);
+    vp.edits.set(.contrast, 1.2);
+    vp.compare_original = false;
     vp.toggleCompare();
     try std.testing.expect(vp.compare_original);
     vp.reset();
