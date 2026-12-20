@@ -328,6 +328,16 @@ pub fn build(b: *std.Build) void {
             .{ .name = "sdl", .module = sdl_module },
         },
     );
+    const window_module = createInternalModule(
+        b,
+        target,
+        optimize,
+        "src/window/root.zig",
+        &.{
+            .{ .name = "decode", .module = decode_module },
+            .{ .name = "sdl", .module = sdl_module },
+        },
+    );
     const gpu_module = createInternalModule(
         b,
         target,
@@ -443,12 +453,12 @@ pub fn build(b: *std.Build) void {
             .{ .name = "keymap", .module = keymap_module },
             .{ .name = "preview", .module = preview_module },
             .{ .name = "probe", .module = probe_module },
-            .{ .name = "sdl", .module = sdl_module },
             .{ .name = "state", .module = state_module },
             .{ .name = "thumbcache", .module = thumbcache_module },
             .{ .name = "thumbencode", .module = thumbencode_module },
             .{ .name = "triage", .module = triage_module },
             .{ .name = "vfs", .module = vfs_module },
+            .{ .name = "window", .module = window_module },
         },
     );
 
@@ -590,11 +600,11 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "geom", .module = geom_module },
                 .{ .name = "gpu", .module = gpu_module },
                 .{ .name = "intents", .module = intents_module },
-                .{ .name = "sdl", .module = sdl_module },
                 .{ .name = "state", .module = state_module },
                 .{ .name = "termgfx", .module = termgfx_module },
                 .{ .name = "tui", .module = tui_module },
                 .{ .name = "vaxis", .module = vaxis_mod },
+                .{ .name = "window", .module = window_module },
             },
         }),
         .use_llvm = use_llvm,
@@ -807,6 +817,11 @@ pub fn build(b: *std.Build) void {
             .module = decode_module,
             .step_name = "test-decode",
             .step_desc = "Run decode tests",
+        },
+        .{
+            .module = window_module,
+            .step_name = "test-window",
+            .step_desc = "Run window tests",
         },
         .{
             .module = termgfx_module,

@@ -9,12 +9,12 @@ const codecs = @import("codecs");
 const geom = @import("geom");
 const gpu = @import("gpu");
 const intents = @import("intents");
-const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
 const termgfx = @import("termgfx");
 const tui = @import("tui");
 const vaxis = @import("vaxis");
+const window = @import("window");
 
 const AdaptiveQuality = tui.quality.AdaptiveQuality;
 const AppState = app.state.AppState;
@@ -1093,7 +1093,7 @@ fn runTuiSession(init: std.process.Init, cli: TuiCliArgs.Run) !SessionExit {
 
     var term_sig = try TermSignalGuard.init(io, &loop);
     defer term_sig.deinit(io);
-    if (sdl.events.consumeTerminateSignal()) {
+    if (window.consumeTerminateSignal()) {
         return if (comptime has_posix_signals)
             .{ .signal = .TERM }
         else

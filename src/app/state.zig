@@ -1,16 +1,15 @@
 const cache = @import("cache");
 const decode = @import("decode");
-const display_mod = @import("display.zig");
 const geom = @import("geom");
 const gpu = @import("gpu");
 const input = @import("input");
 const intents = @import("intents");
 const ipc = @import("ipc");
-const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
 const thumbcache = @import("thumbcache");
 const vfs = @import("vfs");
+const window = @import("window");
 const workers_mod = @import("workers/root.zig");
 
 const ActivePaletteMode = intents.ActivePaletteMode;
@@ -20,7 +19,7 @@ const BackgroundEvent = workers_mod.BackgroundEvent;
 const CacheEntry = cache.CacheEntry;
 const DecodeMode = workers_mod.DecodeMode;
 const DecodeTelemetry = state_pkg.DecodeTelemetry;
-const DisplayState = display_mod.DisplayState;
+const DisplayState = window.DisplayState;
 const EventWaker = workers_mod.EventWaker;
 const FrameMetrics = state_pkg.FrameMetrics;
 const ImageCache = cache.ImageCache;
@@ -36,8 +35,8 @@ const PairStreamTarget = vfs.PairStreamTarget;
 const PhysicalDims = geom.PhysicalDims;
 const PreparedGpuUpload = gpu.PreparedGpuUpload;
 const ScrollCadence = state_pkg.ScrollCadence;
-const startTextInput = display_mod.startTextInput;
-const stopTextInput = display_mod.stopTextInput;
+const startTextInput = window.startTextInput;
+const stopTextInput = window.stopTextInput;
 const TextureUploadId = state_pkg.TextureUploadId;
 const TestGpu = gpu.testing.TestGpu;
 const ThumbCacheConfig = thumbcache.ThumbCacheConfig;
@@ -798,7 +797,7 @@ pub const AppState = struct {
     /// Computes the event-loop wait strategy for `pollFrameInput`.
     /// Active visual motion on a visible GPU window returns `.poll` so
     /// swapchain VSync paces high-refresh displays natively; background worker
-    /// waiting uses an 8ms timeout woken immediately via `sdl.pushWakeEvent()`.
+    /// waiting uses an 8ms timeout woken via `window.pushWakeEvent()`.
     pub fn computeFrameWaitStrategy(
         self: *const AppState,
         cur_win_w: f32,
@@ -911,7 +910,7 @@ pub const AppState = struct {
 
             switch (self.display.backend()) {
                 .headless => {},
-                .windowed => |w| w.handle.releaseFromGpu(dev.toSdl()),
+                .windowed => |w| w.handle.toSdl().releaseFromGpu(dev.toSdl()),
             }
 
             self.cache.deinit(self.allocator, dev);
@@ -1372,7 +1371,7 @@ pub const AppState = struct {
                 win.is_occluded = false;
                 if (win.screensaver_inhibited) {
                     win.screensaver_inhibited = false;
-                    if (!sdl.enableScreenSaver()) {
+                    if (!window.enableScreenSaver()) {
                         std.log.warn(
                             "SDL_EnableScreenSaver failed: {s}",
                             .{decode.lastError()},
@@ -2739,7 +2738,7 @@ test "AppState.computeFrameWaitStrategy paces motion and sleeps slideshow" {
     );
 
     // 2. Settled animation + background worker busy uses 8ms timeout (woken
-    // immediately via sdl.pushWakeEvent), NOT unthrottled .poll
+    // immediately via window.pushWakeEvent), NOT unthrottled .poll
     state.viewer.animations.settleAll();
     try std.testing.expect(!state.hasVisualMotion(1024.0, 768.0));
     state.workers.active_threads.store(1, .release);
@@ -2788,7 +2787,7 @@ test "AppState.computeFrameWaitStrategy polls visible GPU window on motion" {
     state.display = .{
         .visible = .{
             .windowed = .{
-                .handle = win_setup.window,
+                .handle = .fromSdl(win_setup.window),
             },
         },
     };

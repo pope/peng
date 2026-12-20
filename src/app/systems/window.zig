@@ -1,9 +1,9 @@
 const app_state = @import("../state.zig");
 const context = @import("context.zig");
-const sdl = @import("sdl");
 const state_pkg = @import("state");
 const std = @import("std");
 const vfs = @import("vfs");
+const window = @import("window");
 
 const AppState = app_state.AppState;
 const FrameContext = context.FrameContext;
@@ -119,7 +119,7 @@ pub fn sysSyncWindow(ctx: FrameContext) void {
                 }
 
                 win.syncScreensaverInhibition(shouldInhibitScreensaver(state));
-                const desired_cursor: sdl.SystemCursor =
+                const desired_cursor: window.CursorKind =
                     if (state.viewer.ui.interaction.isPointerOverInteractive())
                         .pointer
                     else

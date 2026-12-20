@@ -10,7 +10,7 @@ unidirectional frame pipeline.
 `app` coordinates domain state, asynchronous I/O, image decoding, cache
 management, IPC command execution, and GPU texture uploads. It bridges pure
 data models (`state`, `intents`, `vfs`, `ipc`) with engine and hardware
-wrappers (`cache`, `gpu`, `sdl`, `thumbencode`, `preview`, `input`).
+wrappers (`cache`, `decode`, `gpu`, `input`, `preview`, `thumbencode`, `window`).
 
 `app` intentionally excludes frontend presentation and CLI parsing:
 
@@ -26,7 +26,7 @@ wrappers (`cache`, `gpu`, `sdl`, `thumbencode`, `preview`, `input`).
 | Layer               | Modules                                                                             |
 | :------------------ | :---------------------------------------------------------------------------------- |
 | Pure domain         | `geom`, `intents`, `ipc`, `keymap`, `probe`, `state`, `thumbcache`, `triage`, `vfs` |
-| Engine and hardware | `cache`, `gpu`, `input`, `preview`, `sdl`, `thumbencode`                            |
+| Engine and hardware | `cache`, `decode`, `gpu`, `input`, `preview`, `thumbencode`, `window`               |
 
 `app` never imports GUI layout, terminal frontend, or CLI configuration
 packages. Any host loop drives `app` by initializing `AppState`, draining

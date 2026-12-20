@@ -607,7 +607,7 @@ const AppGraphicsAndState = struct {
         if (!parsed.headless) {
             self.state.display.backendPtr().* = .{
                 .windowed = .{
-                    .handle = self.window,
+                    .handle = .fromSdl(self.window),
                     .pixel_format = sdl.PixelFormat.rgba32,
                     .is_fullscreen = false,
                     .is_borderless = parsed.windowless,

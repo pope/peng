@@ -1,6 +1,6 @@
 const events = @import("events.zig");
-const sdl = @import("sdl");
 const std = @import("std");
+const window = @import("window");
 
 /// Cooperative cancellation token shared with background worker tasks.
 /// Unifies application-shutdown (`exiting`), global cache generation,
@@ -58,7 +58,7 @@ pub const EventWaker = union(enum) {
     pub fn wake(self: EventWaker) void {
         switch (self) {
             .none => {},
-            .sdl => _ = sdl.events.pushUserEvent(),
+            .sdl => window.pushWakeEvent(),
             .callback => |cb| cb.wake_fn(cb.ctx),
         }
     }

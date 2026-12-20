@@ -211,7 +211,7 @@ pub fn updateFrame(
     else
         app_state.display.visibleWindow();
     const frame_target: FrameTarget = if (target_window) |win|
-        .{ .window = win }
+        .{ .window = win.toSdl() }
     else
         .{ .headless = input.logicalWinDims().toPhysical(input.dpiScale()) };
     var fm = resources.fontMeasurer();

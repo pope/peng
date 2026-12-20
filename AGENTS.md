@@ -9,15 +9,16 @@ ______________________________________________________________________
 
 - `zig build` — Build `peng`, `peng-tui`, `peng-msg`, `peng-preview`, and
   `peng-precache`.
-- `zig build test-unit` — Fast unit suite across all 25 modules (`flagparse`,
+- `zig build test-unit` — Fast unit suite across all 26 modules (`flagparse`,
   `geom`, `probe`, `vfs`, `triage`, `palette`, `sdl`, `deflate`, `codecs`,
-  `decode`, `gpu`, `state`, `cache`, `thumbencode`, `preview`, `app`, `ui`,
-  `tui`, `intents`, `config`, `keymap`, `input`, `ipc`, `thumbcache`,
+  `decode`, `window`, `gpu`, `state`, `cache`, `thumbencode`, `preview`, `app`,
+  `ui`, `tui`, `intents`, `config`, `keymap`, `input`, `ipc`, `thumbcache`,
   `termgfx`). Supports `-Dtest-filter=<substr>` (repeatable).
-- `zig build test-<mod>` — Isolated module tests (all 25 modules: `flagparse`,
+- `zig build test-<mod>` — Isolated module tests (all 26 modules: `flagparse`,
   `geom`, `probe`, `vfs`, `triage`, `palette`, `thumbcache`, `sdl`, `deflate`,
-  `codecs`, `decode`, `termgfx`, `tui`, `cache`, `thumbencode`, `preview`,
-  `state`, `gpu`, `ui`, `ipc`, `app`, `intents`, `config`, `keymap`, `input`).
+  `codecs`, `decode`, `window`, `termgfx`, `tui`, `cache`, `thumbencode`,
+  `preview`, `state`, `gpu`, `ui`, `ipc`, `app`, `intents`, `config`, `keymap`,
+  `input`).
   Supports `-Dtest-filter=<substr>`.
 - `zig build fuzz --fuzz[=10K]` — Run all registered `std.testing.fuzz`
   (`std.testing.Smith`) targets with LLVM coverage enabled automatically
@@ -62,7 +63,7 @@ ______________________________________________________________________
 ## 3. Frame Pipeline & Acyclic Package Boundaries (`src/`)
 
 - **Module Map & Per-Module Docs**:
-  - Read [`src/README.md`](src/README.md) for the 25-module layer DAG, direct
+  - Read [`src/README.md`](src/README.md) for the 26-module layer DAG, direct
     `build.zig` dependencies, and 7 composition roots (`src/*.zig`).
   - Read the relevant `src/<mod>/README.md` before changing a module's public
     API or boundaries, and update it when public APIs, dependencies, or

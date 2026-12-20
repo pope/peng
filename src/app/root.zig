@@ -3,7 +3,6 @@
 //! Encapsulates domain sub-states, background event handling, file I/O,
 //! IPC protocol handling, image decoding pipelines, and system update passes.
 
-const display = @import("display.zig");
 const events = @import("events.zig");
 pub const state = @import("state.zig");
 pub const systems = @import("systems/root.zig");
@@ -15,7 +14,6 @@ pub const workers = @import("workers/root.zig");
 pub const drainWorkerEvents = events.drainWorkerEvents;
 
 test {
-    _ = display;
     _ = events;
     _ = state;
     _ = systems;
