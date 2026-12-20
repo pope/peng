@@ -1,5 +1,4 @@
 const geom = @import("geom");
-const gpu_pkg = @import("gpu");
 const intents = @import("intents");
 const palette_pkg = @import("palette");
 const state = @import("state");
@@ -18,7 +17,7 @@ const OverlayState = state.OverlayState;
 const PaletteState = palette_pkg.PaletteState;
 const SlideshowMode = state.SlideshowMode;
 const SnackbarDisplay = state.SnackbarDisplay;
-const TextureRef = gpu_pkg.TextureRef;
+const TextureHandle = state.TextureHandle;
 const ThumbnailInfo = state.ThumbnailInfo;
 const UiRenderMetricsSnapshot = state.UiRenderMetricsSnapshot;
 const UvRect = geom.UvRect;
@@ -29,7 +28,7 @@ const VisibleState = state.VisibleState;
 
 /// Read-only GPU thumbnail snapshot projected for UI rendering.
 pub const UiThumbnailSnapshot = struct {
-    texture: TextureRef,
+    texture: TextureHandle,
     uv: UvRect,
     info: ThumbnailInfo,
 };
@@ -47,7 +46,7 @@ pub const UiAssetView = union(enum) {
         decode: DecodeTelemetry,
     },
     gpu: struct {
-        texture: TextureRef,
+        texture: TextureHandle,
         w: f32,
         h: f32,
         mime_type: []const u8,

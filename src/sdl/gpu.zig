@@ -178,6 +178,13 @@ pub const Texture = struct {
         return @intFromPtr(self.ptr);
     }
 
+    /// Reconstructs a texture handle from an opaque numeric identity produced
+    /// by `id()`. Returns `null` when `raw` is zero.
+    pub fn fromId(raw: usize) ?Texture {
+        if (raw == 0) return null;
+        return .{ .ptr = @ptrFromInt(raw) };
+    }
+
     /// Compares two texture handles for pointer equality.
     pub fn eql(self: Texture, other: Texture) bool {
         return self.ptr == other.ptr;

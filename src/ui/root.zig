@@ -15,9 +15,6 @@ pub const layout = @import("layout.zig");
 /// Command palette modal and quick-action menu rendering.
 pub const palette = @import("palette.zig");
 
-/// Immediate-mode UI draw commands to GPU vertex batch translator.
-pub const renderer = @import("renderer.zig");
-
 /// Image metadata, histogram, and statistics display overlay.
 pub const stats = @import("stats.zig");
 
@@ -53,7 +50,6 @@ test {
     _ = hash;
     _ = layout;
     _ = palette;
-    _ = renderer;
     _ = stats;
     _ = text_utils;
     _ = theme;

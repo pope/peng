@@ -24,6 +24,27 @@ pub const TextureUploadId = enum(u64) {
     _,
 };
 
+/// Pure-Zig opaque GPU texture handle paired with its monotonic upload
+/// identity, allowing `ui` draw lists to reference textures without importing
+/// `gpu` or `sdl`.
+pub const TextureHandle = struct {
+    raw: usize,
+    upload_id: TextureUploadId = .none,
+
+    /// Wraps a static or synthetic texture handle with `.none` identity.
+    pub inline fn static(raw: usize) TextureHandle {
+        return .{ .raw = raw, .upload_id = .none };
+    }
+
+    /// Compares two texture handles by raw identity and upload id.
+    pub inline fn eql(self: TextureHandle, other: TextureHandle) bool {
+        return self.raw == other.raw and self.upload_id == other.upload_id;
+    }
+};
+
+/// Nominal 64-bit Wyhash digest identifying a whole rendered window frame.
+pub const FrameHash = enum(u64) { _ };
+
 /// Tagged union representing the visibility state of the current view.
 /// Distinguishes empty directories, active filtered empty states, and valid
 /// image selections.

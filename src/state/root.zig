@@ -5,6 +5,7 @@
 //! Has zero dependencies on UI rendering or app logic.
 
 pub const animation_state = @import("animation_state.zig");
+pub const draw_list = @import("draw_list.zig");
 pub const easing = @import("easing.zig");
 pub const interaction = @import("interaction.zig");
 pub const navigation = @import("navigation.zig");
@@ -49,6 +50,7 @@ pub const EditPanelState = types.EditPanelState;
 pub const FloatingPanel = types.FloatingPanel;
 pub const FloatingPanelKind = interaction.FloatingPanelKind;
 pub const FloatingPanelRects = interaction.FloatingPanelRects;
+pub const FrameHash = types.FrameHash;
 pub const FrameInput = types.FrameInput;
 pub const FrameMetrics = telemetry.FrameMetrics;
 pub const FrameMetricsSnapshot = telemetry.FrameMetricsSnapshot;
@@ -86,6 +88,7 @@ pub const SnackbarRule = snackbar.SnackbarRule;
 pub const SnackbarState = snackbar.SnackbarState;
 pub const SnackbarTrigger = snackbar.SnackbarTrigger;
 pub const StatsSummary = telemetry.StatsSummary;
+pub const TextureHandle = types.TextureHandle;
 pub const TextureUploadId = types.TextureUploadId;
 pub const ThumbnailInfo = telemetry.ThumbnailInfo;
 pub const ThumbnailSource = telemetry.ThumbnailSource;
@@ -112,6 +115,7 @@ pub const ZoomPhase = viewport.ZoomPhase;
 
 test {
     _ = animation_state;
+    _ = draw_list;
     _ = easing;
     _ = interaction;
     _ = navigation;

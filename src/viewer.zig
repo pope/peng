@@ -1,4 +1,5 @@
 const app = @import("app");
+const geom = @import("geom");
 const gpu = @import("gpu");
 const input_pkg = @import("input");
 const sdl = @import("sdl");
@@ -7,12 +8,67 @@ const std = @import("std");
 const ui = @import("ui");
 
 const AppState = app.state.AppState;
+const FontMeasurer = gpu.text_cache.FontMeasurer;
 const FrameTarget = gpu.pass.FrameTarget;
+const LogicalDims = geom.LogicalDims;
 const MeasureTextUserData = ui.text_utils.MeasureTextUserData;
+const PacketBuildContext = gpu.pass.PacketBuildContext;
+const RenderPacket = gpu.pass.RenderPacket;
 const RenderResources = gpu.graphics.RenderResources;
 const SoftwarePresenter = sdl.SoftwarePresenter;
 const UiViewModel = ui.UiViewModel;
 const VisibleState = state_pkg.VisibleState;
+
+fn fontHasPrimary(ctx: *const anyopaque) bool {
+    const fm: *const FontMeasurer = @ptrCast(@alignCast(ctx));
+    return fm.hasPrimaryFont();
+}
+
+fn fontMeasure(
+    ctx: *const anyopaque,
+    font_id: usize,
+    target_size: f32,
+    text: []const u8,
+) LogicalDims {
+    const fm: *const FontMeasurer = @ptrCast(@alignCast(ctx));
+    return fm.measure(font_id, target_size, text);
+}
+
+fn fontMeasurePrefix(
+    ctx: *const anyopaque,
+    font_id: usize,
+    target_size: f32,
+    text: []const u8,
+    max_w: f32,
+) ?ui.text_utils.MeasuredSpan {
+    const fm: *const FontMeasurer = @ptrCast(@alignCast(ctx));
+    const m = fm.measurePrefix(font_id, target_size, text, max_w) orelse
+        return null;
+    return .{ .len = m.len, .w = m.w };
+}
+
+fn fontMeasureSuffix(
+    ctx: *const anyopaque,
+    font_id: usize,
+    target_size: f32,
+    text: []const u8,
+    max_w: f32,
+) ?ui.text_utils.MeasuredSpan {
+    const fm: *const FontMeasurer = @ptrCast(@alignCast(ctx));
+    const m = fm.measureSuffix(font_id, target_size, text, max_w) orelse
+        return null;
+    return .{ .len = m.len, .w = m.w };
+}
+
+fn wrapFontMeasurer(fm: *const FontMeasurer) ui.text_utils.TextMeasurer {
+    return .{
+        .ctx = fm,
+        .has_primary_font = fontHasPrimary,
+        .measure = fontMeasure,
+        .measure_prefix = fontMeasurePrefix,
+        .measure_suffix = fontMeasureSuffix,
+    };
+}
 
 /// Main frame update function encapsulated within the hot-reloadable
 /// viewer library.
@@ -20,7 +76,6 @@ pub fn updateFrame(
     app_state: *AppState,
     window: sdl.Window,
     resources_opt: ?*RenderResources,
-    measure_data: *MeasureTextUserData,
     sw_presenter: ?*SoftwarePresenter,
     parsed_headless: bool,
     parsed_test_mode: bool,
@@ -158,20 +213,56 @@ pub fn updateFrame(
         .{ .window = win }
     else
         .{ .headless = input.logicalWinDims().toPhysical(input.dpiScale()) };
-    const pass_result = ui.layout.renderFrame(
+    var fm = resources.fontMeasurer();
+    fm.dpi_scale = input.dpiScale().x;
+    var measure_data: MeasureTextUserData = .{
+        .measurer = wrapFontMeasurer(&fm),
+    };
+    const built = try ui.layout.buildFrame(
         &app_state.viewer.ui.interaction,
         ui_model,
-        resources,
         input,
+        frame_allocator,
+        &measure_data,
+        resources.text_cache.atlas_revision,
+    );
+    const RenderContext = struct {
+        const Self = @This();
+        view_params: state_pkg.ViewportParams,
+        render_commands: []const state_pkg.draw_list.UiCommand,
+
+        fn buildPacket(
+            ctx: Self,
+            build_ctx: PacketBuildContext,
+        ) anyerror!RenderPacket {
+            return gpu.ui_packet.buildRenderPacket(
+                ctx.view_params,
+                build_ctx,
+                ctx.render_commands,
+            );
+        }
+    };
+    const force_present = was_hidden or input.window_needs_present;
+    const pass_result = gpu.pass.executeFrame(
+        resources,
+        ui_model.viewport,
         app_state.allocator,
         frame_allocator,
-        measure_data,
         .{
             .target = frame_target,
             .scale = input.dpiScale(),
+            .needs_blur = built.needs_blur,
             .capture_filename = capture_filename,
+            .cache_policy = if (force_present)
+                .{ .force_and_record = built.frame_hash }
+            else
+                .{ .skip_if_matching = built.frame_hash },
         },
-        was_hidden or input.window_needs_present,
+        RenderContext{
+            .view_params = ui_model.viewport,
+            .render_commands = built.draw_list.commands.items,
+        },
+        RenderContext.buildPacket,
     ) catch |err| {
         app_state.handleScreenshotPostRender(err);
         return err;
@@ -502,7 +593,10 @@ fn projectImageSnapshot(
             .decode = a.cpu.decode,
         } },
         .gpu => |g| .{ .gpu = .{
-            .texture = gpu.TextureRef.uploaded(g.gpu_texture, g.upload_id),
+            .texture = gpu.TextureRef.uploaded(
+                g.gpu_texture,
+                g.upload_id,
+            ).toHandle(),
             .w = g.w,
             .h = g.h,
             .mime_type = g.mime_type,
@@ -518,7 +612,7 @@ fn projectImageSnapshot(
                 .texture = gpu.TextureRef.uploaded(
                     thumb.texture,
                     thumb.upload_id,
-                ),
+                ).toHandle(),
                 .uv = entry.computeThumbnailUvRect(
                     thumb.info,
                     auth,
@@ -688,7 +782,6 @@ export fn viewerUpdate(
     app_state: *AppState,
     window: sdl.Window,
     resources_opt: ?*RenderResources,
-    measure_data: *MeasureTextUserData,
     sw_presenter: ?*SoftwarePresenter,
     parsed_headless: bool,
     parsed_test_mode: bool,
@@ -699,7 +792,6 @@ export fn viewerUpdate(
         app_state,
         window,
         resources_opt,
-        measure_data,
         sw_presenter,
         parsed_headless,
         parsed_test_mode,

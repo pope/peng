@@ -9,7 +9,6 @@ const state_pkg = @import("state");
 const std = @import("std");
 const thumbcache = @import("thumbcache");
 const thumbencode = @import("thumbencode");
-const ui = @import("ui");
 // ziglint-ignore: Z028
 const viewer = if (!build_options.hot_reload) @import("viewer") else struct {};
 
@@ -27,7 +26,6 @@ const LibViewer = struct {
         app_state: *app.state.AppState,
         window: sdl.Window,
         resources: ?*gpu.graphics.RenderResources,
-        measure_data: *ui.text_utils.MeasureTextUserData,
         sw_presenter: ?*sdl.SoftwarePresenter,
         parsed_headless: bool,
         parsed_test_mode: bool,
@@ -309,7 +307,6 @@ const AppGraphicsAndState = struct {
     backend: GraphicsBackend,
     profiler: StartupProfiler,
     state: app.state.AppState,
-    measure_data: ui.text_utils.MeasureTextUserData,
     ipc_server: ?*ipc.IpcServer,
 
     /// Releases all application resources, closes IPC server, tears down
@@ -381,9 +378,6 @@ const AppGraphicsAndState = struct {
         self.state.gpu_state.setUnpackPipeline(
             self.backend.gpu_ready.resources.unpack_compute_pipeline.get(),
         );
-        self.measure_data = .{
-            .measurer = self.backend.gpu_ready.resources.fontMeasurer(),
-        };
         self.profiler.logDur(
             self.io,
             "gpu_handoff_claim_and_res",
@@ -560,7 +554,6 @@ const AppGraphicsAndState = struct {
         self.io = proc_init.io;
         self.parsed = parsed;
         self.profiler = profiler;
-        self.measure_data = .{ .measurer = .empty };
         self.ipc_server = null;
         try self.state.initInPlace(gpa, proc_init.io, .{
             .defaults = defaults,
@@ -677,9 +670,6 @@ const AppGraphicsAndState = struct {
         self.state.gpu_state.setUnpackPipeline(
             self.backend.gpu_ready.resources.unpack_compute_pipeline.get(),
         );
-        self.measure_data = .{
-            .measurer = self.backend.gpu_ready.resources.fontMeasurer(),
-        };
         self.profiler.log(proc_init.io, "sync_gpu_ready");
         self.ipc_server = pre_ipc_server;
         pre_ipc_server = null;
@@ -787,7 +777,6 @@ fn runMainLoop(ctx: *AppGraphicsAndState) !void {
                     &ctx.state,
                     ctx.window,
                     res_ptr,
-                    &ctx.measure_data,
                     sw_ptr,
                     ctx.parsed.headless,
                     ctx.parsed.test_mode,
@@ -828,7 +817,6 @@ fn runMainLoop(ctx: *AppGraphicsAndState) !void {
                 &ctx.state,
                 ctx.window,
                 res_ptr,
-                &ctx.measure_data,
                 sw_ptr,
                 ctx.parsed.headless,
                 ctx.parsed.test_mode,

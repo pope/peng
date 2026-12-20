@@ -108,6 +108,11 @@ pub const TextureRef = struct {
     pub inline fn rawHandle(self: TextureRef) usize {
         return self.tex.id();
     }
+
+    /// Converts this GPU texture reference into a pure-Zig `TextureHandle`.
+    pub inline fn toHandle(self: TextureRef) state.TextureHandle {
+        return .{ .raw = self.tex.id(), .upload_id = self.upload_id };
+    }
 };
 
 /// Appends image viewer vertex geometry for the current image texture, applying

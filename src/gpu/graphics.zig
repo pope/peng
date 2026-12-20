@@ -140,9 +140,6 @@ const sdf_vertex_buf_descs = [_]sdl.gpu.VertexBufferDescription{
     },
 };
 
-/// Nominal 64-bit Wyhash digest identifying a whole rendered window frame.
-pub const FrameHash = enum(u64) { _ };
-
 /// Nominal 64-bit Wyhash digest identifying the Pass 1 base scene stored in
 /// `BlurResources.Textures`.
 pub const BaseSceneHash = enum(u64) { _ };
@@ -631,15 +628,15 @@ pub const OffscreenTarget = union(enum) {
 /// Tracks the last presented swapchain frame signature so redundant no-op
 /// frames can skip GPU work and swapchain acquisition.
 pub const PresentedFrameCache = struct {
-    last_hash: ?FrameHash = null,
+    last_hash: ?state.FrameHash = null,
 
     /// Returns `true` when `hash` matches the last presented frame.
-    pub fn matches(self: PresentedFrameCache, hash: FrameHash) bool {
+    pub fn matches(self: PresentedFrameCache, hash: state.FrameHash) bool {
         return self.last_hash != null and self.last_hash.? == hash;
     }
 
     /// Records `hash` as the most recently presented swapchain frame.
-    pub fn record(self: *PresentedFrameCache, hash: FrameHash) void {
+    pub fn record(self: *PresentedFrameCache, hash: state.FrameHash) void {
         self.last_hash = hash;
     }
 
@@ -1008,6 +1005,8 @@ pub const RenderResources = struct {
         return .{
             .last_ui_vertex_count = self.metrics.last_ui_vertex_count,
             .last_ui_batch_count = self.metrics.last_ui_batch_count,
+            .atlas_size = text_cache.atlas_size,
+            .atlas_max_pages = text_cache.max_font_size_pages,
             .atlas_shelf_x = self.text_cache.packer.cur_x,
             .atlas_shelf_y = self.text_cache.packer.cur_y,
             .atlas_used_h = self.text_cache.usedHeight(),

@@ -1,20 +1,18 @@
 //! Deterministic whole-frame draw-list hashing for immediate-mode UI caching.
 
 const geom = @import("geom");
-const gpu_pkg = @import("gpu");
-const renderer = @import("renderer.zig");
 const state = @import("state");
 const std = @import("std");
 const theme = @import("theme.zig");
 
 const Color = theme.Color;
-const CornerRadius = renderer.CornerRadius;
+const CornerRadius = state.draw_list.CornerRadius;
 const DpiScale = geom.DpiScale;
-const FrameHash = gpu_pkg.graphics.FrameHash;
+const FrameHash = state.FrameHash;
 const hashF32 = geom.hashF32;
 const LogicalDims = geom.LogicalDims;
-const UiCommand = renderer.UiCommand;
-const UiDrawList = renderer.UiDrawList;
+const UiCommand = state.draw_list.UiCommand;
+const UiDrawList = state.draw_list.UiDrawList;
 const ViewportParams = state.ViewportParams;
 
 fn hashColor(hasher: *std.hash.Wyhash, c: Color) void {
@@ -110,8 +108,7 @@ pub fn computeDrawListHash(
                 hasher.update(std.mem.asBytes(&cfg.font_id));
             },
             .image => |cfg| {
-                const handle = cfg.texture.rawHandle();
-                hasher.update(std.mem.asBytes(&handle));
+                hasher.update(std.mem.asBytes(&cfg.texture.raw));
                 const upload_id_raw: u64 = @backingInt(cfg.texture.upload_id);
                 hasher.update(std.mem.asBytes(&upload_id_raw));
                 cfg.uv.hash(&hasher);

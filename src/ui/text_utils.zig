@@ -1,13 +1,73 @@
 const geom = @import("geom");
-const gpu_pkg = @import("gpu");
 const std = @import("std");
 
-const FontMeasurer = gpu_pkg.text_cache.FontMeasurer;
 const LogicalDims = geom.LogicalDims;
+
+/// Prefix or suffix measurement result in bytes and logical pixels.
+pub const MeasuredSpan = struct {
+    len: usize,
+    w: f32,
+};
+
+/// Backend-agnostic font measurement callback table passed into UI layout and
+/// truncation helpers without exposing `gpu` or `sdl` types.
+pub const TextMeasurer = struct {
+    ctx: *const anyopaque = &empty_ctx,
+    has_primary_font: *const fn (ctx: *const anyopaque) bool =
+        emptyHasPrimaryFont,
+    measure: *const fn (
+        ctx: *const anyopaque,
+        font_id: usize,
+        target_size: f32,
+        text: []const u8,
+    ) LogicalDims = emptyMeasure,
+    measure_prefix: *const fn (
+        ctx: *const anyopaque,
+        font_id: usize,
+        target_size: f32,
+        text: []const u8,
+        max_w: f32,
+    ) ?MeasuredSpan = emptyMeasureSpan,
+    measure_suffix: *const fn (
+        ctx: *const anyopaque,
+        font_id: usize,
+        target_size: f32,
+        text: []const u8,
+        max_w: f32,
+    ) ?MeasuredSpan = emptyMeasureSpan,
+
+    const empty_ctx: u8 = 0;
+
+    fn emptyHasPrimaryFont(_: *const anyopaque) bool {
+        return false;
+    }
+
+    fn emptyMeasure(
+        _: *const anyopaque,
+        _: usize,
+        _: f32,
+        _: []const u8,
+    ) LogicalDims {
+        return .{ .w = 0, .h = 0 };
+    }
+
+    fn emptyMeasureSpan(
+        _: *const anyopaque,
+        _: usize,
+        _: f32,
+        _: []const u8,
+        _: f32,
+    ) ?MeasuredSpan {
+        return null;
+    }
+
+    /// Default empty measurer for headless tests without loaded TTFs.
+    pub const empty: TextMeasurer = .{};
+};
 
 /// Font measurement context passed to UI layout and truncation helpers.
 pub const MeasureTextUserData = struct {
-    measurer: FontMeasurer = .empty,
+    measurer: TextMeasurer = .empty,
 };
 
 /// Measures text pixel width and height for layout element sizing.
@@ -25,6 +85,7 @@ pub fn measureText(
 
     const target_size = @as(f32, @floatFromInt(font_size));
     const dims = data.measurer.measure(
+        data.measurer.ctx,
         font_id,
         target_size,
         clean_text,
@@ -49,14 +110,19 @@ pub fn truncateFilenameMiddle(
     font_size: u16,
     data: *const MeasureTextUserData,
 ) TruncatedFilename {
-    if (!data.measurer.hasPrimaryFont()) return .{
+    if (!data.measurer.has_primary_font(data.measurer.ctx)) return .{
         .display = text,
         .head_len = text.len,
         .tail_start_idx = text.len,
     };
     const target_size = @as(f32, @floatFromInt(font_size));
 
-    const size = data.measurer.measure(0, target_size, text);
+    const size = data.measurer.measure(
+        data.measurer.ctx,
+        0,
+        target_size,
+        text,
+    );
     if (size.w <= max_w) {
         return .{
             .display = text,
@@ -65,7 +131,12 @@ pub fn truncateFilenameMiddle(
         };
     }
 
-    const dots_size = data.measurer.measure(0, target_size, "...");
+    const dots_size = data.measurer.measure(
+        data.measurer.ctx,
+        0,
+        target_size,
+        "...",
+    );
     const available_w = max_w - dots_size.w;
     if (available_w <= 0) return .{
         .display = "...",
@@ -77,7 +148,13 @@ pub fn truncateFilenameMiddle(
 
     var head_len: usize = 0;
     var head_w: f32 = 0.0;
-    if (data.measurer.measurePrefix(0, target_size, text, half_w)) |m| {
+    if (data.measurer.measure_prefix(
+        data.measurer.ctx,
+        0,
+        target_size,
+        text,
+        half_w,
+    )) |m| {
         head_len = m.len;
         head_w = m.w;
         while (head_len > 0 and head_len < text.len and
@@ -89,7 +166,8 @@ pub fn truncateFilenameMiddle(
 
     const tail_available_w = available_w - head_w;
 
-    const tail_len: usize = if (data.measurer.measureSuffix(
+    const tail_len: usize = if (data.measurer.measure_suffix(
+        data.measurer.ctx,
         0,
         target_size,
         text[head_len..],
@@ -151,7 +229,8 @@ pub fn truncateDirectory(
     if (available_w <= 0) return "...";
 
     const target_size = @as(f32, @floatFromInt(font_size));
-    const best_len: usize = if (data.measurer.measureSuffix(
+    const best_len: usize = if (data.measurer.measure_suffix(
+        data.measurer.ctx,
         0,
         target_size,
         text,

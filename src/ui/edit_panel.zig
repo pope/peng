@@ -6,7 +6,6 @@
 const geom = @import("geom");
 const intents = @import("intents");
 const palette = @import("palette");
-const renderer = @import("renderer.zig");
 const state = @import("state");
 const std = @import("std");
 const text_utils = @import("text_utils.zig");
@@ -17,7 +16,7 @@ const EditParam = intents.EditParam;
 const FRect = geom.FRect;
 const measureText = text_utils.measureText;
 const MeasureTextUserData = text_utils.MeasureTextUserData;
-const UiDrawList = renderer.UiDrawList;
+const UiDrawList = state.draw_list.UiDrawList;
 const UiViewModel = view_model.UiViewModel;
 const withAlpha = theme.withAlpha;
 
@@ -225,7 +224,7 @@ pub fn renderEditPanel(
     const is_comparing = vp.compare_original;
 
     try list.pushScissor(panel_rect);
-    defer list.popScissor() catch {};
+    defer list.popScissor();
 
     try list.addRect(panel_rect, .{
         .background_color = withAlpha(theme.mantle, progress),
@@ -380,7 +379,7 @@ pub fn renderEditPanel(
     );
 
     try list.pushScissor(scroll_rect);
-    defer list.popScissor() catch {};
+    defer list.popScissor();
 
     var cur_y = scroll_rect.y + interaction.edit_scroll_y;
     const active_sl = ui_model.active_slider;

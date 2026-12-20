@@ -26,6 +26,10 @@ pub const render_image = @import("render_image.zig");
 /// Hash-based glyph and text texture caching with LRU eviction.
 pub const text_cache = @import("text_cache.zig");
 
+/// Pass 1 translator from pure-Zig `state.draw_list` commands to
+/// `RenderPacket` batches and vertices.
+pub const ui_packet = @import("ui_packet.zig");
+
 /// Submodule handling texture staging, compute unpack, and GPU uploads.
 pub const upload = @import("upload.zig");
 
@@ -82,5 +86,6 @@ test {
     _ = readback;
     _ = render_image;
     _ = text_cache;
+    _ = ui_packet;
     _ = upload;
 }

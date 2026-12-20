@@ -1,7 +1,6 @@
 const geom = @import("geom");
 const intents = @import("intents");
 const palette_pkg = @import("palette");
-const renderer = @import("renderer.zig");
 const state = @import("state");
 const std = @import("std");
 const text_utils = @import("text_utils.zig");
@@ -22,11 +21,11 @@ const palette_action_items = intents.actions.palette_action_items;
 const PaletteState = palette_pkg.PaletteState;
 const partitionHighlightedText = palette_pkg.partitionHighlightedText;
 const remapMiddleTruncatedMatches = palette_pkg.remapMiddleTruncatedMatches;
-const TextSpan = renderer.TextSpan;
+const TextSpan = state.draw_list.TextSpan;
 const truncateDirectory = text_utils.truncateDirectory;
 const truncateFilename = text_utils.truncateFilename;
 const truncateFilenameMiddle = text_utils.truncateFilenameMiddle;
-const UiDrawList = renderer.UiDrawList;
+const UiDrawList = state.draw_list.UiDrawList;
 const UiViewModel = view_model.UiViewModel;
 const VirtualWindow = palette_pkg.VirtualWindow;
 const withAlpha = theme.withAlpha;
@@ -1000,7 +999,7 @@ fn renderSelectionList(
     interaction.palette_scroll_y = resolved_scroll_y;
 
     try list.pushScissor(list_rect);
-    defer list.popScissor() catch {};
+    defer list.popScissor();
 
     if (matching_indices.items.len == 0) {
         const no_match_msg = switch (mode) {

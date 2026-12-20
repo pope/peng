@@ -1,30 +1,40 @@
+//! UI Draw List to RenderPacket Translator (Pass 1)
+//!
+//! Converts pure-Zig `state.draw_list.UiCommand` slices emitted by `ui` into
+//! GPU vertices, instanced SDF quads, glyph atlas uploads, and draw batches
+//! (`RenderPacket`).
+
 const geom = @import("geom");
-const gpu_pkg = @import("gpu");
+const geometry = @import("geometry.zig");
+const glyph_upload = @import("glyph_upload.zig");
+const graphics = @import("graphics.zig");
+const pass = @import("pass.zig");
+const render_image = @import("render_image.zig");
+const sdl = @import("sdl");
 const state = @import("state");
 const std = @import("std");
-const theme = @import("theme.zig");
+const text_cache = @import("text_cache.zig");
 
-const addBatch = gpu_pkg.pass.addBatch;
-const BatchItem = gpu_pkg.render_image.BatchItem;
-const Color = theme.Color;
-const ensureFontSizePage = gpu_pkg.glyph_upload.ensureFontSizePage;
-const ensureUiAtlasTexture = gpu_pkg.glyph_upload.ensureUiAtlasTexture;
+const addBatch = pass.addBatch;
+const BatchItem = render_image.BatchItem;
+const BorderConfig = state.draw_list.BorderConfig;
+const ensureFontSizePage = glyph_upload.ensureFontSizePage;
+const ensureUiAtlasTexture = glyph_upload.ensureUiAtlasTexture;
 const FRect = geom.FRect;
-const getOrRasterizeGlyph = gpu_pkg.glyph_upload.getOrRasterizeGlyph;
-const GlyphCacheValue = gpu_pkg.text_cache.GlyphCacheValue;
-const intersectScissor = gpu_pkg.pass.intersectScissor;
-const isScissorInvisible = gpu_pkg.pass.isScissorInvisible;
-const PacketBuildContext = gpu_pkg.pass.PacketBuildContext;
-const packRgba255 = gpu_pkg.geometry.packRgba255;
-const PhysicalDims = geom.PhysicalDims;
+const getOrRasterizeGlyph = glyph_upload.getOrRasterizeGlyph;
+const GlyphCacheValue = text_cache.GlyphCacheValue;
+const intersectScissor = pass.intersectScissor;
+const isScissorInvisible = pass.isScissorInvisible;
+const PacketBuildContext = pass.PacketBuildContext;
+const packRgba255 = geometry.packRgba255;
 const Rect = geom.Rect;
-const render_image = gpu_pkg.render_image;
-const RenderPacket = gpu_pkg.pass.RenderPacket;
-const RenderResources = gpu_pkg.graphics.RenderResources;
-const TextureRef = gpu_pkg.TextureRef;
-const UiQuadInstance = gpu_pkg.geometry.UiQuadInstance;
-const UvRect = geom.UvRect;
-const Vertex = gpu_pkg.geometry.Vertex;
+const RectConfig = state.draw_list.RectConfig;
+const RenderPacket = pass.RenderPacket;
+const RenderResources = graphics.RenderResources;
+const TextureRef = render_image.TextureRef;
+const UiCommand = state.draw_list.UiCommand;
+const UiQuadInstance = geometry.UiQuadInstance;
+const Vertex = geometry.Vertex;
 const ViewportParams = state.ViewportParams;
 
 // Repeated in gpu/text_cache.zig and tui/infobar.zig because
@@ -41,288 +51,6 @@ fn decodeUtf8Seq(bytes: []const u8) !u21 {
         4 => std.unicode.utf8Decode4(bytes[0..4].*),
         else => error.InvalidUtf8,
     };
-}
-
-/// Semantic rendering tag for UI draw commands (blur split, shadow pass,
-/// dashed drop-zone border).
-pub const ElementTag = enum {
-    none,
-    drop_zone_box,
-    blurred_surface,
-    overlay_shadow,
-};
-
-/// Corner radii in logical UI points.
-pub const CornerRadius = struct {
-    top_left: f32 = 0.0,
-    top_right: f32 = 0.0,
-    bottom_left: f32 = 0.0,
-    bottom_right: f32 = 0.0,
-
-    /// Returns uniform corner radii across all four corners.
-    pub inline fn all(radius: f32) CornerRadius {
-        return .{
-            .top_left = radius,
-            .top_right = radius,
-            .bottom_left = radius,
-            .bottom_right = radius,
-        };
-    }
-};
-
-/// Border stroke widths per edge in logical UI points.
-pub const BorderWidth = struct {
-    left: u16 = 0,
-    right: u16 = 0,
-    top: u16 = 0,
-    bottom: u16 = 0,
-
-    /// Returns uniform stroke widths across all four edges.
-    pub inline fn all(width: u16) BorderWidth {
-        return .{
-            .left = width,
-            .right = width,
-            .top = width,
-            .bottom = width,
-        };
-    }
-};
-
-/// Configuration for filled rectangle UI render commands.
-pub const RectConfig = struct {
-    background_color: Color,
-    corner_radius: CornerRadius = .{},
-    /// Edge softness / drop-shadow blur radius in logical UI points.
-    softness: f32 = 0.0,
-    tag: ElementTag = .none,
-};
-
-/// Configuration for outlined border UI render commands.
-pub const BorderConfig = struct {
-    color: Color,
-    width: BorderWidth = .{},
-    corner_radius: CornerRadius = .{},
-    tag: ElementTag = .none,
-};
-
-/// Configuration for single-string text UI render commands.
-pub const TextConfig = struct {
-    text: []const u8,
-    color: Color,
-    font_size: u16 = 13,
-    font_id: u16 = 0,
-    /// When true, centers the string vertically inside `rect` using its actual
-    /// glyph ink bounds rather than the font's full line-box height (ideal for
-    /// pill badges, key caps, and buttons).
-    optical_center: bool = false,
-};
-
-/// Styled sub-slice span for multi-color text runs.
-pub const TextSpan = struct {
-    text: []const u8,
-    color: Color,
-};
-
-/// Configuration for contiguous multi-span styled text runs.
-pub const TextRunsConfig = struct {
-    spans: []const TextSpan,
-    font_size: u16 = 13,
-    font_id: u16 = 0,
-};
-
-/// Configuration for textured image quad render commands.
-pub const ImageConfig = struct {
-    texture: TextureRef,
-    uv: UvRect = .{},
-};
-
-/// Configuration for analytic SDF close (`×`) icon render commands.
-pub const CloseIconConfig = struct {
-    color: Color,
-    stroke_width: f32 = 1.5,
-};
-
-/// Variant payload for pure-Zig immediate-mode UI draw commands.
-pub const CommandPayload = union(enum) {
-    scissor_start,
-    scissor_end,
-    rectangle: RectConfig,
-    border: BorderConfig,
-    close_icon: CloseIconConfig,
-    text: TextConfig,
-    text_runs: TextRunsConfig,
-    image: ImageConfig,
-    atlas_preview: Color,
-};
-
-/// Immediate-mode UI draw command with bounding rectangle and payload.
-pub const UiCommand = struct {
-    rect: FRect = .{},
-    payload: CommandPayload,
-};
-
-/// Flat command list buffer accumulating immediate-mode UI draw commands.
-pub const UiDrawList = struct {
-    allocator: std.mem.Allocator,
-    commands: std.ArrayList(UiCommand) = .empty,
-
-    /// Appends a command to the draw list.
-    pub fn append(self: *UiDrawList, cmd: UiCommand) !void {
-        try self.commands.append(self.allocator, cmd);
-    }
-
-    /// Reserves an empty command slot and returns its index.
-    pub fn reserve(self: *UiDrawList) !usize {
-        const idx = self.commands.items.len;
-        try self.commands.append(self.allocator, .{
-            .rect = .{},
-            .payload = .scissor_end,
-        });
-        return idx;
-    }
-
-    /// Overwrites a previously reserved command slot at `index`.
-    pub fn set(self: *UiDrawList, index: usize, cmd: UiCommand) void {
-        self.commands.items[index] = cmd;
-    }
-
-    /// Appends a filled rectangle command.
-    pub fn addRect(
-        self: *UiDrawList,
-        rect: FRect,
-        config: RectConfig,
-    ) !void {
-        try self.append(.{
-            .rect = rect,
-            .payload = .{ .rectangle = config },
-        });
-    }
-
-    /// Appends a soft analytic SDF drop shadow behind `rect`.
-    /// `rect`, `corner_radius`, `blur_radius`, and `y_offset` are in logical
-    /// UI points; `alpha` is normalized (`0.0..1.0`).
-    pub fn addDropShadow(
-        self: *UiDrawList,
-        rect: FRect,
-        corner_radius: CornerRadius,
-        blur_radius: f32,
-        y_offset: f32,
-        alpha: f32,
-    ) !void {
-        if (alpha <= 0.001) return;
-        try self.addRect(.{
-            .x = rect.x,
-            .y = rect.y + y_offset,
-            .w = rect.w,
-            .h = rect.h,
-        }, .{
-            .background_color = .{ 0, 0, 0, alpha * 255.0 },
-            .corner_radius = corner_radius,
-            .softness = blur_radius,
-            .tag = .overlay_shadow,
-        });
-    }
-
-    /// Appends an outlined border command.
-    pub fn addBorder(
-        self: *UiDrawList,
-        rect: FRect,
-        config: BorderConfig,
-    ) !void {
-        try self.append(.{
-            .rect = rect,
-            .payload = .{ .border = config },
-        });
-    }
-
-    /// Appends an analytic SDF close (`×`) icon command centered inside `rect`.
-    pub fn addCloseIcon(
-        self: *UiDrawList,
-        rect: FRect,
-        config: CloseIconConfig,
-    ) !void {
-        try self.append(.{
-            .rect = rect,
-            .payload = .{ .close_icon = config },
-        });
-    }
-
-    /// Appends a single-color text command.
-    pub fn addText(
-        self: *UiDrawList,
-        rect: FRect,
-        config: TextConfig,
-    ) !void {
-        try self.append(.{
-            .rect = rect,
-            .payload = .{ .text = config },
-        });
-    }
-
-    /// Appends a multi-span styled text runs command.
-    pub fn addTextRuns(
-        self: *UiDrawList,
-        rect: FRect,
-        config: TextRunsConfig,
-    ) !void {
-        try self.append(.{
-            .rect = rect,
-            .payload = .{ .text_runs = config },
-        });
-    }
-
-    /// Appends a textured image quad command.
-    pub fn addImage(
-        self: *UiDrawList,
-        rect: FRect,
-        config: ImageConfig,
-    ) !void {
-        try self.append(.{
-            .rect = rect,
-            .payload = .{ .image = config },
-        });
-    }
-
-    /// Appends a quad sampling the full `(0.0, 0.0)..(1.0, 1.0)` UV range of
-    /// the unified UI + font glyph atlas texture tinted by `tint`.
-    pub fn addAtlasPreview(
-        self: *UiDrawList,
-        rect: FRect,
-        tint: Color,
-    ) !void {
-        try self.append(.{
-            .rect = rect,
-            .payload = .{ .atlas_preview = tint },
-        });
-    }
-
-    /// Pushes a scissor clipping rectangle command.
-    pub fn pushScissor(self: *UiDrawList, rect: FRect) !void {
-        try self.append(.{
-            .rect = rect,
-            .payload = .scissor_start,
-        });
-    }
-
-    /// Pops the most recent scissor clipping rectangle command.
-    pub fn popScissor(self: *UiDrawList) !void {
-        try self.append(.{
-            .rect = .{},
-            .payload = .scissor_end,
-        });
-    }
-};
-
-/// Returns true if any render command in the slice renders a blurred surface.
-pub fn hasBlurredSurface(r_commands: []const UiCommand) bool {
-    for (r_commands) |rcmd| {
-        if (rcmd.payload == .rectangle and
-            rcmd.payload.rectangle.tag == .blurred_surface)
-        {
-            return true;
-        }
-    }
-    return false;
 }
 
 fn appendRectangleCommand(
@@ -369,7 +97,7 @@ fn appendRectangleCommand(
             scissor,
         );
     } else {
-        const mat: gpu_pkg.render_image.MaterialType =
+        const mat: render_image.MaterialType =
             if (config.tag == .overlay_shadow) .overlay_shadow else .sdf_ui;
         try addBatch(
             batches,
@@ -447,7 +175,7 @@ fn appendSingleTextRun(
     font_id: u16,
     font_size: u16,
     raw_text: []const u8,
-    color: Color,
+    color: [4]f32,
     optical_center: bool,
     current_scissor: ?Rect,
 ) !void {
@@ -687,7 +415,14 @@ fn buildGeometryFromCommands(
                 }
                 continue;
             },
-            else => {},
+            .rectangle,
+            .border,
+            .close_icon,
+            .text,
+            .text_runs,
+            .image,
+            .atlas_preview,
+            => {},
         }
 
         if (isScissorInvisible(
@@ -776,13 +511,16 @@ fn buildGeometryFromCommands(
                 }
             },
             .image => |config| {
+                const tex = sdl.gpu.Texture.fromId(
+                    config.texture.raw,
+                ) orelse continue;
                 try render_image.appendImageCommand(
                     vertices,
                     batches,
                     addBatch,
                     build_ctx.frame_allocator,
                     rect,
-                    config.texture,
+                    TextureRef.uploaded(tex, config.texture.upload_id),
                     view_params,
                     win_dims,
                     current_scissor,
@@ -824,9 +562,9 @@ fn buildGeometryFromCommands(
     }
 }
 
-/// Pass 1 of 2-pass rendering: Traverses draw commands and builds geometry
-/// vertices and texture draw command batches into a RenderPacket without
-/// submitting GPU render passes.
+/// Pass 1 of 2-pass rendering: traverses pure-Zig draw commands and builds
+/// geometry vertices and texture draw command batches into a `RenderPacket`
+/// without submitting GPU render passes.
 pub fn buildRenderPacket(
     view_params: ViewportParams,
     build_ctx: PacketBuildContext,
@@ -846,46 +584,17 @@ pub fn buildRenderPacket(
     return packet;
 }
 
-test "UiDrawList command accumulation" {
-    const allocator = std.testing.allocator;
-    var list: UiDrawList = .{ .allocator = allocator };
-    defer list.commands.deinit(allocator);
-
-    try list.addRect(.{ .x = 10, .y = 20, .w = 100, .h = 50 }, .{
-        .background_color = theme.surface0,
-    });
-    try list.pushScissor(.{ .x = 0, .y = 0, .w = 800, .h = 600 });
-    try list.addText(.{ .x = 15, .y = 25, .w = 80, .h = 20 }, .{
-        .text = "Hello",
-        .color = theme.text,
-    });
-    try list.popScissor();
-
-    try std.testing.expectEqual(@as(usize, 4), list.commands.items.len);
-    try std.testing.expectEqual(
-        @as(f32, 100),
-        list.commands.items[0].rect.w,
-    );
-    try std.testing.expect(!hasBlurredSurface(list.commands.items));
-
-    try list.addRect(.{ .x = 0, .y = 0, .w = 50, .h = 50 }, .{
-        .background_color = theme.base_translucent,
-        .tag = .blurred_surface,
-    });
-    try std.testing.expect(hasBlurredSurface(list.commands.items));
-}
-
 test "buildRenderPacket and executeFrame emit TextureRef image batch" {
-    gpu_pkg.graphics.initSdlCore(true) catch return error.SkipZigTest;
-    defer gpu_pkg.graphics.quitSdlCore();
+    graphics.initSdlCore(true) catch return error.SkipZigTest;
+    defer graphics.quitSdlCore();
 
-    const dev = gpu_pkg.graphics.createGpuDevice(false) catch
+    const dev = graphics.createGpuDevice(false) catch
         return error.SkipZigTest;
     defer dev.destroy();
 
     const allocator = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
-    var gpu_res = try gpu_pkg.graphics.initGpuResources(
+    var gpu_res = try graphics.initGpuResources(
         io,
         dev,
         .headless,
@@ -896,11 +605,11 @@ test "buildRenderPacket and executeFrame emit TextureRef image batch" {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
 
-    var list: UiDrawList = .{ .allocator = allocator };
+    var list: state.draw_list.UiDrawList = .{ .allocator = allocator };
     defer list.commands.deinit(allocator);
 
     try list.addImage(.{ .x = 10, .y = 20, .w = 200, .h = 100 }, .{
-        .texture = TextureRef.static(gpu_res.white_texture),
+        .texture = TextureRef.static(gpu_res.white_texture).toHandle(),
         .uv = .{ .alpha = 0.5 },
     });
 
@@ -942,7 +651,7 @@ test "buildRenderPacket and executeFrame emit TextureRef image batch" {
         .commands = list.commands.items,
         .view_params = .{},
     };
-    const pass_result = try gpu_pkg.pass.executeFrame(
+    const pass_result = try pass.executeFrame(
         &gpu_res,
         .{},
         allocator,

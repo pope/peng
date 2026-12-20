@@ -378,7 +378,6 @@ pub fn build(b: *std.Build) void {
         "src/ui/root.zig",
         &.{
             .{ .name = "geom", .module = geom_module },
-            .{ .name = "gpu", .module = gpu_module },
             .{ .name = "intents", .module = intents_module },
             .{ .name = "palette", .module = palette_module },
             .{ .name = "probe", .module = probe_module },
@@ -439,6 +438,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
             .imports = &.{
                 .{ .name = "app", .module = app_module },
+                .{ .name = "geom", .module = geom_module },
                 .{ .name = "gpu", .module = gpu_module },
                 .{ .name = "input", .module = input_module },
                 .{ .name = "sdl", .module = sdl_module },
@@ -471,7 +471,6 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "state", .module = state_module },
                 .{ .name = "thumbcache", .module = thumbcache_module },
                 .{ .name = "thumbencode", .module = thumbencode_module },
-                .{ .name = "ui", .module = ui_module },
             },
         }),
         .use_llvm = use_llvm,
@@ -739,7 +738,6 @@ pub fn build(b: *std.Build) void {
             .module = ui_module,
             .step_name = "test-ui",
             .step_desc = "Run ui tests",
-            .needs_shaders = true,
         },
         .{
             .module = flagparse_module,

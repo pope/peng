@@ -1,28 +1,24 @@
 const geom = @import("geom");
-const gpu_pkg = @import("gpu");
 const intents = @import("intents");
 const palette_pkg = @import("palette");
 const probe = @import("probe");
-const renderer = @import("renderer.zig");
 const state = @import("state");
 const std = @import("std");
 const text_utils = @import("text_utils.zig");
 const theme = @import("theme.zig");
 const view_model = @import("view_model.zig");
 
-const atlas_size = gpu_pkg.text_cache.atlas_size;
 const FloatingPanelKind = state.FloatingPanelKind;
 const formatSize = text_utils.formatSize;
 const FRect = geom.FRect;
 const getSpec = intents.getSpec;
 const LogicalDims = geom.LogicalDims;
-const max_font_size_pages = gpu_pkg.text_cache.max_font_size_pages;
 const measureText = text_utils.measureText;
 const MeasureTextUserData = text_utils.MeasureTextUserData;
 const PaletteState = palette_pkg.PaletteState;
 const truncateDirectory = text_utils.truncateDirectory;
 const truncateFilename = text_utils.truncateFilename;
-const UiDrawList = renderer.UiDrawList;
+const UiDrawList = state.draw_list.UiDrawList;
 const UiViewModel = view_model.UiViewModel;
 
 fn renderStatRow(
@@ -485,7 +481,9 @@ fn renderAtlasOverlay(
 ) !void {
     if (!ui_model.overlays.atlas_panel.visible) return;
 
-    const atlas_f: f32 = @floatFromInt(atlas_size);
+    const rm = ui_model.render_metrics;
+    const atlas_dim = rm.atlas_size;
+    const atlas_f: f32 = if (atlas_dim > 0) @floatFromInt(atlas_dim) else 1.0;
     const max_by_win = @min(win_dims.w, win_dims.h) * 0.75;
     const preview_size = @round(@max(128.0, @min(atlas_f, max_by_win)));
     const content_w = @max(352.0, preview_size);
@@ -498,22 +496,25 @@ fn renderAtlasOverlay(
         measure_data,
     );
 
-    const rm = ui_model.render_metrics;
     const used_h = rm.atlas_used_h;
-    const used_pct = (@as(f32, @floatFromInt(used_h)) * 100.0) / atlas_f;
+    const used_pct: f32 = if (atlas_dim > 0)
+        (@as(f32, @floatFromInt(used_h)) * 100.0) / atlas_f
+    else
+        0.0;
     const atlas_mb: f64 =
-        @as(f64, @floatFromInt(atlas_size * atlas_size)) / (1024.0 * 1024.0);
+        @as(f64, @floatFromInt(@as(u64, atlas_dim) * atlas_dim)) /
+        (1024.0 * 1024.0);
     const tex_str = try frame_allocator.print(
         "{d}x{d} R8_UNORM ({d:.1} MB)",
-        .{ atlas_size, atlas_size, atlas_mb },
+        .{ atlas_dim, atlas_dim, atlas_mb },
     );
     const shelf_str = try frame_allocator.print(
         "x={d}, y={d} ({d}/{d} px, {d:.1}%)",
-        .{ rm.atlas_shelf_x, rm.atlas_shelf_y, used_h, atlas_size, used_pct },
+        .{ rm.atlas_shelf_x, rm.atlas_shelf_y, used_h, atlas_dim, used_pct },
     );
     const pages_str = try frame_allocator.print(
         "{d} / {d}",
-        .{ rm.atlas_page_count, max_font_size_pages },
+        .{ rm.atlas_page_count, rm.atlas_max_pages },
     );
     const glyphs_str = try frame_allocator.print(
         "{d} ASCII + {d} Unicode",
@@ -537,7 +538,7 @@ fn renderAtlasOverlay(
         .corner_radius = .all(4),
     });
     try list.addAtlasPreview(preview_rect, theme.text);
-    if (used_h > 0 and used_h <= atlas_size) {
+    if (used_h > 0 and used_h <= atlas_dim) {
         const wy = preview_rect.y +
             (@as(f32, @floatFromInt(used_h)) / atlas_f) * preview_rect.h;
         try list.addRect(.{
@@ -1299,6 +1300,8 @@ test "renderAtlasOverlay emits atlas metrics, preview, and hit rects" {
             .viewport = .{},
             .palette = &pal_state,
             .render_metrics = .{
+                .atlas_size = 1024,
+                .atlas_max_pages = 12,
                 .atlas_shelf_x = 128,
                 .atlas_shelf_y = 64,
                 .atlas_used_h = 96,

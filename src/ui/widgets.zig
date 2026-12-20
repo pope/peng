@@ -1,14 +1,15 @@
 const geom = @import("geom");
-const renderer = @import("renderer.zig");
+const state = @import("state");
 const std = @import("std");
 const text_utils = @import("text_utils.zig");
 const theme = @import("theme.zig");
 
 const Color = theme.Color;
+const ElementTag = state.draw_list.ElementTag;
 const FRect = geom.FRect;
 const measureText = text_utils.measureText;
 const MeasureTextUserData = text_utils.MeasureTextUserData;
-const UiDrawList = renderer.UiDrawList;
+const UiDrawList = state.draw_list.UiDrawList;
 
 /// Visual style parameters for a single-line pill badge emitted by
 /// `renderPillBadge` or `renderPillBadgeRight`.
@@ -218,7 +219,7 @@ test "renderFrostedSurface emits optional drop shadow and blur tag" {
     try std.testing.expectEqual(@as(usize, 3), list_blur.commands.items.len);
     switch (list_blur.commands.items[0].payload) {
         .rectangle => |r| try std.testing.expectEqual(
-            renderer.ElementTag.overlay_shadow,
+            ElementTag.overlay_shadow,
             r.tag,
         ),
         .border,
@@ -233,7 +234,7 @@ test "renderFrostedSurface emits optional drop shadow and blur tag" {
     }
     switch (list_blur.commands.items[1].payload) {
         .rectangle => |r| try std.testing.expectEqual(
-            renderer.ElementTag.blurred_surface,
+            ElementTag.blurred_surface,
             r.tag,
         ),
         .border,
@@ -261,7 +262,7 @@ test "renderFrostedSurface emits optional drop shadow and blur tag" {
     try std.testing.expectEqual(@as(usize, 2), list_plain.commands.items.len);
     switch (list_plain.commands.items[0].payload) {
         .rectangle => |r| try std.testing.expectEqual(
-            renderer.ElementTag.none,
+            ElementTag.none,
             r.tag,
         ),
         .border,

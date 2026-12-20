@@ -1,10 +1,8 @@
 const edit_panel = @import("edit_panel.zig");
 const geom = @import("geom");
-const gpu_pkg = @import("gpu");
 const hash = @import("hash.zig");
 const palette = @import("palette.zig");
 const palette_pkg = @import("palette");
-const renderer = @import("renderer.zig");
 const state = @import("state");
 const stats = @import("stats.zig");
 const std = @import("std");
@@ -14,44 +12,44 @@ const view_model = @import("view_model.zig");
 const widgets = @import("widgets.zig");
 
 const DpiScale = geom.DpiScale;
+const FrameHash = state.FrameHash;
 const FrameInput = state.FrameInput;
-const FramePassResult = gpu_pkg.pass.FramePassResult;
-const FrameTargetOptions = gpu_pkg.pass.FrameTargetOptions;
 const FRect = geom.FRect;
 const LogicalDims = geom.LogicalDims;
 const measureText = text_utils.measureText;
 const MeasureTextUserData = text_utils.MeasureTextUserData;
-const PacketBuildContext = gpu_pkg.pass.PacketBuildContext;
 const PaletteState = palette_pkg.PaletteState;
 const renderEditPanel = edit_panel.renderEditPanel;
-const RenderPacket = gpu_pkg.pass.RenderPacket;
 const renderPalette = palette.renderPalette;
-const RenderResources = gpu_pkg.graphics.RenderResources;
 const renderStatsOverlay = stats.renderStatsOverlay;
 const truncateFilename = text_utils.truncateFilename;
-const UiDrawList = renderer.UiDrawList;
+const UiDrawList = state.draw_list.UiDrawList;
 const UiImageSnapshot = view_model.UiImageSnapshot;
 const UiViewModel = view_model.UiViewModel;
 const UvRect = geom.UvRect;
 const view_transform = state.view_transform;
 
+/// Result of pure UI layout and draw-list generation for a single frame.
+pub const BuiltFrame = struct {
+    draw_list: UiDrawList,
+    frame_hash: FrameHash,
+    needs_blur: bool,
+};
+
 /// Builds the complete UI layout hierarchy, accumulates immediate-mode draw
-/// commands, and submits the frame render pass, returning `PassTimings` in ms.
-pub fn renderFrame(
+/// commands, and computes the deterministic whole-frame hash without touching
+/// `gpu` or `sdl`.
+pub fn buildFrame(
     interaction: *state.InteractionState,
     ui_model: UiViewModel,
-    gpu_res: *RenderResources,
     input: FrameInput,
-    gpa_allocator: std.mem.Allocator,
     frame_allocator: std.mem.Allocator,
     measure_data: *MeasureTextUserData,
-    target: FrameTargetOptions,
-    force_present: bool,
-) !FramePassResult {
+    atlas_revision: u64,
+) !BuiltFrame {
     const width = input.win_w;
     const height = input.win_h;
     const dpi_scale = input.dpiScale();
-    measure_data.measurer.dpi_scale = dpi_scale.x;
     const current_entry = ui_model.current_entry;
     const total_images = ui_model.totalImages();
 
@@ -145,50 +143,21 @@ pub fn renderFrame(
         measure_data,
     );
 
-    const RenderContext = struct {
-        const Self = @This();
-        view_params: state.ViewportParams,
-        render_commands: []const renderer.UiCommand,
-
-        fn buildPacket(
-            ctx: Self,
-            build_ctx: PacketBuildContext,
-        ) anyerror!RenderPacket {
-            return renderer.buildRenderPacket(
-                ctx.view_params,
-                build_ctx,
-                ctx.render_commands,
-            );
-        }
-    };
-
-    var frame_target = target;
-    frame_target.needs_blur =
-        renderer.hasBlurredSurface(draw_list.commands.items);
+    const needs_blur = state.draw_list.hasBlurredSurface(
+        draw_list.commands.items,
+    );
     const frame_hash = hash.computeDrawListHash(
         draw_list.commands.items,
         ui_model.viewport,
         input.logicalWinDims(),
         dpi_scale,
-        gpu_res.text_cache.atlas_revision,
+        atlas_revision,
     );
-    frame_target.cache_policy = if (force_present)
-        .{ .force_and_record = frame_hash }
-    else
-        .{ .skip_if_matching = frame_hash };
-
-    return gpu_pkg.pass.executeFrame(
-        gpu_res,
-        ui_model.viewport,
-        gpa_allocator,
-        frame_allocator,
-        frame_target,
-        RenderContext{
-            .view_params = ui_model.viewport,
-            .render_commands = draw_list.commands.items,
-        },
-        RenderContext.buildPacket,
-    );
+    return .{
+        .draw_list = draw_list,
+        .frame_hash = frame_hash,
+        .needs_blur = needs_blur,
+    };
 }
 
 fn renderTitlePill(
@@ -619,7 +588,7 @@ fn formatLoadingText(
     const fname = filename_opt orelse return fallback;
     if (fname.len == 0) return fallback;
 
-    if (!measure_data.measurer.hasPrimaryFont()) {
+    if (!measure_data.measurer.has_primary_font(measure_data.measurer.ctx)) {
         return allocator.print("Loading {s}...", .{fname}) catch |err| {
             std.log.warn(
                 "Failed to format loading text fallback: {any}",
@@ -631,6 +600,7 @@ fn formatLoadingText(
 
     const prefix = "Loading ";
     const prefix_w = measure_data.measurer.measure(
+        measure_data.measurer.ctx,
         0,
         @floatFromInt(font_size),
         prefix,
@@ -872,7 +842,7 @@ fn renderViewport(
     interaction.viewport = viewport_rect;
 
     try list.pushScissor(viewport_rect);
-    defer list.popScissor() catch {};
+    defer list.popScissor();
 
     try renderDissolvePrevQuad(
         list,
@@ -1008,22 +978,9 @@ test "formatLoadingText - narrow viewport fallback" {
 }
 
 test "renderViewport - floating crossfade quads allow Viewport hit-testing" {
-    gpu_pkg.graphics.initSdlCore(true) catch return error.SkipZigTest;
-    defer gpu_pkg.graphics.quitSdlCore();
-
-    const dev = gpu_pkg.graphics.createGpuDevice(false) catch
-        return error.SkipZigTest;
-    defer dev.destroy();
-
-    const prev_tex = dev.createTexture(&.{ .width = 1, .height = 1 }) orelse
-        return error.TextureCreationFailed;
-    defer dev.releaseTexture(prev_tex);
-    const full_tex = dev.createTexture(&.{ .width = 1, .height = 1 }) orelse
-        return error.TextureCreationFailed;
-    defer dev.releaseTexture(full_tex);
-    const thumb_tex = dev.createTexture(&.{ .width = 1, .height = 1 }) orelse
-        return error.TextureCreationFailed;
-    defer dev.releaseTexture(thumb_tex);
+    const prev_tex: state.TextureHandle = .static(1);
+    const full_tex: state.TextureHandle = .static(2);
+    const thumb_tex: state.TextureHandle = .static(3);
 
     var interaction_inst: state.InteractionState = .{};
 
@@ -1035,7 +992,7 @@ test "renderViewport - floating crossfade quads allow Viewport hit-testing" {
         .auth_dims = .{ .w = 800.0, .h = 600.0 },
         .asset = .{
             .gpu = .{
-                .texture = .{ .tex = prev_tex, .upload_id = .none },
+                .texture = prev_tex,
                 .w = 800.0,
                 .h = 600.0,
                 .mime_type = "image/png",
@@ -1049,7 +1006,7 @@ test "renderViewport - floating crossfade quads allow Viewport hit-testing" {
         .auth_dims = .{ .w = 800.0, .h = 600.0 },
         .asset = .{
             .gpu = .{
-                .texture = .{ .tex = full_tex, .upload_id = .none },
+                .texture = full_tex,
                 .w = 800.0,
                 .h = 600.0,
                 .mime_type = "image/png",
@@ -1059,7 +1016,7 @@ test "renderViewport - floating crossfade quads allow Viewport hit-testing" {
             },
         },
         .thumbnail = .{
-            .texture = .{ .tex = thumb_tex, .upload_id = .none },
+            .texture = thumb_tex,
             .uv = .{},
             .info = .{ .w = 160.0, .h = 120.0 },
         },
@@ -1225,23 +1182,10 @@ test "renderImageCanvas loading grace period" {
     }
 }
 
-test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
-    gpu_pkg.graphics.initSdlCore(true) catch return error.SkipZigTest;
-    defer gpu_pkg.graphics.quitSdlCore();
-
-    const dev = gpu_pkg.graphics.createGpuDevice(false) catch
-        return error.SkipZigTest;
-    defer dev.destroy();
-
-    const prev_tex = dev.createTexture(&.{ .width = 1, .height = 1 }) orelse
-        return error.TextureCreationFailed;
-    defer dev.releaseTexture(prev_tex);
-    const thumb_tex = dev.createTexture(&.{ .width = 1, .height = 1 }) orelse
-        return error.TextureCreationFailed;
-    defer dev.releaseTexture(thumb_tex);
-    const full_tex = dev.createTexture(&.{ .width = 1, .height = 1 }) orelse
-        return error.TextureCreationFailed;
-    defer dev.releaseTexture(full_tex);
+test "renderViewport emits TextureHandle quads for dissolve, thumb, full" {
+    const prev_tex: state.TextureHandle = .static(1);
+    const thumb_tex: state.TextureHandle = .static(2);
+    const full_tex: state.TextureHandle = .static(3);
 
     try std.testing.expect(!prev_tex.eql(thumb_tex));
     try std.testing.expect(!thumb_tex.eql(full_tex));
@@ -1257,7 +1201,7 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
         .auth_dims = .{ .w = 400.0, .h = 300.0 },
         .asset = .{
             .gpu = .{
-                .texture = .{ .tex = prev_tex, .upload_id = .none },
+                .texture = prev_tex,
                 .w = 400.0,
                 .h = 300.0,
                 .mime_type = "image/png",
@@ -1271,7 +1215,7 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
         .auth_dims = .{ .w = 800.0, .h = 600.0 },
         .asset = .{
             .gpu = .{
-                .texture = .{ .tex = full_tex, .upload_id = .none },
+                .texture = full_tex,
                 .w = 800.0,
                 .h = 600.0,
                 .mime_type = "image/png",
@@ -1281,7 +1225,7 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
             },
         },
         .thumbnail = .{
-            .texture = .{ .tex = thumb_tex, .upload_id = .none },
+            .texture = thumb_tex,
             .uv = .{},
             .info = .{ .w = 160.0, .h = 120.0 },
         },
@@ -1317,8 +1261,8 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
 
     const Helper = struct {
         fn collectImages(
-            commands: []const renderer.UiCommand,
-            out: *[4]renderer.ImageConfig,
+            commands: []const state.draw_list.UiCommand,
+            out: *[4]state.draw_list.ImageConfig,
         ) !usize {
             var count: usize = 0;
             for (commands) |cmd| {
@@ -1359,13 +1303,13 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
         &data,
     );
 
-    var images_buf: [4]renderer.ImageConfig = undefined;
+    var images_buf: [4]state.draw_list.ImageConfig = undefined;
     const count_a1 = try Helper.collectImages(
         draw_list.commands.items,
         &images_buf,
     );
     try std.testing.expectEqual(@as(usize, 2), count_a1);
-    try std.testing.expect(images_buf[0].texture.tex.eql(prev_tex));
+    try std.testing.expect(images_buf[0].texture.eql(prev_tex));
     try std.testing.expectApproxEqAbs(
         @as(f32, 0.75),
         images_buf[0].uv.alpha,
@@ -1376,7 +1320,7 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
         images_buf[0].uv.source_dims.?.w,
         0.001,
     );
-    try std.testing.expect(images_buf[1].texture.tex.eql(full_tex));
+    try std.testing.expect(images_buf[1].texture.eql(full_tex));
     try std.testing.expectApproxEqAbs(
         @as(f32, 0.5),
         images_buf[1].uv.alpha,
@@ -1410,13 +1354,13 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
         &images_buf,
     );
     try std.testing.expectEqual(@as(usize, 2), count_a2);
-    try std.testing.expect(images_buf[0].texture.tex.eql(thumb_tex));
+    try std.testing.expect(images_buf[0].texture.eql(thumb_tex));
     try std.testing.expectApproxEqAbs(
         @as(f32, 1.0),
         images_buf[0].uv.alpha,
         0.001,
     );
-    try std.testing.expect(images_buf[1].texture.tex.eql(full_tex));
+    try std.testing.expect(images_buf[1].texture.eql(full_tex));
     try std.testing.expectApproxEqAbs(
         @as(f32, 0.5),
         images_buf[1].uv.alpha,
@@ -1446,7 +1390,7 @@ test "renderViewport emits TextureRef commands for dissolve, thumb, and full" {
         &images_buf,
     );
     try std.testing.expectEqual(@as(usize, 1), count_b);
-    try std.testing.expect(images_buf[0].texture.tex.eql(thumb_tex));
+    try std.testing.expect(images_buf[0].texture.eql(thumb_tex));
     try std.testing.expectApproxEqAbs(
         @as(f32, 1.0),
         images_buf[0].uv.alpha,
