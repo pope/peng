@@ -154,6 +154,9 @@ pub const KittyVaxisState = struct {
 /// post-render fallback ID (`1`).
 const kitty_reuse_image_id: u32 = 0x7fff_fffe;
 
+/// Z-index placing Kitty image placements strictly below terminal text cells.
+pub const kitty_below_text_z_index: i32 = -1_073_741_825;
+
 /// Active in-place Kitty image state (`i=kitty_reuse_image_id,p=1`) updated
 /// atomically via `a=T` without `vaxis` image-ID churn or full-grid redraws.
 pub const KittyReuseState = struct {
@@ -532,7 +535,7 @@ pub fn writeKittyReuseSync(
     const placement: termgfx.KittyTransmitPlacement = .{
         .image_id = kitty_reuse_image_id,
         .placement_id = 1,
-        .z_index = -1073741825,
+        .z_index = kitty_below_text_z_index,
         .no_cursor_move = true,
         .cell_x_offset = if (pixel_offset) |off| off.x else 0,
         .cell_y_offset = if (pixel_offset) |off| off.y else 0,

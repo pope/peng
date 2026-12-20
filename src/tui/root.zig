@@ -12,6 +12,8 @@ pub const input = @import("input.zig");
 pub const overlays = @import("overlays.zig");
 pub const present = @import("present.zig");
 pub const quality = @import("quality.zig");
+pub const readback_plan = @import("readback_plan.zig");
+pub const render_key = @import("render_key.zig");
 
 test {
     _ = canvas;
@@ -23,4 +25,6 @@ test {
     _ = overlays;
     _ = present;
     _ = quality;
+    _ = readback_plan;
+    _ = render_key;
 }
