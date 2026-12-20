@@ -12,6 +12,7 @@ const decode_raw = @import("decode_raw.zig");
 pub const events = @import("events.zig");
 pub const ipc_server = @import("ipc_server.zig");
 pub const manager = @import("manager.zig");
+const mpsc_queue = @import("mpsc_queue.zig");
 pub const palette_scan = @import("palette_scan.zig");
 pub const path_scan = @import("path_scan.zig");
 pub const preview = @import("preview.zig");
@@ -176,6 +177,7 @@ test {
     _ = events;
     _ = ipc_server;
     _ = manager;
+    _ = mpsc_queue;
     _ = palette_scan;
     _ = path_scan;
     _ = preview;
